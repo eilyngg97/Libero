@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, MenuItem, TablePagination, TextField, Tooltip, Typography } from '@mui/material';
+import { Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, TablePagination, Tooltip, Typography } from '@mui/material';
 import PaidIcon from '@mui/icons-material/Paid';
 import HistoryRoundedIcon from '@mui/icons-material/HistoryRounded';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
@@ -41,8 +41,6 @@ function CampaniasAlumno() {
   const [error, setError] = useState('');
   const [aviso, setAviso] = useState('');
   const [intento, setIntento] = useState(0);
-  const [busqueda, setBusqueda] = useState('');
-  const [estado, setEstado] = useState('');
   const [pagina, setPagina] = useState(0);
   const [porPagina, setPorPagina] = useState(10);
   const [seleccion, setSeleccion] = useState(null);
@@ -77,10 +75,6 @@ function CampaniasAlumno() {
     cargar();
     return () => controller.abort();
   }, [alumnoId, intento, token]);
-
-  const filtrados = cargos.filter((cargo) => (!estado || estadoVisible(cargo) === estado)
-    && cargo.campania.nombre.toLocaleLowerCase().includes(busqueda.trim().toLocaleLowerCase()));
-  const cambiarFiltro = (setter) => (event) => { setter(event.target.value); setPagina(0); };
 
   return <Box sx={{ p: { xs: 2, md: 3 }, width: '100%', boxSizing: 'border-box', maxWidth: 1200, mx: 'auto', minWidth: 0 }}>
     <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
@@ -119,16 +113,9 @@ function CampaniasAlumno() {
     {error && <Alert severity="error" sx={{ mt: 2 }} action={<Button color="inherit" onClick={() => setIntento((valor) => valor + 1)}>Reintentar</Button>}>{error}</Alert>}
     {cargando && <Box role="status" sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 4 }}><CircularProgress size={22} />Cargando cobros...</Box>}
     {!cargando && !error && <>
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '2fr 1fr' }, gap: 2, my: 3 }}>
-        <TextField label="Buscar campaña" value={busqueda} onChange={cambiarFiltro(setBusqueda)} size="small" />
-        <TextField select label="Estado" value={estado} onChange={cambiarFiltro(setEstado)} size="small">
-          <MenuItem value="">Todos los estados</MenuItem>
-          {Object.entries(ESTADOS).map(([valor, label]) => <MenuItem key={valor} value={valor}>{label}</MenuItem>)}
-        </TextField>
-      </Box>
-      {!filtrados.length && <Alert severity="info">{cargos.length ? 'No hay cobros con estos filtros.' : 'No tienes cobros adicionales registrados.'}</Alert>}
-      <Box component="ul" aria-label="Cobros adicionales del atleta" sx={{ p: 0, m: 0, listStyle: 'none', display: 'grid', gap: 2 }}>
-        {filtrados.slice(pagina * porPagina, (pagina + 1) * porPagina).map((cargo) => {
+      {!cargos.length && <Alert severity="info" sx={{ mt: 3 }}>No tienes cobros adicionales registrados.</Alert>}
+      <Box component="ul" aria-label="Cobros adicionales del atleta" sx={{ p: 0, m: 0, mt: 3, listStyle: 'none', display: 'grid', gap: 2 }}>
+        {cargos.slice(pagina * porPagina, (pagina + 1) * porPagina).map((cargo) => {
           const estadoCard = estadoVisible(cargo);
           const estilo = ESTILOS[estadoCard === 'cubierto' ? 'pagado' : estadoCard] || ESTILOS.pendiente;
           const atraso = diasDeAtraso(cargo);
@@ -175,9 +162,14 @@ function CampaniasAlumno() {
                   <Typography sx={{ fontSize: 12, color: '#64748b', fontWeight: 700 }}>{estadoCard === 'pagado' ? 'Monto esperado' : 'Saldo pendiente'} ({cargo.moneda})</Typography>
                   <Typography sx={{ fontSize: 12, color: '#64748b', fontWeight: 700 }}>Monto: {formato(cargo.monto, cargo.moneda)}</Typography>
                   <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center', flexWrap: 'wrap' }}>
-            <Tooltip title="Reportar pago"><span><IconButton aria-label={`Reportar pago de ${cargo.campania.nombre}`} disabled={cargo.campania.estado !== 'abierta'
+            <Button variant="contained" size="small" aria-label={`Pagar ahora de ${cargo.campania.nombre}`} disabled={cargo.campania.estado !== 'abierta'
               || cargo.estado === 'no_aplica' || cargo.disponible === 0 || (!cargo.permitir_abonos && cargo.pago_en_revision)}
-              onClick={() => setSeleccion({ cargo, modo: 'pago' })} sx={{ color: '#475569' }}><PaidIcon /></IconButton></span></Tooltip>
+              onClick={() => setSeleccion({ cargo, modo: 'pago' })}
+              sx={{ borderRadius: 999, px: 2, py: 0.45, fontSize: 12, fontWeight: 800, textTransform: 'none',
+                bgcolor: atraso > 0 ? '#dc2626' : '#a16207',
+                '&:hover': { bgcolor: atraso > 0 ? '#b91c1c' : '#854d0e' } }}>
+              Pagar ahora
+            </Button>
             <Tooltip title="Historial de pagos"><IconButton aria-label={`Historial de ${cargo.campania.nombre}`} onClick={() => setSeleccion({ cargo, modo: 'historial' })}
               sx={{ color: '#475569' }}><HistoryRoundedIcon /></IconButton></Tooltip>
                   </Box>
@@ -187,7 +179,7 @@ function CampaniasAlumno() {
           </Card>;
         })}
       </Box>
-      {filtrados.length > 0 && <TablePagination component="div" count={filtrados.length} page={pagina} rowsPerPage={porPagina} rowsPerPageOptions={[5, 10, 25]}
+      {cargos.length > 0 && <TablePagination component="div" count={cargos.length} page={pagina} rowsPerPage={porPagina} rowsPerPageOptions={[5, 10, 25]}
         onPageChange={(_, valor) => setPagina(valor)} onRowsPerPageChange={(event) => { setPorPagina(Number(event.target.value)); setPagina(0); }}
         labelRowsPerPage="Filas" labelDisplayedRows={({ from, to, count }) => `${from}-${to} de ${count}`}
         sx={{ '& .MuiTablePagination-toolbar': { px: 0, flexWrap: 'wrap', justifyContent: 'flex-end' }, '& .MuiTablePagination-spacer': { display: 'none' } }} />}

@@ -19,7 +19,7 @@ import PersonRemoveOutlinedIcon from '@mui/icons-material/PersonRemoveOutlined';
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
 import GroupsOutlinedIcon from '@mui/icons-material/GroupsOutlined';
 import { tieneMontosValidos } from '../utils/campaniaMontos';
-import { coberturaValida, detalleCobertura, titularCargo, esCubierto, etiquetaCobro, totalesEspecialesValidos } from '../utils/campaniaCobros';
+import { coberturaValida, titularCargo, esCubierto, etiquetaCobro, totalesEspecialesValidos } from '../utils/campaniaCobros';
 import CampaniaPasos from './CampaniaPasos';
 import CampaniaDialog from './CampaniaDialog';
 import CampaniaPagoDialog from './CampaniaPagoDialog';
@@ -86,6 +86,10 @@ function CampaniaResumenDialog({ campania, onClose, onRevisar, onPublished, onCo
   const [error, setError] = useState('');
   const [intento, setIntento] = useState(0);
   const [busqueda, setBusqueda] = useState('');
+  const [sede, setSede] = useState('');
+  const [sedes, setSedes] = useState(null);
+  const [cargandoSedes, setCargandoSedes] = useState(false);
+  const [errorSedes, setErrorSedes] = useState('');
   const [modalidad, setModalidad] = useState('');
   const [estado, setEstado] = useState('');
   const [tipoCobro, setTipoCobro] = useState('');
@@ -104,8 +108,35 @@ function CampaniaResumenDialog({ campania, onClose, onRevisar, onPublished, onCo
   const enviando = useRef(false);
   const solicitud = useRef('');
   const publicacionController = useRef(null);
+  const sedesController = useRef(null);
   const porRepresentante = datos?.campania.unidad_cobro === 'representante';
   useEffect(() => () => publicacionController.current?.abort(), []);
+  useEffect(() => () => sedesController.current?.abort(), []);
+
+  const cargarSedes = async () => {
+    if (sedes !== null || (sedesController.current && !sedesController.current.signal.aborted)) return;
+    const controller = new AbortController();
+    sedesController.current = controller;
+    setCargandoSedes(true); setErrorSedes('');
+    try {
+      const token = localStorage.getItem('token');
+      if (!token) throw new Error('Tu sesi\u00f3n no est\u00e1 disponible. Inicia sesi\u00f3n nuevamente.');
+      const response = await fetch(`${process.env.REACT_APP_API_URL || window.location.origin}/api/campanias-cobro/opciones`, {
+        headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: controller.signal
+      });
+      if (!response.ok) throw new Error('No se pudieron cargar las sedes de la academia. Abre el selector para reintentar.');
+      const data = await response.json();
+      if (!Array.isArray(data.sedes) || data.sedes.some((item) => !item
+        || typeof item._id !== 'string' || typeof item.nombre !== 'string')) {
+        throw new Error('Las sedes recibidas no son v\u00e1lidas. Abre el selector para reintentar.');
+      }
+      if (!controller.signal.aborted) setSedes(data.sedes);
+    } catch (err) {
+      if (!controller.signal.aborted) setErrorSedes(err.message || 'No se pudieron cargar las sedes. Abre el selector para reintentar.');
+    } finally {
+      if (!controller.signal.aborted) { setCargandoSedes(false); sedesController.current = null; }
+    }
+  };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -180,11 +211,14 @@ function CampaniaResumenDialog({ campania, onClose, onRevisar, onPublished, onCo
   };
 
   const filtradas = (datos?.filas || []).filter((fila) => (!modalidad || (modalidad === 'pendientes' ? fila.monto === null : fila.modalidad === modalidad))
+    && (!sede || (fila.atletas_cubiertos?.length
+      ? fila.atletas_cubiertos.some((atleta) => atleta.sede === sede) : fila.sede?._id === sede))
     && (!publicada || !estado || estadoVisible(fila) === estado)
     && (!tipoCobro || (tipoCobro === 'varios' ? fila.tipo_cobro === 'representante' && fila.atletas_cubiertos.length > 1
       : tipoCobro === 'conservados' ? fila.preservado_conversion
         : tipoCobro === 'cubiertos' ? esCubierto(fila) : fila.tipo_cobro === 'individual_sin_representante'))
-    && normalizar(`${titularCargo(fila)} ${detalleCobertura(fila)} ${fila.sede?.nombre || ''}`).includes(normalizar(busqueda).trim()));
+    && (fila.atletas_cubiertos?.length ? fila.atletas_cubiertos : [fila])
+      .some((atleta) => normalizar(`${atleta.nombres} ${atleta.apellidos || ''}`).includes(normalizar(busqueda).trim())));
   const paginaActual = Math.min(pagina, Math.max(0, Math.ceil(filtradas.length / filasPorPagina) - 1));
   const avance = (datos?.filas || []).filter((fila) => fila.modalidad !== 'no_aplica').reduce((conteos, fila) => {
     conteos.total += 1;
@@ -298,9 +332,17 @@ function CampaniaResumenDialog({ campania, onClose, onRevisar, onPublished, onCo
         {datos.totales.con_observaciones > 0 && <Alert severity="warning" sx={{ mb: 2 }}>
           {`${datos.totales.con_observaciones} participante(s) con observaciones${datos.totales.pendientes ? `; ${datos.totales.pendientes} con importe pendiente` : ''}.`}
         </Alert>}
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: publicada ? '2fr 1fr 1fr' : '2fr 1fr' }, gap: 1.75, mb: publicada ? 1.5 : 2 }}>
-          <TextField size="small" label={porRepresentante ? 'Buscar representante, atleta o sede' : 'Buscar atleta o sede'} value={busqueda} onChange={(event) => { setBusqueda(event.target.value); setPagina(0); }}
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))', md: publicada ? '2fr 1fr 1fr 1fr' : '2fr 1fr 1fr' }, gap: 1.75, mb: publicada ? 1.5 : 2 }}>
+          <TextField size="small" label="Buscar atleta" autoComplete="off" value={busqueda} onChange={(event) => { setBusqueda(event.target.value); setPagina(0); }}
             slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchRoundedIcon sx={{ fontSize: 18 }} /></InputAdornment> } }} />
+          <TextField select size="small" label="Sede" value={sede} error={Boolean(errorSedes)} helperText={errorSedes}
+            slotProps={{ select: { onOpen: cargarSedes } }}
+            onChange={(event) => { setSede(event.target.value); setPagina(0); }}>
+            <MenuItem value="">Todas las sedes</MenuItem>
+            {cargandoSedes && <MenuItem disabled>Cargando sedes...</MenuItem>}
+            {sedes?.map((item) => <MenuItem key={item._id} value={item._id}>{item.nombre}</MenuItem>)}
+            {sedes?.length === 0 && <MenuItem disabled>No hay sedes registradas</MenuItem>}
+          </TextField>
           <TextField select size="small" label={'Condici\u00f3n'} value={modalidad} onChange={(event) => { setModalidad(event.target.value); setPagina(0); }}>
             <MenuItem value="">Todas las condiciones</MenuItem>{Object.entries(MODALIDADES).map(([valor, etiqueta]) => <MenuItem key={valor} value={valor}>{etiqueta}</MenuItem>)}
             <MenuItem value="pendientes">Importe pendiente</MenuItem>
@@ -458,7 +500,7 @@ function CampaniaResumenDialog({ campania, onClose, onRevisar, onPublished, onCo
       <Typography sx={{ fontSize: 22, fontWeight: 750, mt: 1, overflowWrap: 'anywhere' }}>{datos && formatoMonto(datos.totales.total_esperado, datos.campania.moneda)}</Typography>
       <Typography sx={{ fontSize: 13, color: '#626879', mt: 1 }}>{datos && `${datos.totales.generales + datos.totales.personalizados} cargos pendientes · ${datos.totales.no_aplica} No aplica`}</Typography>
       <Typography id="publicar-campania-advertencia" sx={{ fontSize: 13, color: '#626879', mt: 2, lineHeight: 1.6 }}>
-        Los cargos quedarán asignados y la campaña abierta. No se registrarán pagos ni se enviarán avisos.
+        La campaña quedará iniciada con los cargos correspondientes de pago.
       </Typography>
     </DialogContent>
     <DialogActions sx={{ p: 2, gap: 1, flexWrap: 'wrap' }}>

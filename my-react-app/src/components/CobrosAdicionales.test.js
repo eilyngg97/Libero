@@ -85,10 +85,10 @@ describe('cobros por representante en campañas', () => {
     const tabla = await screen.findByRole('table', { name: 'Participantes del resumen' });
     expect(within(tabla).getAllByRole('row')).toHaveLength(3);
     expect(screen.getByText(/3 atletas incluidos.*2 cobros/)).toBeInTheDocument();
-    fireEvent.change(screen.getByRole('textbox', { name: 'Buscar representante, atleta o sede' }), { target: { value: 'Luis' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Buscar atleta' }), { target: { value: 'Luis' } });
     expect(within(tabla).getByText('María QA')).toBeInTheDocument();
     expect(within(tabla).queryByText('Eva QA')).not.toBeInTheDocument();
-    fireEvent.change(screen.getByRole('textbox', { name: 'Buscar representante, atleta o sede' }), { target: { value: '' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Buscar atleta' }), { target: { value: '' } });
     fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Tipo de cobro' }));
     fireEvent.click(await screen.findByRole('option', { name: 'Sin representante' }));
     expect(within(tabla).getByText('Eva QA')).toBeInTheDocument();
@@ -103,6 +103,58 @@ describe('cobros por representante en campañas', () => {
     render(<CampaniaResumenDialog campania={actual} onClose={jest.fn()} onRevisar={jest.fn()} onPublished={jest.fn()} />);
     expect(await screen.findByText('Unifica los importes de este representante.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Publicar campaña' })).toBeDisabled();
+  });
+
+  test('busca solo nombres de atletas y filtra familias por las sedes del tenant', async () => {
+    const sedesTenant = [...actual.sedes, { _id: 'sur', nombre: 'Sur' }, { _id: 'este', nombre: 'Este' }];
+    const familia = { ...filas[0], atletas_cubiertos: [atleta('ana', 'Ana'),
+      { ...atleta('luis', 'Luís'), sede: 'sur', nombre_sede: 'Sur' }] };
+    window.fetch.mockImplementation(async (url) => json(url.endsWith('/opciones') ? { sedes: sedesTenant }
+      : { ...preview(), filas: [familia, filas[1]] }));
+    render(<CampaniaResumenDialog campania={actual} onClose={jest.fn()} />);
+    const tabla = await screen.findByRole('table', { name: 'Participantes del resumen' });
+    const buscador = screen.getByRole('textbox', { name: 'Buscar atleta' });
+    expect(buscador).toHaveAttribute('autocomplete', 'off');
+    for (const texto of ['Norte', 'Infantil', 'María']) {
+      fireEvent.change(buscador, { target: { value: texto } });
+      expect(within(tabla).getAllByRole('row')).toHaveLength(1);
+    }
+    fireEvent.change(buscador, { target: { value: ' luis ' } });
+    expect(within(tabla).getByText('María QA')).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Sede' }));
+    expect(await screen.findByRole('option', { name: 'Este' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('option', { name: 'Sur', exact: true }));
+    expect(within(tabla).getByText('María QA')).toBeInTheDocument();
+    expect(within(tabla).queryByText('Eva QA')).not.toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Sede' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Este', exact: true }));
+    expect(within(tabla).getAllByRole('row')).toHaveLength(1);
+    fireEvent.change(buscador, { target: { value: '' } });
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Sede' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Todas las sedes' }));
+    expect(within(tabla).getAllByRole('row')).toHaveLength(3);
+    expect(screen.getByRole('group', { name: 'Total a recaudar' })).toHaveTextContent('20,00');
+    expect(window.fetch.mock.calls.filter(([url]) => url.endsWith('/opciones'))).toHaveLength(1);
+    expect(window.fetch).toHaveBeenCalledWith(expect.stringContaining('/api/campanias-cobro/opciones'),
+      expect.objectContaining({ headers: { Authorization: 'Bearer qa' }, cache: 'no-store', signal: expect.any(AbortSignal) }));
+  });
+
+  test.each([false, true])('informa errores al cargar sedes y permite reintentar (respuesta invalida: %s)', async (invalida) => {
+    let fallo = true;
+    window.fetch.mockImplementation(async (url) => {
+      if (!url.endsWith('/opciones')) return json(preview());
+      return fallo ? { ok: invalida, json: async () => ({ sedes: [{}] }) } : json({ sedes: actual.sedes });
+    });
+    render(<CampaniaResumenDialog campania={actual} onClose={jest.fn()} />);
+    const selector = await screen.findByRole('combobox', { name: 'Sede' });
+    fireEvent.mouseDown(selector);
+    expect(await screen.findByText(/Abre el selector para reintentar/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('option', { name: 'Todas las sedes' }));
+    fallo = false;
+    fireEvent.mouseDown(selector);
+    fireEvent.click(await screen.findByRole('option', { name: 'Norte', exact: true }));
+    expect(screen.queryByText(/Abre el selector para reintentar/)).not.toBeInTheDocument();
+    expect(screen.getByRole('table', { name: 'Participantes del resumen' })).toBeInTheDocument();
   });
 
   test('publica y verifica los conteos de atletas y cobros por separado', async () => {
@@ -1295,10 +1347,13 @@ describe('listado representante de campanas', () => {
     const tarjetas = within(screen.getByRole('list', { name: 'Cobros adicionales del atleta' })).getAllByRole('listitem');
     expect(tarjetas[0]).toHaveStyle({ backgroundColor: '#fffdf8', border: '1px solid #efe7dc', borderRadius: '16px' });
     expect(tarjetas[1]).toHaveStyle({ backgroundColor: '#f6f8ff', border: '1px solid #e5e9f5', borderRadius: '16px' });
-    expect(screen.getByRole('button', { name: 'Reportar pago de Viaje QA' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Reportar pago de Torneo QA' })).toBeDisabled();
-    fireEvent.change(screen.getByLabelText('Buscar campaña'), { target: { value: 'Torneo' } });
-    expect(screen.queryByText('Viaje QA')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Pagar ahora de Viaje QA' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Pagar ahora de Torneo QA' })).toBeDisabled();
+    expect(screen.getAllByRole('button', { name: /Pagar ahora de/ })).toHaveLength(2);
+    expect(screen.queryByRole('textbox', { name: 'Buscar campaña' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Estado' })).not.toBeInTheDocument();
+    expect(tarjetas).toHaveLength(2);
+    expect(screen.getByText('1-2 de 2')).toBeInTheDocument();
     expect(window.fetch.mock.calls[0][0]).toContain('/mis-cargos?alumnoId=ana');
   });
   test('rechaza respuestas de otro atleta y permite reintentar un error', async () => {
@@ -1317,7 +1372,10 @@ describe('listado representante de campanas', () => {
     window.fetch.mockResolvedValue({ ok: true, json: async () => ({ cargos: [{ ...filas[0],
       pago_en_revision: false, disponible: 30 }] }) });
     abrir();
-    fireEvent.click(await screen.findByRole('button', { name: 'Reportar pago de Viaje QA' }));
+    const pagar = await screen.findByRole('button', { name: 'Pagar ahora de Viaje QA' });
+    expect(pagar).toHaveTextContent('Pagar ahora');
+    expect(pagar).toBeEnabled();
+    fireEvent.click(pagar);
     fireEvent.click(screen.getByRole('button', { name: 'Enviar reporte QA' }));
     const aviso = await screen.findByRole('alertdialog', { name: 'Pago reportado' });
     expect(aviso).toHaveAccessibleDescription('Tu pago está pendiente de revisión. El importe se aplicará al saldo cuando sea confirmado.');
@@ -1337,7 +1395,7 @@ describe('listado representante de campanas', () => {
       disponible: 30, pago_en_revision: false, campania: { ...filas[0].campania, estado: 'cancelada' } }] }) });
     abrir();
     expect(await screen.findByText('Campana cancelada')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Reportar pago de Viaje QA' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Pagar ahora de Viaje QA' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Historial de Viaje QA' })).toBeEnabled();
   });
 });
@@ -1923,7 +1981,7 @@ describe('pagos individuales campania', () => {
     fireEvent.click(await screen.findByRole('option', { name: 'En revisión', exact: true }));
     fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Condición' }));
     fireEvent.click(await screen.findByRole('option', { name: 'Personalizado', exact: true }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Buscar atleta o sede' }), { target: { value: 'Norte' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Buscar atleta' }), { target: { value: 'Atleta 1' } });
     expect(within(tabla).getByRole('row', { name: /Atleta 1 QA/ })).toBeInTheDocument();
     expect(screen.getByRole('group', { name: 'Total a recaudar' })).toHaveTextContent(/120,00/);
     const progreso = screen.getByRole('region', { name: 'Avance de cobros' });
@@ -1933,7 +1991,7 @@ describe('pagos individuales campania', () => {
     for (const label of ['Pagados', 'Pendientes', 'En revisión', 'Con abono']) {
       expect(within(progreso).getByRole('group', { name: label })).toHaveTextContent('1');
     }
-    fireEvent.change(screen.getByRole('textbox', { name: 'Buscar atleta o sede' }), { target: { value: 'Sin coincidencia' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Buscar atleta' }), { target: { value: 'Sin coincidencia' } });
     expect(within(tabla).queryByRole('row', { name: /Atleta 1 QA/ })).not.toBeInTheDocument();
     expect(window.fetch).toHaveBeenCalledTimes(1);
   });
@@ -2679,11 +2737,30 @@ describe('resumen previo', () => {
     expect(screen.queryByText('Ana 11 QA')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Página siguiente' }));
     expect(screen.getByText('Ana 11 QA')).toBeInTheDocument();
-    fireEvent.change(screen.getByRole('textbox', { name: 'Buscar atleta o sede' }), { target: { value: 'Ana 1 QA' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Buscar atleta' }), { target: { value: 'Ana 1 QA' } });
     expect(screen.getByText('Ana 1 QA')).toBeInTheDocument();
     expect(screen.queryByText('Ana 11 QA')).not.toBeInTheDocument();
     expect(screen.getByRole('group', { name: 'Total a recaudar' })).toHaveTextContent(/USD.*360,00/);
     expect(screen.getByRole('group', { name: 'Participantes' })).toHaveTextContent('12');
+  });
+  test('el filtro de sede vuelve a la primera pagina y se combina con la condicion', async () => {
+    data.filas = Array.from({ length: 12 }, (_, indice) => ({ ...data.filas[0], alumno: `atleta-${indice}`,
+      nombres: `Ana ${indice}`, sede: indice === 11 ? { _id: 'sur', nombre: 'Sur' } : data.filas[0].sede }));
+    data.campania.participantes = data.filas.map((fila) => fila.alumno);
+    data.totales = { participantes: 12, generales: 12, personalizados: 0, no_aplica: 0, pendientes: 0,
+      con_observaciones: 0, subtotal_calculado: 360, total_esperado: 360 };
+    window.fetch.mockImplementation(async (url) => ({ ok: true, json: async () => url.endsWith('/opciones')
+      ? { sedes: [{ _id: 'norte', nombre: 'Norte' }, { _id: 'sur', nombre: 'Sur' }] } : data }));
+    await abrir();
+    fireEvent.click(screen.getByRole('button', { name: 'Página siguiente' }));
+    expect(screen.getByText('11-12 de 12')).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Sede' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Norte', exact: true }));
+    expect(screen.getByText('1-10 de 11')).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Condición' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Personalizado', exact: true }));
+    expect(screen.getByText('No hay participantes que coincidan con los filtros.')).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Total a recaudar' })).toHaveTextContent(/USD.*360,00/);
   });
   test('resumen previo recalcula con nuevos datos y permite volver a participantes sin guardar', async () => {
     const { onRevisar } = await abrir();
