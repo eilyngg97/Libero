@@ -8,6 +8,7 @@ const { obtenerCoberturaMensualidad, ordenarPagos } = require('../services/month
 const TENANT = 'monarca';
 const ANIO = 2026;
 const CANTIDAD = 30;
+const CANTIDAD_PARCIAL = 28;
 const OPERACION = 'monarca-pagos-2026-11-a-2026-10';
 const JOURNAL = 'correcciones_pagos';
 const EJSON = mongoose.mongo.BSON.EJSON;
@@ -49,17 +50,18 @@ async function leerSnapshot(colecciones, session) {
   };
 }
 
-function construirPlan(snapshot, baseDatos, ahora = new Date()) {
+function construirPlan(snapshot, baseDatos, ahora = new Date(), { soloElegibles = false } = {}) {
   const conflictos = [];
+  const bloqueos = [];
   const filas = [];
   const movimientos = [];
   const origenes = snapshot.origenes.map((origenId) => snapshot.mensualidades.find((cuota) => id(cuota._id) === id(origenId)));
-  if (origenes.length !== CANTIDAD) conflictos.push(`Se esperaban exactamente ${CANTIDAD} mensualidades Pagado de noviembre; hay ${origenes.length}.`);
-  if (new Set(origenes.map((cuota) => id(cuota?.id_alumno))).size !== origenes.length) conflictos.push('Hay alumnos duplicados en noviembre.');
-  if (snapshot.dependencias.length) conflictos.push('Hay mensualidades con creditos originados en octubre/noviembre; requieren revision individual.');
+  if (origenes.length !== CANTIDAD) bloqueos.push(`Se esperaban exactamente ${CANTIDAD} mensualidades Pagado de noviembre; hay ${origenes.length}.`);
+  if (new Set(origenes.map((cuota) => id(cuota?.id_alumno))).size !== origenes.length) bloqueos.push('Hay alumnos duplicados en noviembre.');
+  if (snapshot.dependencias.length) bloqueos.push('Hay mensualidades con creditos originados en octubre/noviembre; requieren revision individual.');
   for (const origen of origenes) {
     if (!origen || origen.mes !== 11 || origen.anio !== ANIO || origen.estatus !== 'Pagado') {
-      conflictos.push('El snapshot contiene un origen fuera del periodo autorizado.');
+      bloqueos.push('El snapshot contiene un origen fuera del periodo autorizado.');
       continue;
     }
     const alumno = snapshot.alumnos.find((item) => id(item._id) === id(origen.id_alumno));
@@ -88,12 +90,12 @@ function construirPlan(snapshot, baseDatos, ahora = new Date()) {
     if (!coberturaOrigen.cubreEsperadoConTolerancia) motivos.push('los detalles no justifican el estado Pagado de noviembre');
     if (centavos(coberturaOrigen.totalPagado) > centavos(origen.monto_esperado)
       || destino && centavos(coberturaDestino.totalPagado) > centavos(destino.monto_esperado)) motivos.push('el traslado generaria o retiraria saldo a favor');
-    const estadoOctubre = coberturaDestino.cubreEsperadoConTolerancia ? 'Pagado' : 'Abono';
+    const estadoOctubre = destino ? (coberturaDestino.cubreEsperadoConTolerancia ? 'Pagado' : 'Abono') : null;
     filas.push({
       alumno: id(origen.id_alumno), nombre: alumno ? `${alumno.nombres} ${alumno.apellidos || ''}`.trim() : '',
       noviembre: id(origen._id), octubre: destino ? id(destino._id) : null,
       pagos: pagos.map((pago) => id(pago._id)), totalPagado: coberturaOrigen.totalPagado,
-      montoOctubre: destino?.monto_esperado, recargoOctubre: destino?.recargo_aplicado_usd || 0,
+      montoOctubre: destino?.monto_esperado ?? null, recargoOctubre: destino?.recargo_aplicado_usd || 0,
       estadoOctubre, estadoNoviembre: 'Insolvente', conflictos: motivos
     });
     conflictos.push(...motivos.map((motivo) => `${origen._id}: ${motivo}`));
@@ -110,18 +112,25 @@ function construirPlan(snapshot, baseDatos, ahora = new Date()) {
       || new Set(detalles.map((pago) => id(pago.id_mensualidad))).size !== detalles.length
       || centavos(grupo.monto_total) !== detalles.reduce((total, pago) => total + centavos(pago.monto_pagado), 0)
       || centavos(grupo.monto_total_bs) !== detalles.reduce((total, pago) => total + centavos(pago.monto_pagado_bs), 0)) {
-      conflictos.push(`${grupoId}: grupo incompleto, no conciliado o con importes inconsistentes; no se modificara parcialmente.`);
+      bloqueos.push(`${grupoId}: grupo incompleto, no conciliado o con importes inconsistentes; no se modificara parcialmente.`);
     }
   }
-  return { operacion: OPERACION, tenantId: TENANT, baseDatos, huella: huella({ baseDatos, snapshot }),
-    mensualidades: origenes.length, detalles: pagosMovidos.length, grupos: gruposIds.size, filas, conflictos, movimientos };
+  if (soloElegibles && movimientos.length !== CANTIDAD_PARCIAL) {
+    bloqueos.push(`El modo parcial exige exactamente ${CANTIDAD_PARCIAL} mensualidades elegibles y 2 excluidas; hay ${movimientos.length} elegibles.`);
+  }
+  const excluidas = filas.filter((fila) => fila.conflictos.length)
+    .map((fila) => ({ mensualidad: fila.noviembre, motivos: fila.conflictos }));
+  return { operacion: OPERACION, tenantId: TENANT, baseDatos, soloElegibles, huella: huella({ baseDatos, snapshot, soloElegibles }),
+    mensualidades: origenes.length, elegibles: movimientos.length, excluidas, bloqueos,
+    detalles: pagosMovidos.length, grupos: gruposIds.size, filas, conflictos: [...bloqueos, ...conflictos], movimientos };
 }
 
 function validarAprobacion(reporte, plan) {
   if (reporte.operacion !== OPERACION || reporte.tenantId !== TENANT || reporte.baseDatos !== plan.baseDatos
-    || reporte.huella !== huella({ baseDatos: reporte.baseDatos, snapshot: reporte.snapshot })
+    || reporte.soloElegibles !== plan.soloElegibles
+    || reporte.huella !== huella({ baseDatos: reporte.baseDatos, snapshot: reporte.snapshot, soloElegibles: reporte.soloElegibles })
     || reporte.huella !== plan.huella) throw new Error('El lote cambio o el reporte no corresponde a Monarca. Genera otra vista previa.');
-  if (plan.conflictos.length) throw new Error(`Lote bloqueado: ${plan.conflictos.join('; ')}`);
+  if (plan.bloqueos.length || (!plan.soloElegibles && plan.conflictos.length)) throw new Error(`Lote bloqueado: ${plan.conflictos.join('; ')}`);
 }
 
 function valoresHistorial(cuota, estatus = cuota.estatus) {
@@ -168,10 +177,12 @@ async function aplicar(colecciones, journal, plan, session, fecha, actor) {
     if (resultado.modifiedCount !== 1) throw new Error('Un pago agrupado cambio durante el traslado.');
   }
   await journal.insertOne({ _id: OPERACION, tenantId: TENANT, huella: plan.huella, fecha, actor,
-    mensualidades: plan.mensualidades, detalles: plan.detalles, grupos: plan.grupos }, { session });
+    soloElegibles: plan.soloElegibles, mensualidadesEvaluadas: plan.mensualidades,
+    mensualidades: plan.movimientos.length, excluidas: plan.excluidas,
+    detalles: plan.detalles, grupos: plan.grupos }, { session });
 }
 
-async function verificar(colecciones, plan, session) {
+async function verificar(colecciones, plan, snapshot, session) {
   for (const { origen, destino, pagos, estadoOctubre } of plan.movimientos) {
     const noviembre = await colecciones.Mensualidad.findOne({ _id: origen._id }, { session });
     const octubre = await colecciones.Mensualidad.findOne({ _id: destino._id }, { session });
@@ -185,6 +196,19 @@ async function verificar(colecciones, plan, session) {
       const normalizar = ({ id_mensualidad, updatedAt, ...resto }) => resto;
       if (!actual || huella(normalizar(actual)) !== huella(normalizar(pago))) throw new Error('Un pago perdio datos durante el traslado.');
     }
+    const idsExcluidos = new Set(plan.excluidas.map((fila) => fila.mensualidad));
+    const alumnosExcluidos = snapshot.mensualidades.filter((cuota) => idsExcluidos.has(id(cuota._id))).map((cuota) => cuota.id_alumno);
+    if (alumnosExcluidos.length) {
+      const idsAlumnos = new Set(alumnosExcluidos.map(id));
+      const cuotasAnteriores = snapshot.mensualidades.filter((cuota) => idsAlumnos.has(id(cuota.id_alumno)));
+      const cuotasActuales = await consulta(colecciones.Mensualidad, { id_alumno: { $in: alumnosExcluidos } }, session);
+      const idsCuotas = new Set(cuotasAnteriores.map((cuota) => id(cuota._id)));
+      const pagosAnteriores = snapshot.pagos.filter((pago) => idsCuotas.has(id(pago.id_mensualidad)));
+      const pagosActuales = await consulta(colecciones.PagoDetalle, { id_mensualidad: { $in: cuotasAnteriores.map((cuota) => cuota._id) } }, session);
+      if (huella(cuotasAnteriores) !== huella(cuotasActuales) || huella(pagosAnteriores) !== huella(pagosActuales)) {
+        throw new Error('Una mensualidad excluida o sus pagos cambiaron. Se revierte todo el lote.');
+      }
+    }
   }
 }
 
@@ -192,7 +216,7 @@ async function guardarArchivo(archivo, datos) {
   await fs.writeFile(archivo, EJSON.stringify(datos, { relaxed: false }), { flag: 'wx', mode: 0o600 });
 }
 
-async function corregir(models, { tenant, apply = false, reporte, confirmar, actor, guardarRespaldo } = {}) {
+async function corregir(models, { tenant, apply = false, soloElegibles = false, reporte, confirmar, actor, guardarRespaldo } = {}) {
   validarTenant(tenant);
   const connection = models.Mensualidad.db;
   const colecciones = Object.fromEntries(['Mensualidad', 'PagoDetalle', 'PagoAgrupado', 'Alumno']
@@ -201,7 +225,7 @@ async function corregir(models, { tenant, apply = false, reporte, confirmar, act
   if (await journal.findOne({ _id: OPERACION })) throw new Error('Esta correccion ya fue aplicada. No se repetiran los traslados.');
   if (!apply) {
     const snapshot = await leerSnapshot(colecciones);
-    return { ...construirPlan(snapshot, connection.name), snapshot, soloLectura: true };
+    return { ...construirPlan(snapshot, connection.name, new Date(), { soloElegibles }), snapshot, soloLectura: true };
   }
   if (!reporte || confirmar !== reporte.huella || !/^[a-f0-9]{64}$/.test(confirmar || '') || !actor?.trim() || typeof guardarRespaldo !== 'function') {
     throw new Error('Aplicar exige la huella exacta del reporte, --actor y un respaldo persistente.');
@@ -209,14 +233,14 @@ async function corregir(models, { tenant, apply = false, reporte, confirmar, act
   const resultado = await ejecutarConTransaccion(models.Mensualidad, async (session) => {
     if (await journal.findOne({ _id: OPERACION }, { session })) throw new Error('Esta correccion ya fue aplicada.');
     const snapshot = await leerSnapshot(colecciones, session);
-    const plan = construirPlan(snapshot, connection.name);
+    const plan = construirPlan(snapshot, connection.name, new Date(), { soloElegibles });
     validarAprobacion(reporte, plan);
     const fecha = new Date();
     const respaldo = await guardarRespaldo({ operacion: OPERACION, tenantId: TENANT, baseDatos: connection.name,
       huella: plan.huella, fecha, actor, snapshot });
     if (typeof respaldo !== 'string' || !respaldo) throw new Error('No se pudo verificar la ubicacion del respaldo.');
     await aplicar(colecciones, journal, plan, session, fecha, actor);
-    await verificar(colecciones, plan, session);
+    await verificar(colecciones, plan, snapshot, session);
     return { ...plan, respaldo };
   }, { obligatoria: true });
   const registro = await journal.findOne({ _id: OPERACION, huella: resultado.huella });
@@ -225,9 +249,10 @@ async function corregir(models, { tenant, apply = false, reporte, confirmar, act
 }
 
 function parseArgs(argv) {
-  const args = { apply: false };
+  const args = { apply: false, soloElegibles: false };
   for (const token of argv) {
     if (token === '--apply') args.apply = true;
+    else if (token === '--solo-elegibles') args.soloElegibles = true;
     else if (token === '--help') args.help = true;
     else {
       const match = /^--(tenant-id|reporte|confirmar|actor)=(.+)$/.exec(token);
@@ -250,11 +275,17 @@ async function main() {
 Ejecutar en el backend del servidor con sus variables de produccion. No compartir el .env.
 Vista previa (sin escrituras en Mongo): node scripts/reasignar_pagos_monarca_octubre.js --tenant-id=monarca --reporte=<archivo-nuevo.ejson>
 Aplicar: node scripts/reasignar_pagos_monarca_octubre.js --tenant-id=monarca --reporte=<archivo-revisado.ejson> --apply --confirmar=<huella> --actor=<operador>
+Para dejar los 2 casos bloqueados intactos: agregar --solo-elegibles TANTO a la nueva vista previa COMO al aplicar.
+Ese modo exige exactamente 28 mensualidades elegibles de las 30 y nunca divide un pago agrupado.
 Antes de aplicar: respaldar la BD del tenant y pausar portal y procesos de escritura/cron.
 El reporte contiene datos financieros: guardarlo fuera del repositorio y no compartirlo publicamente.
 Se crea otro respaldo EJSON antes de escribir. No se tocan comprobantes ni fechas reales.
 No se modifican importes ni recargos. Octubre puede quedar en Abono si el pago no cubre su deuda.
-Creditos, grupos incompletos, octubre con pagos o cambios desde la vista previa bloquean TODO el lote.
+Sin --solo-elegibles, cualquier conflicto bloquea TODO el lote.
+En modo parcial se excluyen los casos con conflictos, pero grupos incompletos, dependencias de credito,
+una cantidad diferente de 28 elegibles o cambios desde la vista previa siguen bloqueando TODO el lote.
+La salida muestra elegibles, excluidas y aplicadas por separado. Se exige un reporte nuevo para el modo parcial.
+La correccion solo se ejecuta una vez; el journal conserva las excluidas para su revision posterior.
 Si el commit falla o su resultado es incierto, revisar correcciones_pagos antes de reintentar.
 No restaurar el respaldo sobre datos que hayan cambiado despues de esta operacion.`);
     return;
@@ -274,7 +305,7 @@ No restaurar el respaldo sobre datos que hayan cambiado despues de esta operacio
     .map((nombre) => [nombre, getTenantModel(connection, nombre)]));
   const archivo = path.resolve(args.reporte);
   const reporte = args.apply ? EJSON.parse(await fs.readFile(archivo, 'utf8')) : null;
-  const resultado = await corregir(models, { tenant, apply: args.apply, reporte, confirmar: args.confirmar, actor: args.actor,
+  const resultado = await corregir(models, { tenant, apply: args.apply, soloElegibles: args.soloElegibles, reporte, confirmar: args.confirmar, actor: args.actor,
     guardarRespaldo: async (datos) => {
       const destino = path.join(path.dirname(archivo), `respaldo-${OPERACION}-${randomUUID()}.ejson`);
       await guardarArchivo(destino, datos);
@@ -288,9 +319,11 @@ No restaurar el respaldo sobre datos que hayan cambiado despues de esta operacio
   console.table(resultado.filas.map(({ nombre, noviembre, totalPagado, montoOctubre, estadoOctubre, conflictos }) => ({
     nombre, noviembre, totalPagado, montoOctubre, estadoOctubre, conflictos: conflictos.join('; ')
   })));
-  console.log(JSON.stringify({ aplicado: args.apply, mensualidades: resultado.mensualidades, detalles: resultado.detalles,
-    grupos: resultado.grupos, conflictos: resultado.conflictos, huella: resultado.huella, respaldo: resultado.respaldo }));
-  if (resultado.conflictos.length) process.exitCode = 1;
+  console.log(JSON.stringify({ aplicado: args.apply, soloElegibles: resultado.soloElegibles,
+    mensualidades: resultado.mensualidades, elegibles: resultado.elegibles, excluidas: resultado.excluidas,
+    aplicadas: args.apply ? resultado.movimientos.length : 0, detalles: resultado.detalles,
+    grupos: resultado.grupos, bloqueos: resultado.bloqueos, conflictos: resultado.conflictos, huella: resultado.huella, respaldo: resultado.respaldo }));
+  if (resultado.bloqueos.length || (!resultado.soloElegibles && resultado.conflictos.length)) process.exitCode = 1;
 }
 
 if (require.main === module) {

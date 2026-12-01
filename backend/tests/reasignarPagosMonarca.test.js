@@ -47,6 +47,7 @@ describe('protecciones de la reasignacion de pagos Monarca', () => {
     expect(() => parseArgs(['--all-tenants'])).toThrow();
     expect(() => parseArgs(['--tenant-id=monarca', '--tenant-id=monarca', '--reporte=qa.ejson'])).toThrow('duplicado');
     expect(parseArgs(['--tenant-id=monarca', '--reporte=qa.ejson'])).toMatchObject({ apply: false });
+    expect(parseArgs(['--tenant-id=monarca', '--reporte=qa.ejson', '--solo-elegibles'])).toMatchObject({ soloElegibles: true });
   });
 
   test('selecciona 30 mensualidades, conserva grupo completo y admite varios detalles por cuota', () => {
@@ -97,6 +98,27 @@ describe('protecciones de la reasignacion de pagos Monarca', () => {
     snapshot.pagos[0].monto_pagado = 1;
     expect(() => validarAprobacion(reporte, plan)).toThrow('lote cambio');
   });
+
+  test('el modo parcial exige 28 elegibles y un reporte nuevo para ese modo', () => {
+    const snapshot = fixture();
+    snapshot.mensualidades[57].es_inscripcion = true;
+    snapshot.mensualidades[59].es_inscripcion = true;
+    const completo = construirPlan(snapshot, 'qa', ahora);
+    const parcial = construirPlan(snapshot, 'qa', ahora, { soloElegibles: true });
+    expect(parcial).toMatchObject({ elegibles: 28, bloqueos: [], soloElegibles: true });
+    expect(parcial.excluidas).toHaveLength(2);
+    expect(() => validarAprobacion({ ...completo, snapshot }, completo)).toThrow('Lote bloqueado');
+    expect(() => validarAprobacion({ ...completo, snapshot }, parcial)).toThrow('lote cambio');
+    expect(() => validarAprobacion({ ...parcial, snapshot }, parcial)).not.toThrow();
+    snapshot.mensualidades[57].es_inscripcion = false;
+    expect(construirPlan(snapshot, 'qa', ahora, { soloElegibles: true }).bloqueos.join('; ')).toContain('exactamente 28');
+  });
+
+  test('la vista previa no presenta octubre como Pagado cuando la mensualidad no existe', () => {
+    const snapshot = fixture();
+    snapshot.mensualidades.shift();
+    expect(construirPlan(snapshot, 'qa', ahora).filas[0]).toMatchObject({ octubre: null, montoOctubre: null, estadoOctubre: null });
+  });
 });
 
 const suite = process.env.RUN_MONGO_CREDIT_TESTS === '1' ? describe : describe.skip;
@@ -133,9 +155,14 @@ suite('reasignacion Monarca en Mongo temporal aislado', () => {
 
   const snapshotBD = async () => huella(await Promise.all([...Object.values(colecciones), connection.db.collection('correcciones_pagos')]
     .map((collection) => collection.find({}).sort({ _id: 1 }).toArray())));
-  const vistaPrevia = () => corregir(models, { tenant });
-  const aplicar = (reporte, guardarRespaldo = jest.fn().mockResolvedValue('respaldo-qa.ejson')) =>
-    corregir(models, { tenant, apply: true, reporte, confirmar: reporte?.huella, actor: 'operador-QA', guardarRespaldo });
+  const vistaPrevia = (soloElegibles = false) => corregir(models, { tenant, soloElegibles });
+  const aplicar = (reporte, guardarRespaldo = jest.fn().mockResolvedValue('respaldo-qa.ejson'), soloElegibles = false) =>
+    corregir(models, { tenant, apply: true, soloElegibles, reporte, confirmar: reporte?.huella, actor: 'operador-QA', guardarRespaldo });
+
+  async function prepararDosExcluidas() {
+    await colecciones.Mensualidad.updateMany({ _id: { $in: datos.origenes.slice(-2) } }, { $set: { es_inscripcion: true } });
+    await colecciones.Mensualidad.deleteOne({ _id: datos.mensualidades[58]._id });
+  }
 
   test('la vista previa no escribe y selecciona solo noviembre Pagado de 2026', async () => {
     await colecciones.Mensualidad.insertMany([
@@ -184,7 +211,8 @@ suite('reasignacion Monarca en Mongo temporal aislado', () => {
     expect(await snapshotBD()).toBe(antes);
   });
 
-  test('el CLI persiste reporte y respaldo EJSON antes de confirmar contra una BD local de QA', async () => {
+  test.each([false, true])('el CLI persiste reporte y respaldo EJSON antes de confirmar; modo parcial=%s', async (soloElegibles) => {
+    if (soloElegibles) await prepararDosExcluidas();
     const directorio = await fs.mkdtemp(path.join(os.tmpdir(), 'libero-qa-monarca-'));
     const core = await mongoose.createConnection(`mongodb://127.0.0.1:27017/${connection.name}_core?replicaSet=rs0`,
       { serverSelectionTimeoutMS: 3000 }).asPromise();
@@ -193,7 +221,8 @@ suite('reasignacion Monarca en Mongo temporal aislado', () => {
         domains: ['monarca.qa.invalid'], dbUri: `mongodb://127.0.0.1:27017/${connection.name}?replicaSet=rs0` });
       const reportePath = path.join(directorio, 'vista-previa.ejson');
       const scriptPath = path.join(__dirname, '..', 'scripts', 'reasignar_pagos_monarca_octubre.js');
-      const ejecutar = (extra = []) => spawnSync(process.execPath, [scriptPath, '--tenant-id=monarca', `--reporte=${reportePath}`, ...extra],
+      const ejecutar = (extra = []) => spawnSync(process.execPath, [scriptPath, '--tenant-id=monarca', `--reporte=${reportePath}`,
+        ...(soloElegibles ? ['--solo-elegibles'] : []), ...extra],
         { encoding: 'utf8', timeout: 20000, env: { ...process.env,
           CORE_MONGO_URI_CURRENT: `mongodb://127.0.0.1:27017/${core.name}?replicaSet=rs0` } });
       const antes = await snapshotBD();
@@ -201,7 +230,8 @@ suite('reasignacion Monarca en Mongo temporal aislado', () => {
       expect({ status: simulacion.status, stderr: simulacion.stderr }).toEqual({ status: 0, stderr: '' });
       expect(await snapshotBD()).toBe(antes);
       const reporte = mongoose.mongo.BSON.EJSON.parse(await fs.readFile(reportePath, 'utf8'));
-      expect(reporte).toMatchObject({ tenantId: 'monarca', mensualidades: 30, conflictos: [] });
+      expect(reporte).toMatchObject({ tenantId: 'monarca', mensualidades: 30, elegibles: soloElegibles ? 28 : 30, bloqueos: [] });
+      expect(reporte.excluidas).toHaveLength(soloElegibles ? 2 : 0);
       const aplicacion = ejecutar(['--apply', `--confirmar=${reporte.huella}`, '--actor=operador-QA']);
       expect({ status: aplicacion.status, stderr: aplicacion.stderr }).toEqual({ status: 0, stderr: '' });
       const archivos = await fs.readdir(directorio);
@@ -210,8 +240,10 @@ suite('reasignacion Monarca en Mongo temporal aislado', () => {
       const respaldo = mongoose.mongo.BSON.EJSON.parse(await fs.readFile(path.join(directorio, respaldoPath), 'utf8'));
       expect(respaldo.huella).toBe(reporte.huella);
       expect(huella(respaldo.snapshot)).toBe(huella(reporte.snapshot));
-      expect(await colecciones.Mensualidad.countDocuments({ mes: 11, estatus: 'Insolvente' })).toBe(30);
-      expect(await colecciones.Mensualidad.countDocuments({ mes: 10, estatus: 'Pagado' })).toBe(30);
+      expect(await colecciones.Mensualidad.countDocuments({ mes: 11, estatus: 'Insolvente' })).toBe(soloElegibles ? 28 : 30);
+      expect(await colecciones.Mensualidad.countDocuments({ mes: 10, estatus: 'Pagado' })).toBe(soloElegibles ? 28 : 30);
+      const resumen = JSON.parse(aplicacion.stdout.trim().split('\n').at(-1));
+      expect(resumen).toMatchObject({ aplicado: true, aplicadas: soloElegibles ? 28 : 30, bloqueos: [] });
       if (process.platform !== 'win32') {
         expect((await fs.stat(reportePath)).mode & 0o777).toBe(0o600);
         expect((await fs.stat(path.join(directorio, respaldoPath))).mode & 0o777).toBe(0o600);
@@ -221,6 +253,40 @@ suite('reasignacion Monarca en Mongo temporal aislado', () => {
       for (const nombre of await fs.readdir(directorio)) await fs.unlink(path.join(directorio, nombre));
       await fs.rmdir(directorio);
     }
+  });
+
+  test('traslada solo las 28 elegibles y conserva intactos todos los registros de las dos excluidas', async () => {
+    await prepararDosExcluidas();
+    const alumnosIds = datos.alumnos.slice(-2).map((alumno) => alumno._id);
+    const cuotas = await colecciones.Mensualidad.find({ id_alumno: { $in: alumnosIds } }).sort({ _id: 1 }).toArray();
+    const pagos = await colecciones.PagoDetalle.find({ id_mensualidad: { $in: cuotas.map((cuota) => cuota._id) } }).sort({ _id: 1 }).toArray();
+    const reporte = await vistaPrevia(true);
+    expect(reporte).toMatchObject({ mensualidades: 30, elegibles: 28, detalles: 28, grupos: 1, bloqueos: [] });
+    const resultado = await aplicar(reporte, jest.fn().mockResolvedValue('respaldo-parcial.ejson'), true);
+    expect(resultado.excluidas).toHaveLength(2);
+    expect(await colecciones.Mensualidad.find({ id_alumno: { $in: alumnosIds } }).sort({ _id: 1 }).toArray()).toEqual(cuotas);
+    expect(await colecciones.PagoDetalle.find({ id_mensualidad: { $in: cuotas.map((cuota) => cuota._id) } }).sort({ _id: 1 }).toArray()).toEqual(pagos);
+    expect(await colecciones.Mensualidad.countDocuments({ mes: 11, estatus: 'Pagado' })).toBe(2);
+    expect(await colecciones.Mensualidad.countDocuments({ mes: 11, estatus: 'Insolvente' })).toBe(28);
+    expect(await colecciones.Mensualidad.countDocuments({ mes: 10, estatus: 'Pagado' })).toBe(28);
+    const registro = await connection.db.collection('correcciones_pagos').findOne({});
+    expect(registro).toMatchObject({ soloElegibles: true, mensualidadesEvaluadas: 30, mensualidades: 28, detalles: 28 });
+    expect(registro.excluidas).toEqual(reporte.excluidas);
+    await expect(aplicar(reporte, jest.fn(), true)).rejects.toThrow('ya fue aplicada');
+  });
+
+  test('el modo parcial tampoco divide un pago agrupado si uno de sus miembros esta excluido', async () => {
+    await prepararDosExcluidas();
+    await colecciones.Mensualidad.updateOne({ _id: datos.origenes[28] }, { $unset: { es_inscripcion: '' } });
+    await colecciones.Mensualidad.updateOne({ _id: datos.origenes[0] }, { $set: { es_inscripcion: true } });
+    const reporte = await vistaPrevia(true);
+    expect(reporte.elegibles).toBe(28);
+    expect(reporte.bloqueos.join('; ')).toContain('grupo incompleto');
+    const antes = await snapshotBD();
+    const respaldo = jest.fn();
+    await expect(aplicar(reporte, respaldo, true)).rejects.toThrow('grupo incompleto');
+    expect(respaldo).not.toHaveBeenCalled();
+    expect(await snapshotBD()).toBe(antes);
   });
 
   test('un cambio posterior a la vista previa bloquea el lote antes de respaldar o escribir', async () => {
