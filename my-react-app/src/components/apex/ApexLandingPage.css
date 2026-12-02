@@ -22,8 +22,8 @@
 .apex-brand-symbol { position: relative; display: block; width: 40px; height: 40px; overflow: hidden; }
 .apex-brand-symbol img { position: absolute; width: 80px; max-width: none; height: auto; top: -20px; left: -20px; }
 .apex-nav { display: flex; gap: 32px; align-items: center; }
-.apex-nav button { padding: 10px 0; color: var(--apex-muted); border: 0; background: none; font-size: 15px; font-weight: 800; }
-.apex-nav button:hover { color: white; }
+.apex-nav button, .apex-nav a { padding: 10px 0; color: var(--apex-muted); border: 0; background: none; font-size: 15px; font-weight: 800; text-decoration: none; }
+.apex-nav button:hover, .apex-nav a:hover { color: white; }
 .apex-header-actions { display: flex; gap: 14px; align-items: center; }
 .apex-page .apex-button, .apex-dialog .apex-button { min-height: 48px; padding: 12px 20px; margin: 0; display: inline-flex; align-items: center; justify-content: center; gap: 12px; border: 1px solid transparent; border-radius: 14px; text-decoration: none; font-size: 15px; font-weight: 800; line-height: 1.5; color: white; cursor: pointer; }
 .apex-page .apex-button-primary, .apex-dialog .apex-button-primary { background: var(--apex-accent, linear-gradient(110deg, #d52bd0, #f52b7c, #ff701c)); box-shadow: 0 12px 32px rgba(238,43,125,.13); }
@@ -60,36 +60,144 @@
 @media (prefers-reduced-motion: reduce) { .apex-marquee { overflow-x: auto; } .apex-marquee-track { animation: none; } .apex-academies-copy { display: none; } }
 .apex-dialog.MuiPaper-root { background: #111227; color: #fff; border: 1px solid rgba(255,255,255,.14); border-radius: 8px; font-family: 'Manrope', 'Segoe UI', sans-serif; }
 .apex-dialog p { line-height: 1.8; color: #c5c5d2; }
+.apex-solutions { padding: 96px 32px 48px; scroll-margin-top: 32px; background: var(--apex-bg); }
+.apex-solutions-inner { max-width: 1160px; margin-inline: auto; }
+.apex-solutions-heading { max-width: 840px; margin: 0 auto 56px; text-align: center; }
+.apex-solutions-eyebrow { margin: 0 0 20px; color: #fa739f; font-size: 12px; font-weight: 800; line-height: 1.6; letter-spacing: 2px; text-transform: uppercase; }
+.apex-solutions-heading h2 { margin: 0; font-size: 48px; font-weight: 800; line-height: 1.2; }
+.apex-solutions-heading h2 span { background: var(--apex-accent); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.apex-solutions-heading > p:last-child { max-width: 680px; margin: 24px auto 0; color: var(--apex-muted); font-size: 16px; line-height: 1.85; }
+.apex-solutions-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.apex-solution-card { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; padding: 28px; border: 1px solid var(--apex-border); border-radius: 22px; background: linear-gradient(140deg, rgba(255,255,255,.045), rgba(213,43,208,.055) 50%, rgba(255,255,255,.015)); }
+.apex-solution-icon { display: inline-flex; align-items: center; justify-content: center; width: 48px; height: 48px; border-radius: 14px; }
+.apex-solution-icon-purple { color: #e669ef; background: rgba(213,43,208,.14); }
+.apex-solution-icon-orange { color: #ff955d; background: rgba(255,112,28,.14); }
+.apex-solution-icon-blue { color: #69b8ff; background: rgba(73,154,238,.14); }
+.apex-solution-card h3 { margin: 28px 0 12px; color: var(--apex-text); font-size: 18px; font-weight: 800; line-height: 1.5; }
+.apex-solution-card > p { flex: 1; margin: 0; color: var(--apex-muted); font-size: 14px; line-height: 1.85; }
+.apex-solution-card button { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 16px; padding: 8px 0; border: 0; background: none; color: var(--apex-muted); font-size: 13px; font-weight: 800; line-height: 1.6; }
+.apex-solution-card button:hover { color: var(--apex-text); }
+.apex-solution-card button svg { width: 16px; height: 16px; }
+@media (max-width: 900px) { .apex-solutions-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) {
+  .apex-solutions { padding: 64px 20px 24px; }
+  .apex-solutions-heading { margin-bottom: 32px; }
+  .apex-solutions-heading h2 { font-size: 34px; }
+  .apex-solutions-heading > p:last-child { margin-top: 20px; font-size: 15px; }
+  .apex-solutions-grid { grid-template-columns: 1fr; }
+  .apex-solution-card { padding: 24px; border-radius: 18px; }
+  .apex-solution-card h3 { margin-top: 24px; }
+}
 .apex-platform-preview { background: var(--apex-bg); padding: 64px 32px 80px; }
-.apex-device-stage { position: relative; max-width: 1320px; margin-inline: auto; padding: 0 36px 64px; }
-.apex-desktop-device { overflow: hidden; border: 1px solid #c9cad4; border-radius: 8px; background: #08091f; box-shadow: 0 24px 60px rgba(0,0,0,.25); }
-.apex-browser-bar { height: 44px; background: #f3f4f8; display: flex; align-items: center; justify-content: center; position: relative; }
-.apex-browser-dots { display: flex; gap: 7px; position: absolute; left: 18px; }
-.apex-browser-dots i { width: 8px; height: 8px; border-radius: 50%; background: #c5c7d1; }
-.apex-browser-address { width: 200px; max-width: 40%; padding: 5px 12px; text-align: center; border-radius: 6px; background: #e7e8ef; color: #747787; font-size: 11px; }
-.apex-desktop-screen { aspect-ratio: 16 / 9; }
-.apex-desktop-screen img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.apex-mobile-device { position: absolute; right: 0; bottom: 0; width: 23%; aspect-ratio: 9 / 18; padding: 18px 7px 7px; overflow: hidden; border: 3px solid #37394f; border-radius: 24px; background: #08091f; box-shadow: 0 18px 48px rgba(0,0,0,.4); }
-.apex-mobile-device img { display: block; width: 100%; height: 100%; object-fit: contain; border-radius: 12px; }
-.apex-phone-speaker { position: absolute; top: 7px; left: 40%; width: 20%; height: 4px; border-radius: 4px; background: #37394f; }
-.apex-focus-badge { position: absolute; left: 0; bottom: 16%; display: flex; align-items: center; gap: 14px; max-width: 260px; padding: 16px; border: 1px solid #e5e7eb; border-radius: 8px; background: white; box-shadow: 0 12px 32px rgba(0,0,0,.15); color: #111827; }
-.apex-focus-icon { width: 46px; height: 46px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; border-radius: 8px; background: #d1fae5; color: #059669; }
-.apex-focus-badge p { display: grid; gap: 4px; margin: 0; }
-.apex-focus-badge strong { font-size: 24px; line-height: 1.2; font-weight: 800; }
-.apex-focus-badge p span { font-size: 12px; line-height: 1.5; color: #4b5563; }
+.apex-dashboard-mockup { display: block; width: 100%; max-width: 1320px; height: auto; margin-inline: auto; }
 @media (max-width: 600px) {
   .apex-platform-preview { padding: 40px 16px 48px; }
-  .apex-device-stage { padding: 0 10px 90px; }
-  .apex-browser-bar { height: 28px; }
-  .apex-browser-dots { left: 10px; gap: 4px; }
-  .apex-browser-dots i { width: 5px; height: 5px; }
-  .apex-browser-address { font-size: 9px; padding: 3px 8px; }
-  .apex-mobile-device { width: 30%; min-width: 88px; padding: 14px 4px 4px; border-width: 2px; border-radius: 16px; }
-  .apex-mobile-device img { border-radius: 9px; }
-  .apex-focus-badge { bottom: 12px; max-width: 60%; gap: 8px; padding: 10px; }
-  .apex-focus-icon { width: 32px; height: 32px; }
-  .apex-focus-badge strong { font-size: 20px; }
-  .apex-focus-badge p span { font-size: 10px; }
+}
+.apex-rosters { padding: 64px 24px; overflow: hidden; background: var(--apex-bg); }
+.apex-rosters-stage { position: relative; isolation: isolate; max-width: 1440px; margin-inline: auto; padding-top: clamp(40px, 8vw, 112px); }
+.apex-rosters-word { position: absolute; z-index: -1; top: 0; left: 0; width: 100%; margin: 0; color: rgba(213,43,208,.16); font-size: clamp(64px, 18.4vw, 264px); font-weight: 800; line-height: 1; text-align: center; white-space: nowrap; }
+.apex-rosters-laptop { display: block; width: 84%; max-width: 1080px; height: auto; margin-inline: auto; -webkit-mask-image: linear-gradient(#000 72%, transparent 98%); mask-image: linear-gradient(#000 72%, transparent 98%); }
+@media (max-width: 600px) {
+  .apex-rosters { padding: 40px 16px; }
+  .apex-rosters-stage { padding-top: 24px; }
+  .apex-rosters-word { font-size: 18.4vw; }
+  .apex-rosters-laptop { width: 100%; }
+}
+.apex-team { padding: 64px 32px 96px; background: var(--apex-bg); }
+.apex-team-inner { max-width: 1160px; margin-inline: auto; }
+.apex-team-heading { max-width: 720px; margin-inline: auto; text-align: center; }
+.apex-team-heading .apex-eyebrow { margin-bottom: 24px; }
+.apex-team-heading h2 { margin: 0; color: var(--apex-text); font-size: 48px; font-weight: 800; line-height: 1.2; }
+.apex-team-heading h2 span { background: var(--apex-accent); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.apex-team-heading > p:not(.apex-eyebrow) { max-width: 600px; margin: 24px auto 0; color: var(--apex-muted); font-size: 17px; line-height: 1.85; }
+.apex-team-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; max-width: 744px; margin: 40px auto 0; }
+.apex-team-card { justify-self: center; width: 100%; max-width: 360px; margin: 0; overflow: hidden; border: 1px solid var(--apex-border); border-radius: 24px; background: rgba(255,255,255,.035); }
+.apex-team-card img { display: block; width: 100%; height: auto; aspect-ratio: 1; object-fit: cover; filter: grayscale(1); }
+.apex-team-card figcaption { display: grid; gap: 8px; padding: 24px; border-top: 2px solid #d52bd0; }
+.apex-team-card figcaption span { color: var(--apex-muted); font-size: 12px; font-weight: 800; line-height: 1.5; letter-spacing: 2px; }
+.apex-team-card figcaption strong { color: var(--apex-text); font-size: 15px; font-weight: 800; line-height: 1.6; }
+@media (max-width: 900px) { .apex-team-heading h2 { font-size: 40px; } }
+@media (max-width: 600px) {
+  .apex-team { padding: 40px 20px 64px; }
+  .apex-team-cards { grid-template-columns: 1fr; gap: 24px; margin-top: 32px; }
+  .apex-team-heading h2 { font-size: 34px; }
+  .apex-team-heading > p:not(.apex-eyebrow) { margin-top: 20px; font-size: 15px; }
+  .apex-team-card { max-width: 340px; border-radius: 20px; }
+  .apex-team-card figcaption { padding: 20px; }
+}
+.apex-faq { padding: 40px 32px 96px; scroll-margin-top: 32px; background: var(--apex-bg); }
+.apex-faq-inner { max-width: 960px; margin-inline: auto; }
+.apex-faq-heading { margin-bottom: 40px; text-align: center; }
+.apex-faq-heading .apex-eyebrow { margin-bottom: 24px; }
+.apex-faq-heading h2 { margin: 0; font-size: 48px; font-weight: 800; line-height: 1.2; }
+.apex-faq-heading h2 span { background: var(--apex-accent); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.apex-faq-heading > p:last-child { max-width: 600px; margin: 20px auto 0; color: var(--apex-muted); font-size: 17px; line-height: 1.75; }
+.apex-faq-list { display: grid; gap: 14px; }
+.apex-faq-item { overflow: hidden; border: 1px solid var(--apex-border); border-radius: 14px; background: rgba(255,255,255,.035); }
+.apex-faq-item[open] { border-color: #d52bd0; }
+.apex-faq-item summary { display: flex; align-items: center; gap: 20px; padding: 24px; list-style: none; cursor: pointer; }
+.apex-faq-item summary::-webkit-details-marker { display: none; }
+.apex-faq-item summary:hover { background: rgba(255,255,255,.035); }
+.apex-faq-item summary:focus-visible { outline: 2px solid #49c9ee; outline-offset: -5px; border-radius: 14px; }
+.apex-faq-number { flex-shrink: 0; color: #fa739f; font-size: 13px; font-weight: 800; }
+.apex-faq-item h3 { flex: 1; min-width: 0; margin: 0; font-size: 17px; font-weight: 800; line-height: 1.6; }
+.apex-faq-toggle { position: relative; flex: 0 0 28px; height: 28px; border: 1px solid var(--apex-border); border-radius: 50%; }
+.apex-faq-toggle::before, .apex-faq-toggle::after { content: ''; position: absolute; top: 12px; left: 7px; width: 12px; height: 2px; background: #fa739f; }
+.apex-faq-toggle::after { transform: rotate(90deg); }
+.apex-faq-item[open] .apex-faq-toggle::after { display: none; }
+.apex-faq-item > p { margin: 0; padding: 0 72px 24px 64px; color: var(--apex-muted); font-size: 16px; line-height: 1.85; }
+@media (max-width: 600px) {
+  .apex-faq { padding: 32px 20px 64px; }
+  .apex-faq-heading { margin-bottom: 28px; }
+  .apex-faq-heading h2 { font-size: 34px; }
+  .apex-faq-heading > p:last-child { font-size: 15px; }
+  .apex-faq-item summary { gap: 12px; padding: 20px 16px; }
+  .apex-faq-item h3 { font-size: 15px; }
+  .apex-faq-item > p { padding: 0 16px 20px; font-size: 14px; }
+}
+.apex-cta { padding: 24px 32px 100px; background: var(--apex-bg); }
+.apex-cta-card { position: relative; isolation: isolate; overflow: hidden; max-width: 1160px; margin-inline: auto; padding: 76px 40px; border-radius: 32px; background: var(--apex-accent); text-align: center; }
+.apex-cta-icon { display: inline-flex; align-items: center; justify-content: center; width: 48px; height: 48px; margin-bottom: 28px; border-radius: 16px; background: rgba(255,255,255,.16); }
+.apex-cta-card h2 { max-width: 800px; margin: 0 auto; color: var(--apex-text); font-size: 48px; font-weight: 800; line-height: 1.25; }
+.apex-cta-card p { max-width: 560px; margin: 20px auto 0; color: var(--apex-text); font-size: 16px; line-height: 1.75; }
+.apex-cta-actions { display: flex; justify-content: center; gap: 12px; margin-top: 32px; }
+.apex-cta-actions .apex-button { min-height: 56px; padding: 16px 26px; border-radius: 12px; }
+.apex-page .apex-cta-primary { background: white; color: var(--apex-bg); }
+.apex-cta-actions .apex-button-outline { border-color: rgba(255,255,255,.35); background: rgba(255,255,255,.06); }
+@media (max-width: 600px) {
+  .apex-cta { padding: 8px 20px 64px; }
+  .apex-cta-card { padding: 48px 20px; border-radius: 24px; }
+  .apex-cta-icon { margin-bottom: 24px; }
+  .apex-cta-card h2 { font-size: 30px; }
+  .apex-cta-card p { font-size: 15px; }
+  .apex-cta-actions { flex-direction: column; align-items: center; gap: 12px; margin-top: 28px; }
+  .apex-cta-actions .apex-button { width: 100%; max-width: 320px; padding-inline: 16px; }
+}
+.apex-footer { padding: 64px 32px 28px; border-top: 1px solid var(--apex-border); background: var(--apex-bg); }
+.apex-footer-inner { max-width: 1160px; margin-inline: auto; }
+.apex-footer-top { display: grid; grid-template-columns: 1.15fr 1fr 1fr; gap: 48px; padding-bottom: 48px; }
+.apex-footer-top > div { min-width: 0; }
+.apex-footer h2 { margin: 0 0 22px; color: var(--apex-text); font-size: 15px; font-weight: 800; line-height: 1.6; }
+.apex-footer p { margin: 0; color: var(--apex-muted); font-size: 14px; line-height: 1.85; }
+.apex-footer-brand > p { max-width: 300px; margin-top: 18px; }
+.apex-footer address { display: grid; gap: 16px; font-style: normal; }
+.apex-footer address a, .apex-footer address p, .apex-footer-social > a { display: flex; align-items: flex-start; gap: 12px; color: var(--apex-muted); font-size: 14px; line-height: 1.85; text-decoration: none; }
+.apex-footer svg { flex-shrink: 0; width: 20px; height: 20px; margin-top: 3px; color: #fa739f; }
+.apex-footer a span { overflow-wrap: anywhere; }
+.apex-footer address a:hover, .apex-footer-social > a:hover { color: var(--apex-text); }
+.apex-footer-social > p { max-width: 260px; margin-top: 16px; }
+.apex-footer-bottom { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding-top: 24px; border-top: 1px solid var(--apex-border); }
+.apex-footer-bottom p, .apex-footer-bottom > span { color: var(--apex-muted); font-size: 12px; line-height: 1.8; }
+@media (max-width: 900px) {
+  .apex-footer-top { grid-template-columns: 1fr 1fr; gap: 36px; }
+  .apex-footer-brand { grid-column: 1 / -1; }
+  .apex-footer-brand > p { max-width: 440px; }
+}
+@media (max-width: 600px) {
+  .apex-footer { padding: 44px 20px 24px; }
+  .apex-footer-top { grid-template-columns: 1fr; gap: 32px; padding-bottom: 32px; }
+  .apex-footer h2 { margin-bottom: 16px; }
+  .apex-footer-bottom { flex-direction: column; align-items: flex-start; gap: 8px; }
 }
 .apex-access-form { display: grid; gap: 16px; padding-bottom: 12px; }
 .apex-domain-field { display: flex; align-items: center; border: 1px solid #77798a; border-radius: 8px; padding: 12px; gap: 8px; }
