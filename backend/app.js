@@ -12,6 +12,7 @@ const { getTenantConnectionMetrics } = require('./config/tenantBusinessConnectio
 const { authMiddleware, rolMiddleware } = require('./middleware/auth');
 const { recordRequestMetric, getTenantHealthDashboard } = require('./services/tenantHealthMetrics');
 const { getConfiguredDefaultTenantId, getFailSafeTenantId } = require('./services/tenantFallbackService');
+const { publicTenantContext } = require('./services/tenantSubscriptionService');
 
 const app = express();
 const isTestEnv = process.env.NODE_ENV === 'test';
@@ -289,7 +290,7 @@ app.get('/health', (req, res) => {
 app.get('/api/tenant/context', (req, res) => {
   res.json({
     tenantId: req.tenantId || null,
-    tenant: req.tenant || null,
+    tenant: publicTenantContext(req.tenant),
     multiTenantMode: process.env.MULTI_TENANT_MODE === 'true',
     branding: buildTenantBrandingPayload(req)
   });
@@ -298,6 +299,7 @@ app.get('/api/tenant/health', authMiddleware, rolMiddleware('admin'), (req, res)
   const health = getTenantHealthDashboard();
   return res.json(health);
 });
+app.use('/api/tenant/suscripcion', require('./routes/tenantSubscription'));
 app.use('/api/usuarios', require('./routes/usuarios'));
 app.use('/api/roles', require('./routes/roles'));
 app.use('/api/torneos', require('./routes/torneos'));
@@ -307,6 +309,7 @@ app.use('/api/representantes', require('./routes/representantes'));
 app.use('/api/sedes', require('./routes/sedes'));
 app.use('/api/mensualidades', require('./routes/mensualidades'));
 app.use('/api/pagos', require('./routes/pagos'));
+app.use('/api/recibos', require('./routes/recibos'));
 app.use('/api/conciliacion', require('./routes/conciliacion'));
 app.use('/api/operaciones', require('./routes/operaciones'));
 app.use('/api/constancias', require('./routes/constancias'));
@@ -315,6 +318,7 @@ app.use('/api/configuracion', require('./routes/configuracion'));
 app.use('/api/uniformes', require('./routes/uniformes'));
 app.use('/api/recaudos', require('./routes/recaudos'));
 app.use('/api/egresos', require('./routes/egresos'));
+app.use('/api/campanias-cobro', require('./routes/campaniasCobro'));
 app.use('/api/terminos-condiciones', require('./routes/terminosCondiciones'));
 app.use('/api/aspirantes', require('./routes/aspirantes'));
 app.use('/api/landing', require('./routes/landing'));

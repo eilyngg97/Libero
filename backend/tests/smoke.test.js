@@ -60,6 +60,9 @@ jest.mock('../models/PagoDetalle', () => ({
 }));
 
 jest.mock('../models/MensualidadEliminada', () => ({ findOne: jest.fn().mockResolvedValue(null) }));
+jest.mock('../services/paymentReceipt', () => ({
+  guardarMensualidadConRecibo: (mensualidad, { session } = {}) => mensualidad.save(session ? { session } : undefined)
+}));
 
 jest.mock('../models/PagoAgrupado', () => ({
   find: jest.fn(),
@@ -83,6 +86,12 @@ jest.mock('../models/Uniforme', () => ({
 }));
 
 jest.mock('../models/Reposo', () => ({
+  db: {
+    startSession: jest.fn(async () => ({
+      withTransaction: async (operacion) => operacion(null),
+      endSession: jest.fn().mockResolvedValue(undefined)
+    }))
+  },
   find: jest.fn(),
   findOne: jest.fn(),
   deleteMany: jest.fn()
@@ -536,6 +545,39 @@ describe('Backend smoke tests', () => {
     expect(alumno.save).not.toHaveBeenCalled();
     expect(octubre.monto_esperado).toBe(19);
     expect(PagoDetalle.create).not.toHaveBeenCalled();
+  });
+
+  test('GET mensualidades expone fecha del ultimo pago solo para cuotas pagadas y conserva fechas historicas', async () => {
+    const token = makeToken({ id: 'u1', rol: 'admin', permisos: ['mensualidades.manage'] });
+    const base = { id_alumno: { _id: 'a1', nombres: 'Ana', saldo_a_favor_mensualidades: 0 },
+      mes: 10, anio: 2026, monto_esperado: 15, estatus: 'Pagado' };
+    const cuotas = [
+      { ...base, _id: 'pagada', fecha_pago: '2026-10-01' },
+      { ...base, _id: 'historica', fecha_pago: '2026-10-02' },
+      { ...base, _id: 'sin-fecha' },
+      { ...base, _id: 'revision', estatus: 'En revision', fecha_pago: '2026-10-03' }
+    ];
+    Mensualidad.find.mockReturnValue({
+      populate: jest.fn().mockResolvedValue(cuotas),
+      then: (resolve, reject) => Promise.resolve(cuotas).then(resolve, reject)
+    });
+    PagoDetalle.find.mockImplementation((filter) => filter.id_pago_agrupado
+      ? { select: jest.fn().mockResolvedValue([]) } : Promise.resolve([]));
+    PagoDetalle.aggregate = jest.fn().mockResolvedValue([
+      { _id: 'pagada', total_pagado: 15, fecha_ultimo_pago: new Date('2026-10-06T00:00:00.000Z') },
+      { _id: 'revision', total_pagado: 15, fecha_ultimo_pago: new Date('2026-10-07T00:00:00.000Z') }
+    ]);
+    const res = await request(app).get('/api/mensualidades?mes=10&anio=2026').set('Authorization', `Bearer ${token}`);
+    expect(res.status).toBe(200);
+    expect(res.body.map(({ _id, fecha_ultimo_pago }) => ({ _id, fecha_ultimo_pago }))).toEqual([
+      { _id: 'pagada', fecha_ultimo_pago: '2026-10-06T00:00:00.000Z' },
+      { _id: 'historica', fecha_ultimo_pago: '2026-10-02' },
+      { _id: 'sin-fecha', fecha_ultimo_pago: null },
+      { _id: 'revision', fecha_ultimo_pago: null }
+    ]);
+    expect(PagoDetalle.aggregate).toHaveBeenCalledWith(expect.arrayContaining([
+      expect.objectContaining({ $group: expect.objectContaining({ fecha_ultimo_pago: { $max: '$fecha_pago' } }) })
+    ]));
   });
 
   test('roles internos sin permiso de gestion no acceden ni editan pagos agrupados', async () => {
@@ -2382,6 +2424,114 @@ describe('Backend smoke tests', () => {
     }
   });
 
+  describe('POST /api/alumnos/importar-excel fecha de inicio de cobro', () => {
+    const sedeId = '507f1f77bcf86cd799439011';
+    const anio = new Date().getUTCFullYear();
+    let originalGetTenantModel;
+
+    beforeEach(() => {
+      const { getTenantModel } = require('../services/tenantModelService');
+      originalGetTenantModel = getTenantModel.getMockImplementation();
+      const sede = { _id: sedeId, nombre: 'Sede de prueba', costo: 100 };
+      getTenantModel.mockImplementation((connection, modelName) => {
+        if (modelName === 'Sede') {
+          return {
+            findById: jest.fn(() => ({
+              select: jest.fn().mockResolvedValue(sede),
+              then: (resolve) => resolve(sede)
+            }))
+          };
+        }
+        return originalGetTenantModel(connection, modelName);
+      });
+      Mensualidad.findOne.mockResolvedValue(null);
+      Mensualidad.create.mockImplementation(async (data) => ({ ...data, _id: 'm-importada' }));
+    });
+
+    afterEach(() => {
+      require('../services/tenantModelService').getTenantModel.mockImplementation(originalGetTenantModel);
+    });
+
+    async function importar(rows, dryRun = false) {
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), 'Alumnos');
+      return request(app)
+        .post('/api/alumnos/importar-excel')
+        .set('Authorization', `Bearer ${makeToken({ id: 'admin1', rol: 'super_admin' })}`)
+        .field('sede', sedeId)
+        .field('dryRun', dryRun ? '1' : '0')
+        .attach('archivo', XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }), {
+          filename: 'alumnos.xlsx',
+          contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        });
+    }
+
+    test.each([
+      ['DD/MM/AAAA', `01/12/${anio}`],
+      ['ISO', `${anio}-12-01`],
+      ['celda de fecha Excel', new Date(anio, 11, 1, 12)],
+      ['serial Excel', (Date.UTC(anio, 11, 1) - Date.UTC(1899, 11, 30)) / 86400000]
+    ])('guarda fecha %s y crea solo la mensualidad de diciembre', async (formato, fecha) => {
+      const response = await importar([
+        ['NOMBRES', 'APELLIDOS', 'FECHA INICIO COBRO'],
+        ['Ana', 'Perez', fecha],
+        ['Luis', 'Gomez', `01/01/${anio}`]
+      ]);
+
+      expect(response.status).toBe(200);
+      expect(response.body.detalle.errores).toEqual([]);
+      expect(response.body.creados).toBe(2);
+      expect(Alumno.mock.calls[0][0].fecha_inicio_cobro.toISOString()).toBe(`${anio}-12-01T12:00:00.000Z`);
+      expect(Alumno.mock.calls[1][0].fecha_inicio_cobro.toISOString()).toBe(`${anio}-01-01T12:00:00.000Z`);
+      expect(Mensualidad.create).toHaveBeenCalledTimes(2);
+      expect(Mensualidad.create.mock.calls[0][0]).toEqual(expect.objectContaining({ mes: 12, anio }));
+      expect(Mensualidad.create.mock.calls[1][0]).toEqual(expect.objectContaining({ mes: 1, anio }));
+    });
+
+    test.each([false, true])('conserva el mes actual con columna vacia o ausente (%s)', async (incluirColumna) => {
+      const response = await importar(incluirColumna
+        ? [['NOMBRES', 'APELLIDOS', 'FECHA INICIO COBRO'], ['Ana', 'Perez', '']]
+        : [['NOMBRES', 'APELLIDOS'], ['Ana', 'Perez']]);
+
+      expect(response.body.detalle.errores).toEqual([]);
+      expect(response.body.creados).toBe(1);
+      const mes = new Date().getUTCMonth() + 1;
+      expect(Alumno.mock.calls[0][0].fecha_inicio_cobro.getUTCDate()).toBe(1);
+      expect(Mensualidad.create).toHaveBeenCalledWith(expect.objectContaining({ mes, anio }));
+    });
+
+    test.each([false, true])('reporta fechas invalidas por fila sin crear atletas (vista previa: %s)', async (dryRun) => {
+      const response = await importar([
+        ['NOMBRES', 'APELLIDOS', 'FECHA INICIO COBRO'],
+        ['Ana', 'Perez', 'no es fecha'],
+        ['Luis', 'Gomez', `31/02/${anio}`],
+        ['Maria', 'Diaz', `01/12/${anio + 1}`]
+      ], dryRun);
+
+      expect(response.status).toBe(200);
+      expect(response.body.creados).toBe(0);
+      expect(response.body.detalle.errores).toEqual([
+        { fila: 2, error: expect.stringContaining('FECHA INICIO COBRO invalida') },
+        { fila: 3, error: expect.stringContaining('FECHA INICIO COBRO invalida') },
+        { fila: 4, error: expect.stringContaining(`año actual (${anio})`) }
+      ]);
+      expect(Alumno).not.toHaveBeenCalled();
+      expect(Mensualidad.create).not.toHaveBeenCalled();
+    });
+
+    test('la vista previa valida y devuelve la fecha sin crear registros', async () => {
+      const response = await importar([
+        ['NOMBRES', 'APELLIDOS', 'FECHA INICIO COBRO'],
+        ['Ana', 'Perez', `01/12/${anio}`]
+      ], true);
+
+      expect(response.body.detalle.errores).toEqual([]);
+      expect(response.body.detalle.creados[0].fecha_inicio_cobro).toBe(`${anio}-12-01T12:00:00.000Z`);
+      expect(Alumno).not.toHaveBeenCalled();
+      expect(Mensualidad.create).not.toHaveBeenCalled();
+    });
+  });
+
   test('POST /api/alumnos allows create without numero_franela', async () => {
     const token = makeToken({ id: 'admin1', rol: 'admin', nombre: 'Admin' });
 
@@ -2695,7 +2845,8 @@ describe('Backend smoke tests', () => {
       _id: 'm1',
       id_alumno: 'a1',
       estatus: 'Pagado',
-      monto_esperado: 100
+      monto_esperado: 100,
+      save: jest.fn().mockResolvedValue(true)
     };
 
     Alumno.findById.mockResolvedValue(alumnoDoc);
@@ -2703,6 +2854,9 @@ describe('Backend smoke tests', () => {
     Mensualidad.create.mockResolvedValue(mensualidadCreada);
     PagoDetalle.create.mockResolvedValue({ _id: 'p1' });
 
+    const dbAnterior = Mensualidad.db;
+    const session = { withTransaction: async (callback) => callback(), endSession: jest.fn().mockResolvedValue(undefined) };
+    Mensualidad.db = { startSession: jest.fn().mockResolvedValue(session) };
     const response = await request(app)
       .post('/api/mensualidades/primera')
       .set('Authorization', `Bearer ${token}`)
@@ -2711,15 +2865,17 @@ describe('Backend smoke tests', () => {
         monto_esperado: 100,
         estatus: 'Pagado'
       });
+    Mensualidad.db = dbAnterior;
 
     expect(response.status).toBe(200);
     expect(PagoDetalle.create).toHaveBeenCalledWith(
-      expect.objectContaining({
+      [expect.objectContaining({
         id_mensualidad: 'm1',
         monto_pagado: 100,
         metodo_pago: 'Registro inicial admin',
         referencia: 'primera-mensualidad'
-      })
+      })],
+      { session }
     );
   });
 
@@ -3183,6 +3339,15 @@ describe('Backend smoke tests', () => {
       estado: 'Activo',
       save: jest.fn().mockResolvedValue(true)
     };
+    const reposoVigente = {
+      ...reposoDoc,
+      toObject: () => ({
+        tipo: 'Total',
+        fecha_inicio: new Date('2026-03-01T12:00:00.000Z'),
+        fecha_fin: new Date('2026-04-30T12:00:00.000Z')
+      }),
+      set(cambios) { Object.assign(this, cambios); }
+    };
 
     const mensualidadMarzo = {
       _id: 'm-mar',
@@ -3219,6 +3384,7 @@ describe('Backend smoke tests', () => {
 
     Reposo.findOne
       .mockResolvedValueOnce(reposoDoc)
+      .mockResolvedValueOnce(reposoVigente)
       .mockReturnValueOnce({ sort: jest.fn().mockResolvedValue(null) })
       .mockReturnValueOnce({ sort: jest.fn().mockResolvedValue({ _id: 'r1' }) })
       .mockReturnValueOnce({ sort: jest.fn().mockResolvedValue(null) })
@@ -3241,5 +3407,161 @@ describe('Backend smoke tests', () => {
     expect(mensualidadAbril.monto_esperado).toBe(100);
     expect(mensualidadAbril.estatus).toBe('Pendiente');
     expect(mensualidadAbril.save).toHaveBeenCalled();
+  });
+
+  describe('consulta de categorias del formulario', () => {
+    test.each(['', '?fecha_nacimiento=2017-01-04'])('el representante consulta categorias sin permisos de gestion: %s', async (query) => {
+      require('../models/TenantConfig').findOne.mockReturnValueOnce({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue({
+            categorias: {
+              disciplina: 'voleibol',
+              reglas: [{ etiqueta: 'U11', anio_nacimiento_desde: 2016, anio_nacimiento_hasta: 2017, orden: 1 }]
+            }
+          })
+        })
+      });
+      const token = makeToken({ id: 'qa-parent', rol: 'usuario', permisos: [] });
+      const res = await request(app).get(`/api/alumnos/categoria-sugerida${query}`)
+        .set('Authorization', `Bearer ${token}`);
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        categorias_disponibles: ['U11'], categoria_sugerida: query ? 'U11' : ''
+      });
+      expect(Alumno.findByIdAndUpdate).not.toHaveBeenCalled();
+      expect(Alumno.find).not.toHaveBeenCalled();
+    });
+
+    test('el administrador conserva el acceso a categorias', async () => {
+      const res = await request(app).get('/api/alumnos/categoria-sugerida')
+        .set('Authorization', `Bearer ${makeToken({ id: 'qa-admin', rol: 'admin' })}`);
+      expect(res.status).toBe(200);
+      expect(res.body.categorias_disponibles).toEqual(expect.any(Array));
+    });
+
+    test('otros roles sin gestion no pueden consultar categorias', async () => {
+      const res = await request(app).get('/api/alumnos/categoria-sugerida')
+        .set('Authorization', `Bearer ${makeToken({ id: 'qa-staff', rol: 'entrenador', permisos: [] })}`);
+      expect(res.status).toBe(403);
+    });
+
+    test('la consulta de categorias sigue requiriendo autenticacion', async () => {
+      const res = await request(app).get('/api/alumnos/categoria-sugerida');
+      expect(res.status).toBe(401);
+    });
+
+    test('consultar categorias no habilita la asignacion masiva al representante', async () => {
+      const token = makeToken({ id: 'qa-parent', rol: 'usuario', permisos: [] });
+      const preview = await request(app).get('/api/alumnos/asignar-categorias/preview')
+        .set('Authorization', `Bearer ${token}`);
+      const asignacion = await request(app).put('/api/alumnos/asignar-categorias')
+        .set('Authorization', `Bearer ${token}`).send({});
+      expect(preview.status).toBe(403);
+      expect(asignacion.status).toBe(403);
+      expect(Alumno.findByIdAndUpdate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('foto de perfil del atleta', () => {
+    let alumnoFoto;
+    let imagen;
+    let fotosSubidas;
+
+    beforeEach(async () => {
+      alumnoFoto = { _id: 'a1', usuario: 'qa-parent', foto: '/uploads/qa/anterior.png', telefono: '000' };
+      fotosSubidas = [];
+      imagen = await require('sharp')({ create: { width: 32, height: 32, channels: 3, background: '#123456' } }).png().toBuffer();
+      Alumno.findById.mockImplementation(() => ({
+        select: jest.fn().mockResolvedValue(alumnoFoto),
+        populate: jest.fn().mockReturnThis(),
+        then: (resolve) => resolve({ ...alumnoFoto, toObject: () => ({ ...alumnoFoto }) })
+      }));
+      Alumno.findByIdAndUpdate.mockImplementation((id, cambios) => {
+        fotosSubidas.push(cambios.$set.foto);
+        alumnoFoto = { ...alumnoFoto, ...cambios.$set };
+        return { select: jest.fn().mockResolvedValue(alumnoFoto) };
+      });
+    });
+
+    afterEach(async () => {
+      const fs = require('fs/promises');
+      const path = require('path');
+      for (const foto of fotosSubidas) {
+        await fs.unlink(path.join(__dirname, '..', ...foto.split('/').filter(Boolean)));
+      }
+    });
+
+    test.each(['usuario', 'admin'])('%s PATCH guarda solo la foto y GET devuelve la URL persistida sin actualizar otros datos', async (rol) => {
+      const token = makeToken({ id: 'qa-parent', rol });
+      const res = await request(app).patch('/api/alumnos/a1/foto')
+        .set('Authorization', `Bearer ${token}`)
+        .field('telefono', 'cambio que no debe guardarse')
+        .field('tipo_mensualidad', 'beca_completa')
+        .attach('foto', imagen, { filename: 'perfil.png', contentType: 'image/png' });
+      expect(res.status).toBe(200);
+      expect(res.body.foto).toMatch(/^\/uploads\/[^/]+\/alumnos\/.+\.png$/);
+      expect(Alumno.findByIdAndUpdate.mock.calls[0][1]).toEqual({ $set: { foto: res.body.foto } });
+      expect(Mensualidad.find).not.toHaveBeenCalled();
+      expect(User.findOne).not.toHaveBeenCalled();
+      const lectura = await request(app).get('/api/alumnos/a1').set('Authorization', `Bearer ${token}`);
+      expect(lectura.status).toBe(200);
+      expect(lectura.body).toMatchObject({ foto: res.body.foto, telefono: '000' });
+    });
+
+    test('un error de persistencia devuelve 500 y conserva la foto anterior', async () => {
+      Alumno.findByIdAndUpdate.mockImplementation((id, cambios) => {
+        fotosSubidas.push(cambios.$set.foto);
+        return { select: jest.fn().mockRejectedValue(new Error('Fallo QA al persistir')) };
+      });
+      const res = await request(app).patch('/api/alumnos/a1/foto')
+        .set('Authorization', `Bearer ${makeToken({ id: 'qa-parent', rol: 'usuario' })}`)
+        .attach('foto', imagen, { filename: 'perfil.png', contentType: 'image/png' });
+      expect(res.status).toBe(500);
+      expect(res.body.error).toMatch(/No se pudo guardar la foto/);
+      expect(alumnoFoto.foto).toBe('/uploads/qa/anterior.png');
+    });
+
+    test('rechaza la foto de un atleta ajeno antes de guardar un archivo', async () => {
+      alumnoFoto.usuario = 'otro-usuario';
+      const res = await request(app).patch('/api/alumnos/a1/foto')
+        .set('Authorization', `Bearer ${makeToken({ id: 'qa-parent', rol: 'usuario' })}`)
+        .attach('foto', imagen, { filename: 'perfil.png', contentType: 'image/png' });
+      expect(res.status).toBe(403);
+      expect(Alumno.findByIdAndUpdate).not.toHaveBeenCalled();
+    });
+
+    test('requiere autenticacion para subir la foto', async () => {
+      const res = await request(app).patch('/api/alumnos/a1/foto')
+        .attach('foto', imagen, { filename: 'perfil.png', contentType: 'image/png' });
+      expect(res.status).toBe(401);
+      expect(Alumno.findByIdAndUpdate).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['HTML', Buffer.from('<html>no es foto</html>'), 'perfil.html', 'text/html'],
+      ['PNG corrupto', Buffer.from('no es una imagen'), 'perfil.png', 'image/png']
+    ])('rechaza %s y no modifica al atleta', async (tipo, archivo, filename, contentType) => {
+      const res = await request(app).patch('/api/alumnos/a1/foto')
+        .set('Authorization', `Bearer ${makeToken({ id: 'qa-parent', rol: 'usuario' })}`)
+        .attach('foto', archivo, { filename, contentType });
+      expect(res.status).toBe(400);
+      expect(Alumno.findByIdAndUpdate).not.toHaveBeenCalled();
+    });
+
+    test('rechaza fotos de mas de 10 MB sin modificar al atleta', async () => {
+      const res = await request(app).patch('/api/alumnos/a1/foto')
+        .set('Authorization', `Bearer ${makeToken({ id: 'qa-parent', rol: 'usuario' })}`)
+        .attach('foto', Buffer.alloc(10 * 1024 * 1024 + 1), { filename: 'perfil.png', contentType: 'image/png' });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(/10 MB/);
+      expect(Alumno.findByIdAndUpdate).not.toHaveBeenCalled();
+    });
+
+    test('requiere el archivo de foto', async () => {
+      const res = await request(app).patch('/api/alumnos/a1/foto')
+        .set('Authorization', `Bearer ${makeToken({ id: 'qa-parent', rol: 'usuario' })}`);
+      expect(res.status).toBe(400);
+      expect(Alumno.findByIdAndUpdate).not.toHaveBeenCalled();
+    });
   });
 });

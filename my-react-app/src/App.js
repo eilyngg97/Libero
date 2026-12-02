@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
+import { createBrowserRouter, RouterProvider, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import ProtectedRoute from './components/ProtectedRoute';
 import Sidebar from './components/Sidebar';
 import Header from './components/Header';
@@ -7,6 +7,7 @@ import useMediaQuery from '@mui/material/useMediaQuery';
 import { useTheme } from '@mui/material/styles';
 import Dashboard from './components/Dashboard';
 import DashboardOperativo from './components/DashboardOperativo';
+import SystemPaymentReminder from './components/SystemPaymentReminder';
 import Uniformes from './components/Uniformes';
 import DashboardUsuario from './components/DashboardUsuario';
 import PanelOpciones from './components/PanelOpciones';
@@ -17,6 +18,8 @@ import EntrenadoresSedeStaff from './components/EntrenadoresSedeStaff';
 import Horarios from './components/Horarios';
 import ListadoSolicitudesUniformes from './components/ListadoSolicitudesUniformes';
 import PagosAlumno from './components/PagosAlumno';
+import { VerificarRecibo } from './components/ReciboPago';
+import CampaniasAlumno from './components/CampaniasAlumno';
 import PagoAgrupado from './components/PagoAgrupado';
 import Mensualidades from './components/Mensualidades';
 import TablaAlumnos from './components/TablaAlumnos';
@@ -44,6 +47,7 @@ import EstadisticasFinanzas from './components/EstadisticasFinanzas';
 import MiPerfil from './components/MiPerfil';
 import Recaudos from './components/Recaudos';
 import Egresos from './components/Egresos';
+import CobrosAdicionales from './components/CobrosAdicionales';
 import CatalogoCategoriasEgresos from './components/CatalogoCategoriasEgresos';
 import TerminosCondiciones from './components/TerminosCondiciones';
 import UsuariosAccesos from './components/UsuariosAccesos';
@@ -61,6 +65,11 @@ import { hasAllPermissions } from './utils/permissions';
  // Wrapper para pasar location.state a AlumnoEditar si viene de PanelOpcionesUsuario
 import AlumnoEditar from './components/AlumnoEditar';
 import SolicitudUniforme from './components/SolicitudUniforme';
+
+function EntrypointAlumnoEditar() {
+  const location = useLocation();
+  return <AlumnoEditar locationState={location.state} />;
+}
                       
 function BackNavigationButton() {
   const navigate = useNavigate();
@@ -83,6 +92,11 @@ function BackNavigationButton() {
   const rutaFallback = usuario?.rol === 'usuario' ? '/dashboard-usuario' : '/dashboard';
 
   const handleVolver = () => {
+    const atletaEnEdicion = location.pathname.match(/^\/alumno-editar\/([^/]+)$/);
+    if (usuario?.rol === 'usuario' && atletaEnEdicion) {
+      navigate(`/panel-opciones-usuario/${atletaEnEdicion[1]}`);
+      return;
+    }
     if (window.history.length > 1) {
       navigate(-1);
       return;
@@ -306,24 +320,19 @@ function SinAccesoEntrenador() {
 }
 
 
-function App() {
+function DashboardEntry() {
+  const canViewFinanceAndStats = hasAllPermissions(['dashboard.finance', 'dashboard.stats']);
+  return <><SystemPaymentReminder />{canViewFinanceAndStats ? <Dashboard /> : <DashboardOperativo />}</>;
+}
+
+function AppRoutes() {
   const [drawerOpen, setDrawerOpen] = React.useState(false);
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
   const adminOnly = ['admin', 'super_admin'];
-    function DashboardEntry() {
-      const canViewFinanceAndStats = hasAllPermissions(['dashboard.finance', 'dashboard.stats']);
-      return canViewFinanceAndStats ? <Dashboard /> : <DashboardOperativo />;
-    }
 
   const userOnly = ['usuario'];
   const adminAndUser = ['admin', 'super_admin', 'usuario'];
-
-  function EntrypointAlumnoEditar() {
-                          const location = useLocation();
-                          // Si viene desde PanelOpcionesUsuario, location.state tendrá alumno y sede
-                          return <AlumnoEditar locationState={location.state} />;
-                        }
 
     function SolicitudUniformeWrapper() {
                         const location = useLocation();
@@ -339,12 +348,10 @@ function App() {
     if (isLocalApexPreview) return <ApexLandingPage />;
 
     return (
-      <SedeProvider>
-        <DolarProvider>
-          <Router>
             <TenantHostGate>
               <Routes>
               <Route path="/login" element={<Login />} />
+              <Route path="/verificar/:numero" element={<VerificarRecibo />} />
               <Route path="/seleccionar-perfil" element={<ProtectedRoute><SeleccionarPerfil /></ProtectedRoute>} />
               <Route path="/" element={<LandingEntryRoute />} />
               <Route path="/*" element={
@@ -371,6 +378,7 @@ function App() {
                           <Route path="horarios" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['horarios.view', 'horarios.manage']} requireAllPermissions={false}><Horarios /></ProtectedRoute>} />
                           <Route path="listado-solicitudes-uniformes" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['solicitudes_uniformes.view']}><ListadoSolicitudesUniformes /></ProtectedRoute>} />
                           <Route path="pagos-alumno/:alumnoId" element={<ProtectedRoute allowedRoles={adminAndUser}><PagosAlumno /></ProtectedRoute>} />
+                          <Route path="campanias-alumno/:alumnoId" element={<ProtectedRoute allowedRoles={userOnly}><CampaniasAlumno /></ProtectedRoute>} />
                           <Route path="pagos-agrupados" element={<ProtectedRoute allowedRoles={userOnly}><PagoAgrupado /></ProtectedRoute>} />
                           <Route
                             path="inscripciones"
@@ -425,6 +433,7 @@ function App() {
                           <Route path="alumno/reposos/:id" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['alumnos.view']}><GestionReposos /></ProtectedRoute>} />
                           <Route path="recaudos" element={<ProtectedRoute allowedRoles={adminAndUser} requiredPermissions={['recaudos.view']}><Recaudos /></ProtectedRoute>} />
                           <Route path="egresos" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['egresos.view']}><Egresos /></ProtectedRoute>} />
+                          <Route path="cobros-adicionales" element={<ProtectedRoute allowedRoles={['admin', 'super_admin']}><CobrosAdicionales /></ProtectedRoute>} />
                           <Route path="config-catalogo-egresos" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['egresos.view']}><CatalogoCategoriasEgresos /></ProtectedRoute>} />
                           <Route path="publicaciones/cumpleanos" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['publicaciones.view', 'publicaciones.manage']} requireAllPermissions={false}><CumpleanosPostGenerator /></ProtectedRoute>} />
                           <Route path="terminos-condiciones" element={<ProtectedRoute allowedRoles={adminAndUser} requiredPermissions={['reglamento.view']}><TerminosCondiciones /></ProtectedRoute>} />
@@ -437,10 +446,19 @@ function App() {
               } />
               </Routes>
             </TenantHostGate>
-          </Router>
-        </DolarProvider>
-      </SedeProvider>
     );
+}
+
+const router = createBrowserRouter([{ path: '*', element: <AppRoutes /> }]);
+
+function App() {
+  return (
+    <SedeProvider>
+      <DolarProvider>
+        <RouterProvider router={router} />
+      </DolarProvider>
+    </SedeProvider>
+  );
 }
 
 export default App;

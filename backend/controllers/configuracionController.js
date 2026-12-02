@@ -10,6 +10,7 @@ const { hasRequestPermission } = require('../middleware/auth');
 const { normalizePersonalizados } = require('../services/constanciaTemplateService');
 
 const DEFAULT_CONFIG = {
+  recibos: { nombre_oficial: '', rif: '' },
   pagos: {
     adicionales: [],
     pago_movil: {
@@ -37,6 +38,13 @@ const DEFAULT_CONFIG = {
         deposito_usd: {}
       },
       uniformes: {
+        usar_generales: true,
+        adicionales: [],
+        pago_movil: {},
+        transferencia: {},
+        deposito_usd: {}
+      },
+      campanias: {
         usar_generales: true,
         adicionales: [],
         pago_movil: {},
@@ -603,6 +611,13 @@ function normalizeAdditionalPayments(value = []) {
   });
 }
 
+function normalizeRecibos(value = {}) {
+  return {
+    nombre_oficial: cleanValue(value.nombre_oficial).slice(0, 180),
+    rif: cleanValue(value.rif).slice(0, 40)
+  };
+}
+
 function normalizeConfigPayload(payload = {}) {
   const root = payload && typeof payload === 'object' ? payload : {};
   const pagos = root.pagos && typeof root.pagos === 'object' ? root.pagos : root;
@@ -657,7 +672,8 @@ function normalizeConfigPayload(payload = {}) {
       },
       por_concepto: {
         mensualidades: normalizeConceptoPago(pagos?.por_concepto?.mensualidades),
-        uniformes: normalizeConceptoPago(pagos?.por_concepto?.uniformes)
+        uniformes: normalizeConceptoPago(pagos?.por_concepto?.uniformes),
+        campanias: normalizeConceptoPago(pagos?.por_concepto?.campanias)
       }
     },
     cobro: {
@@ -667,6 +683,7 @@ function normalizeConfigPayload(payload = {}) {
       recargo_usd: clampDecimal(recargoUsdRaw, DEFAULT_CONFIG.cobro.recargo_usd, 0, 100000),
       moneda: normalizeCobroMoneda(cobro.moneda, DEFAULT_CONFIG.cobro.moneda)
     },
+    recibos: normalizeRecibos(root.recibos),
     categorias: normalizeCategoriasPayload(categorias),
     constancias: normalizeConstanciasPayload(constancias),
     publicaciones: normalizePublicacionesPayload(publicaciones)
@@ -676,6 +693,9 @@ function normalizeConfigPayload(payload = {}) {
 function normalizeConfigPatchPayload(payload = {}, existingConfig = {}) {
   const root = payload && typeof payload === 'object' ? payload : {};
   const patch = {};
+  if (root.recibos && typeof root.recibos === 'object') {
+    patch.recibos = normalizeRecibos(root.recibos);
+  }
 
   if (root.pagos && typeof root.pagos === 'object') {
     const pagosPatch = {};
@@ -733,7 +753,7 @@ function normalizeConfigPatchPayload(payload = {}, existingConfig = {}) {
       });
 
       pagosPatch.por_concepto = {};
-      ['mensualidades', 'uniformes'].forEach((concepto) => {
+      ['mensualidades', 'uniformes', 'campanias'].forEach((concepto) => {
         if (root.pagos.por_concepto[concepto] && typeof root.pagos.por_concepto[concepto] === 'object') {
           pagosPatch.por_concepto[concepto] = normalizeConceptoPatch(root.pagos.por_concepto[concepto]);
         }
@@ -779,7 +799,10 @@ function normalizeConfigPatchPayload(payload = {}, existingConfig = {}) {
   }
 
   if (root.categorias && typeof root.categorias === 'object') {
-    const existingCategorias = normalizeCategoriasPayload(existingConfig?.categorias || {}, DEFAULT_CONFIG.categorias);
+    const existingCategorias = existingConfig?.categorias || {};
+    const existingReglas = Array.isArray(existingCategorias.reglas) && existingCategorias.reglas.length > 0
+      ? existingCategorias.reglas
+      : DEFAULT_CONFIG.categorias.reglas;
     const mergedCategoriasInput = {
       ...existingCategorias,
       ...root.categorias,
@@ -787,7 +810,7 @@ function normalizeConfigPatchPayload(payload = {}, existingConfig = {}) {
         ...existingCategorias.fecha_corte,
         ...(root.categorias.fecha_corte || {})
       },
-      reglas: root.categorias.reglas !== undefined ? root.categorias.reglas : existingCategorias.reglas
+      reglas: root.categorias.reglas !== undefined ? root.categorias.reglas : existingReglas
     };
 
     patch.categorias = normalizeCategoriasPayload(mergedCategoriasInput, DEFAULT_CONFIG.categorias);
@@ -930,7 +953,8 @@ function serializeConfig(doc) {
       },
       por_concepto: {
         mensualidades: serializeConceptoPago(pagos?.por_concepto?.mensualidades),
-        uniformes: serializeConceptoPago(pagos?.por_concepto?.uniformes)
+        uniformes: serializeConceptoPago(pagos?.por_concepto?.uniformes),
+        campanias: serializeConceptoPago(pagos?.por_concepto?.campanias)
       }
     },
     cobro: {
@@ -940,6 +964,7 @@ function serializeConfig(doc) {
       recargo_usd: clampDecimal(recargoUsdRaw, DEFAULT_CONFIG.cobro.recargo_usd, 0, 100000),
       moneda: normalizeCobroMoneda(cobro?.moneda, DEFAULT_CONFIG.cobro.moneda)
     },
+    recibos: normalizeRecibos(doc.recibos),
     categorias: normalizeCategoriasPayload(categoriasParaRespuesta, DEFAULT_CONFIG.categorias),
     constancias: normalizeConstanciasPayload(constancias),
     publicaciones: normalizePublicacionesPayload(publicaciones),
@@ -1000,7 +1025,8 @@ function serializePagosConfig(doc) {
       },
       por_concepto: {
         mensualidades: serializeConceptoPago(pagos?.por_concepto?.mensualidades),
-        uniformes: serializeConceptoPago(pagos?.por_concepto?.uniformes)
+        uniformes: serializeConceptoPago(pagos?.por_concepto?.uniformes),
+        campanias: serializeConceptoPago(pagos?.por_concepto?.campanias)
       }
     },
     cobro: {
@@ -1137,6 +1163,9 @@ exports.patchConfiguracionAdmin = async (req, res) => {
       });
     }
 
+    if (normalizedPatch.recibos) {
+      setPayload.recibos = normalizedPatch.recibos;
+    }
     if (normalizedPatch.categorias) {
       setPayload.categorias = normalizedPatch.categorias;
     }

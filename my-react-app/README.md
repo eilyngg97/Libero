@@ -2,6 +2,29 @@
 
 This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
 
+## Inicio de sesion
+
+El login presenta la identidad APEX junto al nombre, logo y lema de la academia
+obtenidos de `/api/tenant/context`. En pantallas pequenas los paneles se apilan
+para conservar el formulario completo, sin desplazamiento horizontal.
+La autenticacion, seleccion de perfil y redirecciones existentes se mantienen.
+
+No se muestra un enlace al sitio web de la academia mientras esta en construccion.
+No se muestra la opcion de recuperar contrasena. El enlace de soporte muestra
+instrucciones para contactar a su administracion; no envia correos ni ejecuta un restablecimiento
+automatico. El rediseno solo requiere actualizar el frontend.
+
+## Edicion de datos del atleta: representante y administrador
+
+- Al aplicar el recorte, la foto de perfil se guarda automaticamente mediante `PATCH /api/alumnos/:id/foto`, sin enviar los otros datos del formulario. La foto anterior sigue visible hasta que el servidor confirma la nueva URL. Se muestran `Subiendo foto...`, un aviso lateral `Foto de perfil actualizada` arriba a la derecha (se cierra automaticamente o con la equis), o un error junto a la foto con `Reintentar`.
+- Los demas datos, la cedula y los documentos conservan el guardado manual. En moviles, `Guardar cambios` permanece fijo abajo, con espacio para la zona segura y para que no tape el final del formulario.
+- La navegacion interna, incluido Volver y cerrar sesion, muestra `Guardar` y `Salir sin guardar` cuando hay cambios pendientes. La equis superior cierra el aviso y permite seguir editando sin perder los cambios; se deshabilita mientras se guarda. Guardar espera la respuesta del servidor; un fallo conserva el formulario. Cerrar sesion no elimina las credenciales hasta que se acepta la salida.
+- Las tres mejoras se aplican al representante (`usuario`) y al administrador (`admin`, `administrador`, `super_admin`). El router de datos de React Router permite el bloqueo sin interceptar enlaces ni modificar el historial manualmente. Las rutas y permisos existentes se mantienen.
+- El panel del representante carga el atleta desde el ID de la URL, incluso al volver del formulario o recargar sin datos de navegacion. Consulta los datos actuales del servidor para mostrar la foto guardada; mientras carga o si falla, no muestra acciones del atleta y ofrece reintento ante un error.
+- El representante puede consultar las categorias sugeridas sin permisos de gestion; la seleccion manual de categoria y division sigue reservada al administrador. El selector de franela conserva el numero actual mientras carga la disponibilidad, sin declararlo libre si aparece ocupado.
+- Al recargar o cerrar una pestaña se solicita el aviso nativo del navegador: no admite botones ni texto personalizados. Safari/iOS puede omitir `beforeunload` al cerrar la app o cambiar de aplicacion; no se puede garantizar ese aviso en esos casos. La foto ya confirmada permanece guardada.
+- Pruebas: `npm test -- --watch=false --runInBand --runTestsByPath src\components\AlumnoEditar.test.js src\App.test.js src\components\Login.test.js`. Validar tambien en dispositivos Android/Chrome e iOS/Safari: recorte, subida lenta/error/reintento, recarga, navegacion con datos pendientes y boton fijo con teclado abierto.
+
 ## Formatos de constancias por academia
 
 En Configuraciones > Constancias, los cinco formatos predeterminados se mantienen.
@@ -49,6 +72,19 @@ y cierre. Los formatos predeterminados siguen requiriendo alumnos y los usuarios
 no administrativos no pueden consultar ni emitir datos de entrenadores.
 Las restricciones actuales de acceso y solvencia siguen aplicandose a alumnos.
 No es necesario migrar los datos existentes.
+
+## Importar atletas desde Excel
+
+En **Importar Excel**, la columna opcional `FECHA INICIO COBRO` permite indicar
+la fecha de cada atleta, como fecha de Excel, `DD/MM/AAAA` o `AAAA-MM-DD`.
+Por ejemplo, usa `01/12/2026` en todas las filas que deban comenzar a pagar en
+diciembre de 2026. La fecha debe pertenecer al anio actual; las fechas invalidas
+se reportan por fila tanto en la vista previa como al importar.
+
+Si la columna no existe o la celda esta vacia, se conserva el dia 1 del mes
+actual. La mensualidad inicial se crea solo para el mes de inicio indicado,
+sin generar meses anteriores. La sede se selecciona antes de importar.
+Este cambio requiere actualizar el backend.
 
 ## Available Scripts
 
