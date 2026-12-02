@@ -867,7 +867,7 @@ describe('Backend smoke tests', () => {
     expect(pagoAgrupado.motivo_rechazo).toBe('Transferencia no localizada');
   });
 
-  test('POST /api/conciliacion/previsualizar incluye monto esperado del sistema', async () => {
+  test.each(['xlsx', 'txt'])('POST /api/conciliacion/previsualizar acepta %s e incluye monto esperado del sistema', async (extension) => {
     const token = makeToken({ id: 'admin1', rol: 'admin', nombre: 'Admin' });
 
     const mensualidadDoc = {
@@ -900,14 +900,22 @@ describe('Backend smoke tests', () => {
       ])
     });
 
-    const archivoTxt = Buffer.from('Referencia;Monto;Fecha\n123456;7075;06/03/2026\n');
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+      ['Referencia', 'Monto', 'Fecha'], ['123456', 7075, '06/03/2026']
+    ]), 'Banco');
+    const archivo = extension === 'xlsx'
+      ? XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' })
+      : Buffer.from('Referencia;Monto;Fecha\n123456;7075;06/03/2026\n');
 
     const response = await request(app)
       .post('/api/conciliacion/previsualizar')
       .set('Authorization', `Bearer ${token}`)
-      .attach('archivo', archivoTxt, {
-        filename: 'conciliacion.txt',
-        contentType: 'text/plain'
+      .attach('archivo', archivo, {
+        filename: `conciliacion.${extension}`,
+        contentType: extension === 'xlsx'
+          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          : 'text/plain'
       });
 
     expect(response.status).toBe(200);
@@ -918,6 +926,53 @@ describe('Backend smoke tests', () => {
       monto_bs: 7075,
       alumno: 'Ana Lopez'
     }));
+  });
+
+  test.each(['xls', 'XLS'])('POST /api/conciliacion/previsualizar rechaza %s antes de consultar pagos', async (extension) => {
+    const token = makeToken({ id: 'admin1', rol: 'admin', nombre: 'Admin' });
+    const response = await request(app)
+      .post('/api/conciliacion/previsualizar')
+      .set('Authorization', `Bearer ${token}`)
+      .attach('archivo', Buffer.from('Referencia;Monto;Fecha\n123456;7075;06/03/2026\n'), {
+        filename: `conciliacion.${extension}`, contentType: 'application/vnd.ms-excel'
+      });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error).toBe('Formato no permitido. Usa .xlsx o .txt');
+    expect(Mensualidad.find).not.toHaveBeenCalled();
+    expect(PagoDetalle.find).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { caso: 'recargo retirado', pagadoUsd: 12.55, esperadoBs: 11653.39 },
+    { caso: 'sin tasa del pago', pagadoUsd: undefined, esperadoBs: null }
+  ])('conciliacion muestra el monto vigente tras editar la mensualidad: $caso', async ({ pagadoUsd, esperadoBs }) => {
+    const token = makeToken({ id: 'admin1', rol: 'admin', nombre: 'Admin' });
+    Mensualidad.find.mockReturnValue({
+      populate: jest.fn().mockReturnValue({
+        select: jest.fn().mockResolvedValue([{ _id: 'm1', monto_esperado: 12.5, estatus: 'En revision',
+          id_alumno: { nombres: 'Ana', apellidos: 'Lopez' } }])
+      })
+    });
+    PagoDetalle.find.mockReturnValue({
+      select: jest.fn().mockResolvedValue([{ _id: 'p1', id_mensualidad: 'm1', referencia: '898989',
+        monto_pagado_bs: 11700, monto_pagado: pagadoUsd, monto_esperado_usd: 15.5,
+        monto_esperado_bs: 14447.34, fecha_pago: '2026-12-02' }])
+    });
+
+    const response = await request(app)
+      .post('/api/conciliacion/previsualizar')
+      .set('Authorization', `Bearer ${token}`)
+      .attach('archivo', Buffer.from('Referencia;Monto;Fecha\n898989;11700;02/12/2026\n'), {
+        filename: 'conciliacion.txt', contentType: 'text/plain'
+      });
+
+    expect(response.status).toBe(200);
+    expect(response.body.match_total).toHaveLength(1);
+    expect(response.body.match_total[0].sistema).toEqual(expect.objectContaining({
+      monto_esperado_bs: esperadoBs, monto_esperado_usd: 12.5, monto_bs: 11700
+    }));
+    expect(response.body.match_total[0].excel.monto_bs).toBe(11700);
   });
 
   test('POST /api/conciliacion/previsualizar marca match parcial cuando referencia coincide y monto excel supera tolerancia', async () => {

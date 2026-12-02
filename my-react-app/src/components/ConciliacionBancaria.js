@@ -65,7 +65,7 @@ const formatMatchPor = (value) => {
       return '-';
   }
 };
-const ALLOWED_EXTENSIONS = ['xlsx', 'xls', 'txt'];
+const ALLOWED_EXTENSIONS = ['xlsx', 'txt'];
 
 function isAllowedFile(file) {
   if (!file?.name) return false;
@@ -204,7 +204,7 @@ export default function ConciliacionBancaria() {
     }
 
     if (!isAllowedFile(fileToProcess)) {
-      setError('Formato no permitido. Usa .xlsx, .xls o .txt');
+      setError('Formato no permitido. Usa .xlsx o .txt');
       return;
     }
 
@@ -376,7 +376,7 @@ export default function ConciliacionBancaria() {
     const droppedFile = event.dataTransfer?.files?.[0];
     if (!droppedFile) return;
     if (!isAllowedFile(droppedFile)) {
-      setError('Formato no permitido. Usa .xlsx, .xls o .txt');
+      setError('Formato no permitido. Usa .xlsx o .txt');
       return;
     }
     setArchivo(droppedFile);
@@ -542,7 +542,7 @@ export default function ConciliacionBancaria() {
               Procesamiento de Archivos
             </Typography>
             <Typography variant="caption" sx={{ color: '#94a3b8' }}>
-              Formatos: .xlsx, .xls, .txt
+              Formatos: .xlsx, .txt
             </Typography>
           </div>
 
@@ -606,12 +606,12 @@ export default function ConciliacionBancaria() {
                 aria-label="Archivo de conciliacion"
                 disabled={loading || confirmando}
                 hidden
-                accept=".xlsx,.xls,.txt"
+                accept=".xlsx,.txt"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   if (file) {
                     if (!isAllowedFile(file)) {
-                      setError('Formato no permitido. Usa .xlsx, .xls o .txt');
+                      setError('Formato no permitido. Usa .xlsx o .txt');
                       return;
                     }
                     setArchivo(file);
@@ -704,7 +704,7 @@ export default function ConciliacionBancaria() {
       {resultado && (
         <div className="conciliacionTableSection">
           <Typography variant="body2" sx={{ color: '#475569', mb: 1.5, fontWeight: 600 }}>
-            Criterio actual: si la diferencia entre monto banco y monto sistema es menor o igual a Bs {MONTO_TOLERANCIA_BS.toFixed(2)}, el monto se considera coincidente.
+            Criterio actual: se compara el monto pagado registrado en el sistema con el monto del banco, no con el monto esperado. Si la diferencia es menor o igual a Bs {MONTO_TOLERANCIA_BS.toFixed(2)}, el monto se considera coincidente.
           </Typography>
 
           {isMobile ? (

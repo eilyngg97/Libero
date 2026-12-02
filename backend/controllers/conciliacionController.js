@@ -321,7 +321,7 @@ function findColumnKey(headersMap, candidates) {
   return null;
 }
 
-function parseExcelRows(fileBuffer, extension = '') {
+function parseExcelRows(fileBuffer) {
   const workbook = XLSX.read(fileBuffer, { type: 'buffer', cellDates: true });
   const firstSheetName = workbook.SheetNames[0];
   if (!firstSheetName) throw new Error('El archivo Excel no tiene hojas');
@@ -342,7 +342,6 @@ function parseExcelRows(fileBuffer, extension = '') {
   let referenciaIdx = null;
   let montoIdx = null;
   let descripcionIdx = null;
-  const encabezadosDetectados = new Set();
 
   // Algunos bancos agregan filas de resumen antes de los encabezados.
   for (let i = 0; i < rows.length; i += 1) {
@@ -353,7 +352,6 @@ function parseExcelRows(fileBuffer, extension = '') {
       const key = normalizarTexto(header);
       if (key) {
         headersMap[key] = index;
-        encabezadosDetectados.add(key);
       }
     });
 
@@ -374,12 +372,6 @@ function parseExcelRows(fileBuffer, extension = '') {
   const esFormatoProvincial = referenciaIdx === null && descripcionIdx !== null && montoIdx !== null;
 
   if (montoIdx === null || (referenciaIdx === null && !esFormatoProvincial)) {
-    const encabezados = [...encabezadosDetectados].slice(0, 12).join(', ');
-    if (extension === '.xls') {
-      throw new Error(
-        `No se pudieron identificar los encabezados del archivo, Exportalo como .xlsx e intentalo nuevamente.`
-      );
-    }
     throw new Error('No se encontraron columnas requeridas: Referencia y/o Monto');
   }
 
@@ -571,6 +563,26 @@ function buildMatchRecord({ banco, sistema, tipo, motivo = [], matchPor = '', id
   };
 }
 
+function montoEsperadoMensualidad(pago, mensualidad) {
+  const vigente = mensualidad?.monto_esperado;
+  const guardado = pago.monto_esperado_usd;
+  const montoVigente = vigente == null ? NaN : Number(vigente);
+  const montoGuardado = guardado == null ? NaN : Number(guardado);
+  if (!Number.isFinite(montoVigente) || montoVigente < 0) {
+    return { bs: parseMonto(pago.monto_esperado_bs), usd: Number.isFinite(montoGuardado) ? montoGuardado : null };
+  }
+  if (Number.isFinite(montoGuardado) && Math.abs(montoVigente - montoGuardado) <= 0.01) {
+    return { bs: parseMonto(pago.monto_esperado_bs), usd: montoVigente };
+  }
+
+  const pagadoBs = Number(pago.monto_original_bs ?? pago.monto_pagado_bs);
+  const pagadoUsd = Number(pago.monto_original_usd ?? pago.monto_pagado);
+  const bs = Number.isFinite(pagadoBs) && pagadoBs > 0 && Number.isFinite(pagadoUsd) && pagadoUsd > 0
+    ? Number((montoVigente * pagadoBs / pagadoUsd).toFixed(2))
+    : null;
+  return { bs, usd: montoVigente };
+}
+
 function rankByDateSimilarity(candidates, targetDate) {
   return candidates.sort((a, b) => {
     const aSame = targetDate && a.fecha && a.fecha === targetDate ? 1 : 0;
@@ -638,7 +650,7 @@ exports.previsualizarConciliacion = async (req, res) => {
 
     const bancoRows = extension === '.txt'
       ? parseTxtRows(req.file.buffer)
-      : parseExcelRows(req.file.buffer, extension);
+      : parseExcelRows(req.file.buffer);
 
     let sistemaRows = [];
 
@@ -657,13 +669,14 @@ exports.previsualizarConciliacion = async (req, res) => {
           { id_pago_agrupado: null },
           { id_pago_agrupado: { $exists: false } }
         ]
-      }).select('_id id_mensualidad referencia telefono_pago cedula_titular monto_pagado_bs monto_esperado_bs monto_esperado_usd fecha_pago');
+      }).select('_id id_mensualidad referencia telefono_pago cedula_titular monto_pagado monto_pagado_bs monto_original_usd monto_original_bs monto_esperado_bs monto_esperado_usd fecha_pago');
 
       sistemaRows = pagosSistema.map((pago) => {
         const mensualidad = mensualidadMap.get(String(pago.id_mensualidad));
         const alumnoNombre = mensualidad?.id_alumno
           ? `${mensualidad.id_alumno.nombres || ''} ${mensualidad.id_alumno.apellidos || ''}`.trim()
           : '-';
+        const esperado = montoEsperadoMensualidad(pago, mensualidad);
 
         return {
           _id: pago._id,
@@ -675,10 +688,8 @@ exports.previsualizarConciliacion = async (req, res) => {
           cedula_titular: String(pago.cedula_titular || '').trim(),
           cedula_titular_cmp: cedulaComparable(pago.cedula_titular),
           monto_pagado_bs: parseMonto(pago.monto_pagado_bs),
-          monto_esperado_bs: parseMonto(pago.monto_esperado_bs),
-          monto_esperado_usd: pago.monto_esperado_usd === null || pago.monto_esperado_usd === undefined
-            ? null
-            : Number(pago.monto_esperado_usd),
+          monto_esperado_bs: esperado.bs,
+          monto_esperado_usd: esperado.usd,
           fecha_pago: parseFecha(pago.fecha_pago),
           alumno: alumnoNombre,
           contexto: ''
