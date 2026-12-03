@@ -29,6 +29,7 @@ const EMPTY_FILTERS = {
   sexo: '',
   categoria: [],
   division: '',
+  sede: [],
   fechaDesde: '',
   fechaHasta: ''
 };
@@ -205,7 +206,8 @@ function RosterAtletasView() {
   const options = useMemo(() => ({
     sexos: uniqueOptions(activeAthletes, 'sexo'),
     categorias: combinarCategoriasTenant(categoriasTenant, uniqueOptions(activeAthletes, 'categoria')),
-    divisiones: uniqueOptions(activeAthletes, 'division')
+    divisiones: uniqueOptions(activeAthletes, 'division'),
+    sedes: uniqueOptions(activeAthletes, 'sede_nombre')
   }), [activeAthletes, categoriasTenant]);
 
   const filteredAthletes = useMemo(() => activeAthletes
@@ -215,6 +217,7 @@ function RosterAtletasView() {
       if (filters.sexo && athlete.sexo !== filters.sexo) return false;
       if (filters.categoria.length > 0 && !filters.categoria.includes(athlete.categoria)) return false;
       if (filters.division && athlete.division !== filters.division) return false;
+      if (filters.sede.length > 0 && !filters.sede.includes(String(athlete.sede_nombre || '').trim())) return false;
 
       if (filters.fechaDesde || filters.fechaHasta) {
         const birthDate = athlete.fecha_nacimiento ? new Date(athlete.fecha_nacimiento) : null;
@@ -352,7 +355,7 @@ function RosterAtletasView() {
               <Typography sx={{ fontSize: 10, color: '#64748b', fontWeight: 700 }}>{filteredAthletes.length} de {activeAthletes.length} atletas</Typography>
             </Box>
 
-            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', md: '1.2fr 1fr 1fr 1fr 1fr 1fr' }, gap: 0.7, mt: 1 }}>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', md: 'repeat(auto-fit, minmax(130px, 1fr))' }, gap: 0.7, mt: 1 }}>
               <TextField
                 size="small"
                 placeholder="Buscar atleta"
@@ -371,7 +374,10 @@ function RosterAtletasView() {
                   size="small"
                   label={label}
                   value={filters[field]}
-                  onChange={(event) => setFilters((previous) => ({ ...previous, [field]: event.target.value }))}
+                  onChange={(event) => {
+                    setPage(0);
+                    setFilters((previous) => ({ ...previous, [field]: event.target.value }));
+                  }}
                   sx={{ '& .MuiInputBase-root': { height: 34, fontSize: 10.5 }, '& .MuiInputLabel-root': { fontSize: 10.5 } }}
                 >
                   <MenuItem value="">Todos</MenuItem>
@@ -385,6 +391,7 @@ function RosterAtletasView() {
                 value={filters.categoria}
                 onChange={(event) => {
                   const { value } = event.target;
+                  setPage(0);
                   setFilters((previous) => ({ ...previous, categoria: typeof value === 'string' ? value.split(',') : value }));
                 }}
                 SelectProps={{
@@ -397,6 +404,29 @@ function RosterAtletasView() {
                   <MenuItem key={categoria} value={categoria}>
                     <Checkbox size="small" checked={filters.categoria.includes(categoria)} />
                     <ListItemText primary={categoria} />
+                  </MenuItem>
+                ))}
+              </TextField>
+              <TextField
+                select
+                size="small"
+                label="Sede"
+                value={filters.sede}
+                onChange={(event) => {
+                  const { value } = event.target;
+                  setPage(0);
+                  setFilters((previous) => ({ ...previous, sede: typeof value === 'string' ? value.split(',') : value }));
+                }}
+                SelectProps={{
+                  multiple: true,
+                  renderValue: (selected) => selected.length > 0 ? selected.join(', ') : 'Todas'
+                }}
+                sx={{ '& .MuiInputBase-root': { height: 34, fontSize: 10.5 }, '& .MuiInputLabel-root': { fontSize: 10.5 } }}
+              >
+                {options.sedes.map((sede) => (
+                  <MenuItem key={sede} value={sede}>
+                    <Checkbox size="small" checked={filters.sede.includes(sede)} />
+                    <ListItemText primary={sede} />
                   </MenuItem>
                 ))}
               </TextField>

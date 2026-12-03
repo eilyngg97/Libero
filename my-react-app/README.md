@@ -33,6 +33,11 @@ automatico. El rediseno solo requiere actualizar el frontend.
   El límite incluye tanto alumnos de la academia como atletas a préstamo.
 - Al agregar atletas se asigna el primer número libre entre 1 y el tamaño del equipo,
   conservando los números de quienes ya estaban convocados.
+- El listado de atletas disponibles permite filtrar por **Sede**, junto con los
+  demás filtros, sin ocultar atletas ya convocados. **Sede** aparece después de
+  **Categorías**; ambos permiten marcar varias opciones a la vez con casillas.
+  Desmarcar todas las sedes o usar **Limpiar filtros** vuelve a mostrarlas todas;
+  también aplica a los equipos de Cancha.
 - En la convocatoria y en el editor del documento, **Franelas de playa** permite
   intercambiar números y guardarlos juntos. Los números se almacenan en el roster,
   nunca en la ficha del alumno, y se utilizan en la vista previa, PDF y DOC.
