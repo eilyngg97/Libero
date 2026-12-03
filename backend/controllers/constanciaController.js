@@ -8,7 +8,7 @@ const { getTenantCoreModel } = require('../models/TenantCore');
 const { resolveRequestTenantId } = require('../services/tenantFallbackService');
 const { getTenantModel } = require('../services/tenantModelService');
 const { registrarOperacion } = require('../services/operacionService');
-const { normalizarTipoConstancia, normalizePersonalizados, getTemplateRequirements } = require('../services/constanciaTemplateService');
+const { TIPOS_CONSTANCIA, normalizarTipoConstancia, normalizePersonalizados, getTemplateRequirements, disponibleParaRepresentantes } = require('../services/constanciaTemplateService');
 
 const DEFAULT_TEMPLATES = {
   simple: {
@@ -1065,13 +1065,32 @@ function createPdfResponseDocument(res) {
 exports.getFormatosPersonalizados = async (req, res) => {
   try {
     const { TenantConfig } = await getTenantConstanciaModels(req);
-    const config = await TenantConfig.findOne({ key: 'default' }).select('constancias.personalizados').lean();
-    return res.json(normalizePersonalizados(config?.constancias?.personalizados).map(({ id, nombre, template }) => ({
+    const config = await TenantConfig.findOne({ key: 'default' }).select('constancias').lean();
+    const esAdmin = ['admin', 'super_admin'].includes(String(req.user?.rol || '').trim().toLowerCase());
+    return res.json(normalizePersonalizados(config?.constancias?.personalizados)
+      .filter(({ id }) => esAdmin || disponibleParaRepresentantes(config?.constancias, id))
+      .map(({ id, nombre, template }) => ({
       value: id, label: nombre, requisitos: getTemplateRequirements(template)
     })));
   } catch (err) {
     console.error('[constancias.getFormatosPersonalizados]', err);
     return res.status(500).json({ error: 'No se pudieron cargar los formatos personalizados.' });
+  }
+};
+
+exports.getTiposDisponibles = async (req, res) => {
+  try {
+    const { TenantConfig } = await getTenantConstanciaModels(req);
+    const config = await TenantConfig.findOne({ key: 'default' }).select('constancias').lean();
+    const esAdmin = ['admin', 'super_admin'].includes(String(req.user?.rol || '').trim().toLowerCase());
+    const personalizados = normalizePersonalizados(config?.constancias?.personalizados);
+    const tipos = [...TIPOS_CONSTANCIA, ...personalizados.map(({ id }) => id)];
+    return res.json(tipos.filter((tipo) => esAdmin || (
+      tipo !== 'retiro' && tipo !== 'listado_alumnos' && disponibleParaRepresentantes(config?.constancias, tipo)
+    )));
+  } catch (err) {
+    console.error('[constancias.getTiposDisponibles]', err);
+    return res.status(500).json({ error: 'No se pudieron cargar los tipos de constancia disponibles.' });
   }
 };
 
@@ -1128,6 +1147,9 @@ exports.generarConstancia = async (req, res) => {
     }
 
     const configDoc = await TenantConfigModel.findOne({ key: 'default' }).select('constancias').lean();
+    if (!esAdmin && !disponibleParaRepresentantes(configDoc?.constancias, tipoConstancia)) {
+      return res.status(403).json({ error: 'Este tipo de constancia no está disponible para representantes.' });
+    }
     const personalizado = normalizePersonalizados(configDoc?.constancias?.personalizados)
       .find((item) => item.id === tipoConstancia);
     if (tipoConstancia.startsWith('personalizado_') && !personalizado) {

@@ -87,6 +87,7 @@ app.use((req, res, next) => {
 app.patch('/config', configController.patchConfiguracionAdmin);
 app.get('/config', configController.getConfiguracionAdmin);
 app.get('/formatos', constancias.getFormatosPersonalizados);
+app.get('/tipos-disponibles', constancias.getTiposDisponibles);
 app.get('/entrenadores', constancias.getEntrenadoresConstancias);
 app.post('/pdf', constancias.generarConstancia);
 app.post('/solicitudes', solicitudes.crearSolicitudConstancia);
@@ -100,6 +101,54 @@ const formato = {
     lugarEmision: 'Ciudad personalizada', cierre: 'CIERRE PERSONALIZADO'
   }
 };
+
+test('deshabilita y rehabilita tipos para representantes sin modificar sus plantillas', async () => {
+  const inicial = await request(app).patch('/config').send({ constancias: { personalizados: [formato] } });
+  expect(inicial.status).toBe(200);
+  expect(inicial.body.constancias.no_disponibles_representantes).toEqual([]);
+  expect((await request(app).get('/tipos-disponibles').set('x-test-role', 'usuario')).body)
+    .toEqual(expect.arrayContaining(['simple', formato.id]));
+
+  const deshabilitada = await request(app).patch('/config').send({
+    constancias: { no_disponibles_representantes: ['simple', formato.id] }
+  });
+  expect(deshabilitada.status).toBe(200);
+  expect(deshabilitada.body.constancias.personalizados).toEqual([formato]);
+  expect((await request(app).get('/formatos').set('x-test-role', 'usuario')).body).toEqual([]);
+  expect((await request(app).get('/formatos')).body).toMatchObject([{ value: formato.id }]);
+  const tiposUsuario = (await request(app).get('/tipos-disponibles').set('x-test-role', 'usuario')).body;
+  expect(tiposUsuario).not.toContain('simple');
+  expect(tiposUsuario).not.toContain(formato.id);
+  expect((await request(app).get('/tipos-disponibles')).body).toEqual(expect.arrayContaining(['simple', formato.id]));
+  for (const tipo of ['simple', formato.id]) {
+    expect((await request(app).post('/pdf').set('x-test-role', 'usuario').send({ alumnoId: 'alumno1', tipo })).status).toBe(403);
+    expect((await request(app).post('/pdf').send({ alumnoId: 'alumno1', tipo })).status).toBe(200);
+  }
+  const otroTenant = await request(app).get('/tipos-disponibles').set('x-test-role', 'usuario').set('x-test-tenant', 'academia-b');
+  expect(otroTenant.body).toContain('simple');
+  const rehabilitada = await request(app).patch('/config').send({ constancias: { no_disponibles_representantes: [] } });
+  expect(rehabilitada.body.constancias.personalizados).toEqual([formato]);
+  expect((await request(app).get('/formatos').set('x-test-role', 'usuario')).body).toMatchObject([{ value: formato.id }]);
+  expect((await request(app).post('/pdf').set('x-test-role', 'usuario').send({ alumnoId: 'alumno1', tipo: 'simple' })).status).toBe(200);
+}, 20000);
+
+test('bloquea solicitudes directas de tipos deshabilitados y permite solicitarlos al rehabilitarlos', async () => {
+  mockConfigs.esporta = { constancias: { personalizados: [formato], no_disponibles_representantes: ['simple', formato.id] } };
+  for (const tipo of ['simple', formato.id]) {
+    const result = await request(app).post('/solicitudes').set('x-test-tenant', 'esporta').set('x-test-role', 'usuario')
+      .send({ tipo, alumnoId: 'alumno1', fechaEmision: '2026-11-10' });
+    expect(result.status).toBe(403);
+  }
+  expect(mockCreateSolicitud).not.toHaveBeenCalled();
+  mockConfigs.esporta.constancias.no_disponibles_representantes = [];
+  expect((await request(app).post('/solicitudes').set('x-test-tenant', 'esporta').set('x-test-role', 'usuario')
+    .send({ tipo: formato.id, alumnoId: 'alumno1', fechaEmision: '2026-11-10' })).status).toBe(201);
+});
+
+test('rechaza configuraciones de disponibilidad invalidas', async () => {
+  const result = await request(app).patch('/config').send({ constancias: { no_disponibles_representantes: ['invalido'] } });
+  expect(result.status).toBe(400);
+});
 
 beforeEach(() => {
   for (const key of Object.keys(mockConfigs)) delete mockConfigs[key];
@@ -184,9 +233,11 @@ test('guarda y recarga los seis campos, conserva los cinco defaults y permite re
 });
 
 test('el esquema persiste formatos personalizados sin agregar ids a los desplegables', () => {
-  const doc = new TenantConfig({ constancias: { personalizados: [formato] } });
+  const doc = new TenantConfig({ constancias: { personalizados: [formato], no_disponibles_representantes: ['simple', formato.id] } });
   expect(doc.validateSync()).toBeUndefined();
   expect(doc.toObject().constancias.personalizados).toEqual([formato]);
+  expect(doc.toObject().constancias.no_disponibles_representantes).toEqual(['simple', formato.id]);
+  expect(new TenantConfig().toObject().constancias.no_disponibles_representantes).toEqual([]);
 });
 
 test('elimina solo el formato indicado del tenant actual y bloquea su emision posterior', async () => {

@@ -33,6 +33,13 @@ desplegable permite cambiar su nombre y editar titulo, destinatario, cuerpo, not
 lugar de emision y cierre. Pulsa **Guardar configuracion de constancias** para
 persistir los cambios.
 
+En cada formato, **Disponible para representantes** permite ocultarlo y bloquear
+su emisión o solicitud por representantes sin borrar su configuración ni afectar
+las constancias emitidas. Guarda la configuración para aplicar el cambio; el
+administrador sigue viendo y emitiendo el formato. Los formatos existentes y
+nuevos están disponibles por defecto, salvo retiro y listado de alumnos, que
+siguen reservados para administradores.
+
 Los formatos nuevos incluyen este cierre predeterminado, que sigue siendo editable:
 "Esta constancia no será válida ni tendrá efecto legal alguno si carece de la firma
 autógrafa y el sello húmedo de la institución/academia." Los cierres ya guardados

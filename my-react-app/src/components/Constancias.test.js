@@ -3,6 +3,25 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import Constancias from './Constancias';
 
+test('representantes solo ven los tipos disponibles devueltos por el backend', async () => {
+  const originalFetch = global.fetch;
+  global.fetch = jest.fn(async (url) => ({
+    ok: true,
+    json: async () => url.endsWith('/tipos-disponibles') ? ['asistencia'] : []
+  }));
+  localStorage.setItem('rol', 'usuario');
+  try {
+    render(<MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><Constancias /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Tipo de constancia' })).toHaveTextContent('Constancia de asistencia'));
+    fireEvent.mouseDown(screen.getByLabelText('Tipo de constancia'));
+    expect(screen.queryByRole('option', { name: 'Constancia simple' })).not.toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Constancia de asistencia' })).toBeInTheDocument();
+  } finally {
+    global.fetch = originalFetch;
+    localStorage.clear();
+  }
+});
+
 test('genera asistencia con fechas y horas opcionales y envia el rango seleccionado', async () => {
   const originalFetch = global.fetch;
   const originalCreateObjectURL = URL.createObjectURL;
