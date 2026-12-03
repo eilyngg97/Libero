@@ -5,7 +5,7 @@
 - MongoDB debe ser un replica set (tambien en desarrollo). Registrar pagos
   administrativos y conciliar mensualidades requiere transacciones; si no estan
   disponibles, se devuelve 503 sin guardar la operacion.
-- Configurar nombre oficial y RIF en **Configuracion general > Datos fiscales de
+- Configurar nombre oficial y RIF en **Config. pagos > Datos fiscales de
   recibos**, el logo de la academia y las sedes de los atletas.
 - Registrar los dominios publicos de cada academia en su tenant. El QR utiliza
   preferentemente `{tenantId}.apex.com.ve`, si figura entre esos dominios.

@@ -40,6 +40,11 @@ administrador sigue viendo y emitiendo el formato. Los formatos existentes y
 nuevos están disponibles por defecto, salvo retiro y listado de alumnos, que
 siguen reservados para administradores.
 
+Al salir de la configuración de constancias con cambios pendientes, se muestra
+el mismo aviso de alumnos: **Guardar**, **Salir sin guardar** o cerrar el aviso
+para seguir editando. Si el guardado falla, se conserva la edición y se muestra
+el error. Al cerrar o recargar la página se usa la confirmación del navegador.
+
 Los formatos nuevos incluyen este cierre predeterminado, que sigue siendo editable:
 "Esta constancia no será válida ni tendrá efecto legal alguno si carece de la firma
 autógrafa y el sello húmedo de la institución/academia." Los cierres ya guardados

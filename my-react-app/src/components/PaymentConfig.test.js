@@ -27,6 +27,36 @@ async function agregar(nombre) {
   return cuenta;
 }
 
+test('carga, guarda y recarga datos fiscales sin modificar pagos ni perder sus cambios pendientes', async () => {
+  saved = { ...saved, recibos: { nombre_oficial: 'Academia original', rif: 'J-123' } };
+  const view = render(<PaymentConfig />);
+  await waitFor(() => expect(screen.getByLabelText('Nombre oficial de la academia')).toHaveValue('Academia original'));
+  fireEvent.change(screen.getByLabelText('Nombre oficial de la academia'), { target: { value: 'Academia actualizada' } });
+  fireEvent.change(screen.getByLabelText('RIF / ID fiscal'), { target: { value: 'J-456' } });
+  await agregar('Zelle');
+  fireEvent.click(screen.getByRole('button', { name: 'Guardar datos fiscales' }));
+  await screen.findByText('Datos fiscales de recibos actualizados.');
+  expect(saved.recibos).toEqual({ nombre_oficial: 'Academia actualizada', rif: 'J-456' });
+  expect(saved.pagos).toEqual({});
+  expect(screen.getByRole('region', { name: 'Cuenta zelle' })).toBeInTheDocument();
+  const patch = global.fetch.mock.calls.find(([, options]) => options?.method === 'PATCH');
+  expect(JSON.parse(patch[1].body)).toEqual({ recibos: saved.recibos });
+  view.unmount();
+  render(<PaymentConfig />);
+  await waitFor(() => expect(screen.getByLabelText('RIF / ID fiscal')).toHaveValue('J-456'));
+  expect(screen.getByLabelText('Nombre oficial de la academia')).toHaveValue('Academia actualizada');
+});
+
+test('muestra el error si falla el guardado fiscal y conserva los datos editados', async () => {
+  render(<PaymentConfig />);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Guardar datos fiscales' })).toBeEnabled());
+  fireEvent.change(screen.getByLabelText('RIF / ID fiscal'), { target: { value: 'J-456' } });
+  global.fetch.mockImplementationOnce(async () => ({ ok: false, json: async () => ({ error: 'Error guardando datos fiscales' }) }));
+  fireEvent.click(screen.getByRole('button', { name: 'Guardar datos fiscales' }));
+  expect(await screen.findByText('Error guardando datos fiscales')).toBeInTheDocument();
+  expect(screen.getByLabelText('RIF / ID fiscal')).toHaveValue('J-456');
+});
+
 test.each(['Zelle', 'PayPal', 'Binance'])('agrega guarda y recarga cuenta %s', async (nombre) => {
   const view = render(<PaymentConfig />);
   const cuenta = await agregar(nombre);

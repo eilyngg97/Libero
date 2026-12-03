@@ -151,6 +151,8 @@ function PaymentConfig() {
   const [loading, setLoading] = useState(true);
   const [savingPagos, setSavingPagos] = useState(false);
   const [savingCobro, setSavingCobro] = useState(false);
+  const [recibosConfig, setRecibosConfig] = useState({ nombre_oficial: '', rif: '' });
+  const [savingRecibos, setSavingRecibos] = useState(false);
   const [paymentScope, setPaymentScope] = useState('generales');
   const [nuevoMetodo, setNuevoMetodo] = useState('zelle');
   const [error, setError] = useState('');
@@ -285,6 +287,7 @@ function PaymentConfig() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || 'No se pudo cargar la configuracion');
       setConfig(buildConfigFromResponse(data));
+      setRecibosConfig({ nombre_oficial: data?.recibos?.nombre_oficial || '', rif: data?.recibos?.rif || '' });
     } catch (err) {
       setError(err.message || 'No se pudo cargar la configuracion');
     } finally {
@@ -381,6 +384,29 @@ function PaymentConfig() {
     return match?.codigo || '';
   })();
 
+  const saveRecibos = async () => {
+    try {
+      setSavingRecibos(true);
+      setError('');
+      const res = await fetch(`${API_BASE}/api/configuracion`, {
+        method: 'PATCH',
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ recibos: recibosConfig })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'No se pudieron guardar los datos fiscales.');
+      setRecibosConfig({ nombre_oficial: data?.recibos?.nombre_oficial || '', rif: data?.recibos?.rif || '' });
+      setSuccessMessage('Datos fiscales de recibos actualizados.');
+    } catch (err) {
+      setError(err.message || 'No se pudieron guardar los datos fiscales.');
+    } finally {
+      setSavingRecibos(false);
+    }
+  };
+
   const savePagos = async () => {
     if (!metodosValidos) {
       setError('Completa el titular y un correo valido para cada metodo adicional.');
@@ -463,6 +489,37 @@ function PaymentConfig() {
       {error && (
         <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>
       )}
+
+      <Paper sx={{ ...sectionCardSx, mb: 2.5 }}>
+        <Typography sx={{ ...cardTitleSx, mb: 1 }}>
+          <ReceiptLongOutlinedIcon sx={{ color: '#b5641a', fontSize: 20 }} />
+          Datos fiscales de recibos
+        </Typography>
+        <Typography sx={{ color: '#637086', fontSize: 13, mb: 2 }}>
+          Se usan el logo de la academia y la sede del atleta.
+        </Typography>
+        <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 2 }}>
+          <TextField
+            label="Nombre oficial de la academia"
+            size="small"
+            value={recibosConfig.nombre_oficial}
+            inputProps={{ maxLength: 180 }}
+            onChange={(event) => setRecibosConfig((prev) => ({ ...prev, nombre_oficial: event.target.value }))}
+            sx={{ ...fieldSx, flex: 1, minWidth: 240, '& .MuiOutlinedInput-root': { ...fieldSx['& .MuiOutlinedInput-root'], height: 40 } }}
+          />
+          <TextField
+            label="RIF / ID fiscal"
+            size="small"
+            value={recibosConfig.rif}
+            inputProps={{ maxLength: 40 }}
+            onChange={(event) => setRecibosConfig((prev) => ({ ...prev, rif: event.target.value }))}
+            sx={{ ...fieldSx, flex: 1, minWidth: 200, '& .MuiOutlinedInput-root': { ...fieldSx['& .MuiOutlinedInput-root'], height: 40 } }}
+          />
+          <Button variant="contained" onClick={saveRecibos} disabled={savingRecibos || loading} sx={{ ...orangeButtonSx, height: 40 }}>
+            {savingRecibos ? 'Guardando...' : 'Guardar datos fiscales'}
+          </Button>
+        </Box>
+      </Paper>
 
       <Box sx={sectionHeaderSx}>
         <AccountBalanceOutlinedIcon sx={{ color: '#b5641a', fontSize: 20 }} />
