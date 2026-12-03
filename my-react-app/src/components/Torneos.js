@@ -27,7 +27,7 @@ import RosterCreateDialog from './RosterCreateDialog';
 import RosterTemplateDialog from './RosterTemplateDialog';
 import useTenantCategorias, { combinarCategoriasTenant } from '../hooks/useTenantCategorias';
 
-function TournamentFormCard({ mode, name, description, deadline, error, onNameChange, onDescriptionChange, onDeadlineChange }) {
+function TournamentFormCard({ mode, name, description, deadline, modalidad, onModalidadChange, modalidadDisabled, error, onNameChange, onDescriptionChange, onDeadlineChange }) {
   const isCreate = mode === 'create';
   const fieldSx = {
     '& .MuiOutlinedInput-root': {
@@ -50,6 +50,12 @@ function TournamentFormCard({ mode, name, description, deadline, error, onNameCh
         <Typography sx={{ fontSize: 11, fontWeight: 700, color: '#7c8798', mb: 0.45 }}>Descripción</Typography>
         <TextField fullWidth size="small" multiline minRows={2} value={description} onChange={onDescriptionChange} placeholder={isCreate ? 'Sede, disciplina, formato de competencia...' : ''} sx={fieldSx} />
       </Box>
+      <TextField select label="Modalidad" fullWidth size="small" value={modalidad} onChange={onModalidadChange}
+        disabled={modalidadDisabled} sx={{ ...fieldSx, mb: 1.5 }}
+        helperText={modalidadDisabled ? 'La modalidad no se puede cambiar cuando el torneo ya tiene equipos.' : ''}>
+        <MenuItem value="cancha">Cancha</MenuItem>
+        <MenuItem value="playa">Playa</MenuItem>
+      </TextField>
       <Box>
         <Typography sx={{ fontSize: 11, fontWeight: 700, color: '#7c8798', mb: 0.45 }}>Fecha límite de respuesta *</Typography>
         <TextField type="date" fullWidth size="small" value={deadline} onChange={onDeadlineChange} sx={fieldSx} />
@@ -103,6 +109,7 @@ function Torneos() {
 
   const [editId, setEditId] = useState(null);
   const [nombre, setNombre] = useState('');
+  const [modalidad, setModalidad] = useState('cancha');
   const [descripcion, setDescripcion] = useState('');
   const [fechaLimite, setFechaLimite] = useState('');
   const [convocados, setConvocados] = useState([]);
@@ -125,6 +132,7 @@ function Torneos() {
   const [saveLoading, setSaveLoading] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [crearNombre, setCrearNombre] = useState('');
+  const [crearModalidad, setCrearModalidad] = useState('cancha');
   const [crearDescripcion, setCrearDescripcion] = useState('');
   const [crearFechaLimite, setCrearFechaLimite] = useState('');
   const [crearLoading, setCrearLoading] = useState(false);
@@ -247,6 +255,7 @@ function Torneos() {
     setOpen(false);
     setEditId(null);
     setNombre('');
+    setModalidad('cancha');
     setDescripcion('');
     setFechaLimite('');
     setConvocados([]);
@@ -291,6 +300,7 @@ function Torneos() {
 
       setEditId(data._id);
       setNombre(data.nombre || '');
+      setModalidad(data.modalidad || 'cancha');
       setDescripcion(data.descripcion || '');
       setFechaLimite(data.fecha_limite ? data.fecha_limite.substring(0, 10) : '');
       setOpen(true);
@@ -311,6 +321,7 @@ function Torneos() {
         headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           nombre,
+          modalidad,
           descripcion,
           fecha_limite: fechaLimite || null
         })
@@ -357,6 +368,7 @@ function Torneos() {
 
   const handleAbrirCrear = () => {
     setCrearNombre('');
+    setCrearModalidad('cancha');
     setCrearDescripcion('');
     setCrearFechaLimite('');
     setCrearError('');
@@ -374,6 +386,7 @@ function Torneos() {
         headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           nombre: crearNombre.trim(),
+          modalidad: crearModalidad,
           descripcion: crearDescripcion.trim(),
           fecha_limite: crearFechaLimite || null,
           convocados: []
@@ -663,6 +676,9 @@ function Torneos() {
             <Grid size={{ xs: 12 }}>
               <TournamentFormCard
                 mode="edit"
+                modalidad={modalidad}
+                onModalidadChange={(event) => setModalidad(event.target.value)}
+                modalidadDisabled={rostersLoading || Boolean(rostersError) || (rostersPorTorneo[editId] || []).length > 0}
                 name={nombre}
                 description={descripcion}
                 deadline={fechaLimite}
@@ -853,6 +869,8 @@ function Torneos() {
         <DialogContent sx={{ px: 2.6, pt: '4px !important', pb: 1 }}>
           <TournamentFormCard
             mode="create"
+            modalidad={crearModalidad}
+            onModalidadChange={(event) => setCrearModalidad(event.target.value)}
             name={crearNombre}
             description={crearDescripcion}
             deadline={crearFechaLimite}
@@ -1175,6 +1193,7 @@ function Torneos() {
 
                         const totalJugadoras = rosterJugadorIds.length;
                         const sublinea = [
+                          ...(roster.modalidad === 'playa' ? [`Playa · ${roster.cantidad_atletas} atletas`] : []),
                           roster.categoria || 'Sin categoria',
                           roster.division || 'Sin division',
                           roster.grupo_competicion || 'Sin grupo'
@@ -1377,6 +1396,7 @@ function Torneos() {
         }}
         token={token}
         prefillTorneoId={rosterPrefillTorneoId}
+        modalidad={torneos.find((item) => String(item._id || item.id) === String(rosterPrefillTorneoId))?.modalidad || 'cancha'}
         onCreated={() => {
           fetchRostersFrescos().catch(() => {});
           showUiAlert('success', 'Operacion completada', 'Roster creado con exito.');

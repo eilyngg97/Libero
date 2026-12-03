@@ -25,6 +25,25 @@ automatico. El rediseno solo requiere actualizar el frontend.
 - Al recargar o cerrar una pestaña se solicita el aviso nativo del navegador: no admite botones ni texto personalizados. Safari/iOS puede omitir `beforeunload` al cerrar la app o cambiar de aplicacion; no se puede garantizar ese aviso en esos casos. La foto ya confirmada permanece guardada.
 - Pruebas: `npm test -- --watch=false --runInBand --runTestsByPath src\components\AlumnoEditar.test.js src\App.test.js src\components\Login.test.js`. Validar tambien en dispositivos Android/Chrome e iOS/Safari: recorte, subida lenta/error/reintento, recarga, navegacion con datos pendientes y boton fijo con teclado abierto.
 
+## Torneos de playa y numeración de franelas
+
+- Al crear un torneo se selecciona **Cancha** o **Playa**. Los torneos existentes
+  siguen funcionando como Cancha. La modalidad no se puede cambiar si ya hay equipos.
+- Cada equipo de Playa se crea como **Dupla (2)**, **Trío (3)** o **Cuarteto (4)**.
+  El límite incluye tanto alumnos de la academia como atletas a préstamo.
+- Al agregar atletas se asigna el primer número libre entre 1 y el tamaño del equipo,
+  conservando los números de quienes ya estaban convocados.
+- En la convocatoria y en el editor del documento, **Franelas de playa** permite
+  intercambiar números y guardarlos juntos. Los números se almacenan en el roster,
+  nunca en la ficha del alumno, y se utilizan en la vista previa, PDF y DOC.
+- El DOC incluye un párrafo espaciador de 10 pt entre los datos del entrenador/
+  asistentes y la tabla, sin depender de márgenes que Word o WPS puedan ignorar.
+- El backend rechaza duplicados, números fuera de rango y equipos que exceden su
+  capacidad. Para oficializar o finalizar se exige el equipo completo y numerado.
+  Para retirar atletas de un equipo oficial primero debe pasarse a borrador.
+- Los guardados concurrentes del roster se verifican por versión y notifican
+  el conflicto, para evitar que dos ediciones sobrescriban datos o excedan el cupo.
+
 ## Recordatorio de cumpleaños
 
 Al entrar al portal como admin o super_admin, un diálogo centrado recuerda los

@@ -39,6 +39,7 @@ import SaveOutlinedIcon from '@mui/icons-material/SaveOutlined';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { mediaUrl } from '../utils/mediaUrl';
 import useTenantCategorias, { combinarCategoriasTenant } from '../hooks/useTenantCategorias';
+import RosterBeachNumbers from './RosterBeachNumbers';
 
 const EMPTY_FIELDS = {
   titulo: '',
@@ -104,6 +105,7 @@ function getRosterPlayers(roster) {
   );
   const alumnos = (roster?.jugadores || []).map((player) => ({
     ...player,
+    ...(roster.modalidad === 'playa' ? { numero_franela: jugadoresDatos.get(String(player._id))?.numero_franela || '' } : {}),
     rowType: 'alumno',
     jugadorDato: jugadoresDatos.get(String(player._id)) || null
   }));
@@ -770,6 +772,9 @@ function RosterDocumentEditor() {
         </Paper>
 
         <Stack component="aside" spacing={1.25} sx={{ position: { lg: 'sticky' }, top: 16 }}>
+          {roster?.modalidad === 'playa' && <RosterBeachNumbers roster={roster} onSaved={(actualizado) => setRoster((prev) => ({
+            ...prev, jugadores_datos: actualizado.jugadores_datos, prestamos: actualizado.prestamos, __v: actualizado.__v
+          }))} />}
           <Accordion defaultExpanded disableGutters sx={sectionSx}>
             <AccordionSummary expandIcon={<ExpandMoreRoundedIcon sx={{ color: '#7b8798' }} />} sx={{ minHeight: 58, px: 2, '& .MuiAccordionSummary-content': { my: 1.2 } }}>
               <Box>
@@ -866,7 +871,14 @@ function RosterDocumentEditor() {
                 <TextField label="Apellidos" value={loanForm.apellidos} onChange={(event) => updateLoanField('apellidos', event.target.value)} size="small" sx={fieldSx} />
                 <TextField label="Cédula" value={loanForm.cedula} onChange={(event) => updateLoanField('cedula', event.target.value)} size="small" sx={fieldSx} />
                 <TextField label="Fecha de nacimiento" type="date" value={loanForm.fecha_nacimiento} onChange={(event) => updateLoanField('fecha_nacimiento', event.target.value)} size="small" InputLabelProps={{ shrink: true }} sx={fieldSx} />
-                <TextField label="Número de franela" value={loanForm.numero_franela} onChange={(event) => updateLoanField('numero_franela', event.target.value)} size="small" sx={fieldSx} />
+                <TextField select={roster?.modalidad === 'playa'} label="Número de franela" value={loanForm.numero_franela}
+                  onChange={(event) => updateLoanField('numero_franela', event.target.value)} size="small" sx={fieldSx}
+                  helperText={roster?.modalidad === 'playa' ? 'Solo para este equipo. Usa la numeración de playa para intercambiar números.' : ''}>
+                  {roster?.modalidad === 'playa' && [
+                    <MenuItem key="automatico" value="">Asignar automáticamente</MenuItem>,
+                    ...Array.from({ length: roster.cantidad_atletas }, (_, index) => <MenuItem key={index + 1} value={String(index + 1)}>{index + 1}</MenuItem>)
+                  ]}
+                </TextField>
                 <TextField label="TELÉFONO REPRESENTANTE" value={loanForm.telefono} onChange={(event) => updateLoanField('telefono', event.target.value)} size="small" sx={fieldSx} />
                 <TextField label="NOMBRE Y APELLIDO REPRESENTANTE" value={loanForm.representante} onChange={(event) => updateLoanField('representante', event.target.value)} size="small" sx={{ ...fieldSx, gridColumn: '1 / -1' }} />
                 <TextField label="Club de procedencia" value={loanForm.club_procedencia} onChange={(event) => updateLoanField('club_procedencia', event.target.value)} size="small" sx={fieldSx} />

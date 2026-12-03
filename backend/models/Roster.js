@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { validateBeachRoster } = require('../services/rosterBeachService');
 
 const RosterDocumentLogoSchema = new mongoose.Schema({
   url: { type: String, required: true, trim: true },
@@ -55,12 +56,15 @@ const RosterPrestamoSchema = new mongoose.Schema({
 
 const RosterJugadorDatoSchema = new mongoose.Schema({
   alumno: { type: mongoose.Schema.Types.ObjectId, ref: 'Alumno', required: true },
+  numero_franela: { type: String, default: '', trim: true },
   club_procedencia: { type: String, default: '', trim: true },
   fecha_cambio_prestamo: { type: Date, default: null }
 }, { _id: false });
 
 const RosterSchema = new mongoose.Schema({
   torneo: { type: mongoose.Schema.Types.ObjectId, ref: 'Torneo', required: true, index: true },
+  modalidad: { type: String, enum: ['cancha', 'playa'], default: 'cancha' },
+  cantidad_atletas: { type: Number, enum: [2, 3, 4], default: null },
   liga_name: { type: String, default: '' },
   categoria: { type: String, required: true, trim: true },
   sexo: { type: String, enum: ['Femenino', 'Masculino', 'Mixto'], required: true },
@@ -73,7 +77,12 @@ const RosterSchema = new mongoose.Schema({
   status: { type: String, enum: ['borrador', 'oficial', 'finalizado'], default: 'borrador' },
   created_by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   updated_by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }
-}, { timestamps: true });
+}, { timestamps: true, optimisticConcurrency: true });
+
+RosterSchema.pre('validate', function () {
+  const error = validateBeachRoster(this);
+  if (error) this.invalidate('jugadores', error);
+});
 
 RosterSchema.index({ torneo: 1, categoria: 1, sexo: 1, division: 1, grupo_competicion: 1, status: 1 });
 

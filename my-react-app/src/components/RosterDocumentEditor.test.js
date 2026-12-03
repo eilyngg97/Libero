@@ -21,13 +21,13 @@ afterEach(() => {
   global.ResizeObserver = resizeObserverOriginal;
 });
 
-function renderEditor(jugadores, prestamos = []) {
+function renderEditor(jugadores, prestamos = [], extra = {}) {
   global.fetch = jest.fn(async (url, options = {}) => {
     const data = url.includes('/entrenadores')
       ? []
       : options.method === 'PATCH'
         ? { documento: { campos: {}, logos: [] } }
-        : { roster: { jugadores, prestamos, documento: { campos: {}, logos: [] } }, template: {} };
+        : { roster: { _id: 'equipo', jugadores, prestamos, documento: { campos: {}, logos: [] }, ...extra }, template: {} };
     return { ok: true, json: async () => data };
   });
   return render(
@@ -90,4 +90,21 @@ test('no muestra advertencia si no hay atletas inactivas', async () => {
 
   await screen.findByText('Editor de roster');
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+test('la vista previa de playa usa y ordena los numeros propios del equipo', async () => {
+  renderEditor([
+    { _id: 'ana', nombres: 'Ana', apellidos: 'QA', numero_franela: '77' },
+    { _id: 'maria', nombres: 'Maria', apellidos: 'QA', numero_franela: '88' }
+  ], [], {
+    modalidad: 'playa', cantidad_atletas: 2,
+    jugadores_datos: [{ alumno: 'ana', numero_franela: '2' }, { alumno: 'maria', numero_franela: '1' }]
+  });
+  await screen.findByRole('region', { name: 'Numeración de playa' });
+  const filas = within(screen.getByRole('table')).getAllByRole('row');
+  expect(filas[1]).toHaveTextContent('Maria QA');
+  expect(within(filas[1]).getAllByRole('cell')[4]).toHaveTextContent('1');
+  expect(within(filas[2]).getAllByRole('cell')[4]).toHaveTextContent('2');
+  expect(screen.queryByText('77', { exact: true })).not.toBeInTheDocument();
+  expect(screen.queryByText('88', { exact: true })).not.toBeInTheDocument();
 });

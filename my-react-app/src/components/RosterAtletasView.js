@@ -22,6 +22,7 @@ import {
 import SearchIcon from '@mui/icons-material/Search';
 import { useNavigate, useParams } from 'react-router-dom';
 import useTenantCategorias, { combinarCategoriasTenant } from '../hooks/useTenantCategorias';
+import RosterBeachNumbers from './RosterBeachNumbers';
 
 const EMPTY_FILTERS = {
   search: '',
@@ -278,7 +279,8 @@ function RosterAtletasView() {
       const data = await response.json();
       if (!response.ok) throw new Error(data?.error || 'No se pudo actualizar el roster');
 
-      setRoster((previous) => ({ ...previous, jugadores: nextIds }));
+      if (roster.modalidad === 'playa' && !data.roster) throw new Error('La API no devolvió el roster actualizado.');
+      setRoster((previous) => ({ ...previous, ...data.roster, jugadores: nextIds }));
       if (shouldAdd && !statusByAthlete.has(athleteId)) {
         setTorneo((previous) => ({
           ...previous,
@@ -469,7 +471,8 @@ function RosterAtletasView() {
                       size="small"
                       variant={selected ? 'outlined' : 'contained'}
                       color={selected ? 'inherit' : 'primary'}
-                      disabled={savingAthleteId === athleteId}
+                      disabled={Boolean(savingAthleteId) || (!selected && roster.modalidad === 'playa'
+                        && selectedIds.size + (roster.prestamos || []).length >= roster.cantidad_atletas)}
                       title={athlete.ya_en_otro_roster && !selected ? 'Ya pertenece a otro equipo de este torneo' : ''}
                       onClick={() => {
                         if (selected) {
@@ -518,6 +521,11 @@ function RosterAtletasView() {
             </Box>
           </Box>
 
+          {roster.modalidad === 'playa' && <Box sx={{ p: 1.25, borderBottom: '1px solid #eef2f6' }}>
+            <RosterBeachNumbers roster={roster} atletas={athletes} onSaved={(actualizado) => setRoster((prev) => ({
+              ...prev, jugadores_datos: actualizado.jugadores_datos, prestamos: actualizado.prestamos, __v: actualizado.__v
+            }))} />
+          </Box>}
           {paginatedSelectedAthletes.map((athlete) => {
             const athleteId = getId(athlete);
             const status = statusByAthlete.get(athleteId) || 'pendiente';
