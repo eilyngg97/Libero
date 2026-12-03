@@ -2,7 +2,7 @@ const { getTenantBusinessConnection } = require('../config/tenantBusinessConnect
 const { getTenantModel } = require('../services/tenantModelService');
 const { resolveRequestTenantId } = require('../services/tenantFallbackService');
 const constanciaController = require('./constanciaController');
-const { normalizarTipoConstancia, normalizePersonalizados, esTipoPersonalizado, getTemplateRequirements } = require('../services/constanciaTemplateService');
+const { normalizarTipoConstancia, normalizePersonalizados, esTipoPersonalizado, getTemplateRequirements, disponibleParaRepresentantes } = require('../services/constanciaTemplateService');
 
 const ESTADOS_VALIDOS = new Set(['pendiente', 'en_revision', 'completada', 'rechazada']);
 
@@ -16,6 +16,7 @@ function normalizarPayloadSolicitud(body = {}, tipo = 'simple', requisitos = {})
   const payload = {
     asistenciaPara: String(body?.asistenciaPara || 'atleta').trim().toLowerCase() === 'representante' ? 'representante' : 'atleta',
     eventoFecha: String(body?.eventoFecha || '').trim(),
+    eventoFechaHasta: String(body?.eventoFechaHasta || '').trim(),
     eventoHoraDesde: String(body?.eventoHoraDesde || '').trim(),
     eventoHoraHasta: String(body?.eventoHoraHasta || '').trim(),
     eventoMotivo: String(body?.eventoMotivo || '').trim(),
@@ -34,8 +35,8 @@ function normalizarPayloadSolicitud(body = {}, tipo = 'simple', requisitos = {})
   }
 
   if (tipo === 'asistencia' || requisitos.asistencia) {
-    if (!payload.eventoFecha || !payload.eventoHoraDesde || !payload.eventoHoraHasta) {
-      throw new Error('Debes indicar fecha y horario para la constancia de asistencia.');
+    if (payload.eventoFecha && payload.eventoFechaHasta && payload.eventoFechaHasta < payload.eventoFecha) {
+      throw new Error('La fecha hasta no puede ser anterior a la fecha desde.');
     }
   }
 
@@ -82,10 +83,13 @@ exports.crearSolicitudConstancia = async (req, res) => {
     }
 
     const { ConstanciaSolicitud, TenantConfig } = await getTenantSolicitudModels(req);
+    const config = await TenantConfig.findOne({ key: 'default' }).select('constancias').lean();
+    if (!disponibleParaRepresentantes(config?.constancias, tipo)) {
+      return res.status(403).json({ error: 'Este tipo de constancia no está disponible para representantes.' });
+    }
     let tipoNombre = '';
     let requisitos = {};
     if (esTipoPersonalizado(tipo)) {
-      const config = await TenantConfig.findOne({ key: 'default' }).select('constancias.personalizados').lean();
       const personalizado = normalizePersonalizados(config?.constancias?.personalizados).find((item) => item.id === tipo);
       if (!personalizado) return res.status(400).json({ error: 'El formato personalizado no existe en esta academia.' });
       requisitos = getTemplateRequirements(personalizado.template);
@@ -225,6 +229,7 @@ exports.generarConstanciaDesdeSolicitud = async (req, res) => {
       fechaEmision: solicitud.fecha_emision,
       asistenciaPara: solicitud.payload?.asistenciaPara || 'atleta',
       eventoFecha: solicitud.payload?.eventoFecha || '',
+      eventoFechaHasta: solicitud.payload?.eventoFechaHasta || '',
       eventoHoraDesde: solicitud.payload?.eventoHoraDesde || '',
       eventoHoraHasta: solicitud.payload?.eventoHoraHasta || '',
       eventoMotivo: solicitud.payload?.eventoMotivo || '',

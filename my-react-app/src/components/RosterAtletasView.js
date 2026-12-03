@@ -22,12 +22,14 @@ import {
 import SearchIcon from '@mui/icons-material/Search';
 import { useNavigate, useParams } from 'react-router-dom';
 import useTenantCategorias, { combinarCategoriasTenant } from '../hooks/useTenantCategorias';
+import RosterBeachNumbers from './RosterBeachNumbers';
 
 const EMPTY_FILTERS = {
   search: '',
   sexo: '',
   categoria: [],
   division: '',
+  sede: [],
   fechaDesde: '',
   fechaHasta: ''
 };
@@ -114,7 +116,8 @@ function RosterAtletasView() {
       const eligibleParams = new URLSearchParams({
         torneoId,
         rosterId,
-        todos: 'true'
+        todos: 'true',
+        incluirInactivosRoster: 'true'
       });
       const [torneoResponse, rostersResponse, athletesResponse, solvenciasResponse] = await Promise.all([
         fetch(`${process.env.REACT_APP_API_URL}/api/torneos/${torneoId}?_t=${Date.now()}`, {
@@ -198,19 +201,23 @@ function RosterAtletasView() {
     return result;
   }, [torneo]);
 
-  const options = useMemo(() => ({
-    sexos: uniqueOptions(athletes, 'sexo'),
-    categorias: combinarCategoriasTenant(categoriasTenant, uniqueOptions(athletes, 'categoria')),
-    divisiones: uniqueOptions(athletes, 'division')
-  }), [athletes, categoriasTenant]);
+  const activeAthletes = useMemo(() => athletes.filter((athlete) => athlete.activo !== false), [athletes]);
 
-  const filteredAthletes = useMemo(() => athletes
+  const options = useMemo(() => ({
+    sexos: uniqueOptions(activeAthletes, 'sexo'),
+    categorias: combinarCategoriasTenant(categoriasTenant, uniqueOptions(activeAthletes, 'categoria')),
+    divisiones: uniqueOptions(activeAthletes, 'division'),
+    sedes: uniqueOptions(activeAthletes, 'sede_nombre')
+  }), [activeAthletes, categoriasTenant]);
+
+  const filteredAthletes = useMemo(() => activeAthletes
     .filter((athlete) => {
       const fullText = normalize(`${athlete.nombre_completo} ${athlete.cedula}`);
       if (filters.search && !fullText.includes(normalize(filters.search))) return false;
       if (filters.sexo && athlete.sexo !== filters.sexo) return false;
       if (filters.categoria.length > 0 && !filters.categoria.includes(athlete.categoria)) return false;
       if (filters.division && athlete.division !== filters.division) return false;
+      if (filters.sede.length > 0 && !filters.sede.includes(String(athlete.sede_nombre || '').trim())) return false;
 
       if (filters.fechaDesde || filters.fechaHasta) {
         const birthDate = athlete.fecha_nacimiento ? new Date(athlete.fecha_nacimiento) : null;
@@ -222,7 +229,7 @@ function RosterAtletasView() {
     })
     .sort((first, second) => (
       Number(selectedIds.has(getId(second))) - Number(selectedIds.has(getId(first)))
-    )), [athletes, filters, selectedIds]);
+    )), [activeAthletes, filters, selectedIds]);
 
   useEffect(() => {
     setPage(0);
@@ -275,7 +282,8 @@ function RosterAtletasView() {
       const data = await response.json();
       if (!response.ok) throw new Error(data?.error || 'No se pudo actualizar el roster');
 
-      setRoster((previous) => ({ ...previous, jugadores: nextIds }));
+      if (roster.modalidad === 'playa' && !data.roster) throw new Error('La API no devolvió el roster actualizado.');
+      setRoster((previous) => ({ ...previous, ...data.roster, jugadores: nextIds }));
       if (shouldAdd && !statusByAthlete.has(athleteId)) {
         setTorneo((previous) => ({
           ...previous,
@@ -344,10 +352,10 @@ function RosterAtletasView() {
           <Box sx={{ px: 1.5, pt: 1.4, pb: 1 }}>
             <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
               <Typography sx={{ fontSize: 13.5, fontWeight: 800 }}>Atletas disponibles</Typography>
-              <Typography sx={{ fontSize: 10, color: '#64748b', fontWeight: 700 }}>{filteredAthletes.length} de {athletes.length} atletas</Typography>
+              <Typography sx={{ fontSize: 10, color: '#64748b', fontWeight: 700 }}>{filteredAthletes.length} de {activeAthletes.length} atletas</Typography>
             </Box>
 
-            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', md: '1.2fr 1fr 1fr 1fr 1fr 1fr' }, gap: 0.7, mt: 1 }}>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', md: 'repeat(auto-fit, minmax(130px, 1fr))' }, gap: 0.7, mt: 1 }}>
               <TextField
                 size="small"
                 placeholder="Buscar atleta"
@@ -366,7 +374,10 @@ function RosterAtletasView() {
                   size="small"
                   label={label}
                   value={filters[field]}
-                  onChange={(event) => setFilters((previous) => ({ ...previous, [field]: event.target.value }))}
+                  onChange={(event) => {
+                    setPage(0);
+                    setFilters((previous) => ({ ...previous, [field]: event.target.value }));
+                  }}
                   sx={{ '& .MuiInputBase-root': { height: 34, fontSize: 10.5 }, '& .MuiInputLabel-root': { fontSize: 10.5 } }}
                 >
                   <MenuItem value="">Todos</MenuItem>
@@ -380,6 +391,7 @@ function RosterAtletasView() {
                 value={filters.categoria}
                 onChange={(event) => {
                   const { value } = event.target;
+                  setPage(0);
                   setFilters((previous) => ({ ...previous, categoria: typeof value === 'string' ? value.split(',') : value }));
                 }}
                 SelectProps={{
@@ -392,6 +404,29 @@ function RosterAtletasView() {
                   <MenuItem key={categoria} value={categoria}>
                     <Checkbox size="small" checked={filters.categoria.includes(categoria)} />
                     <ListItemText primary={categoria} />
+                  </MenuItem>
+                ))}
+              </TextField>
+              <TextField
+                select
+                size="small"
+                label="Sede"
+                value={filters.sede}
+                onChange={(event) => {
+                  const { value } = event.target;
+                  setPage(0);
+                  setFilters((previous) => ({ ...previous, sede: typeof value === 'string' ? value.split(',') : value }));
+                }}
+                SelectProps={{
+                  multiple: true,
+                  renderValue: (selected) => selected.length > 0 ? selected.join(', ') : 'Todas'
+                }}
+                sx={{ '& .MuiInputBase-root': { height: 34, fontSize: 10.5 }, '& .MuiInputLabel-root': { fontSize: 10.5 } }}
+              >
+                {options.sedes.map((sede) => (
+                  <MenuItem key={sede} value={sede}>
+                    <Checkbox size="small" checked={filters.sede.includes(sede)} />
+                    <ListItemText primary={sede} />
                   </MenuItem>
                 ))}
               </TextField>
@@ -466,7 +501,8 @@ function RosterAtletasView() {
                       size="small"
                       variant={selected ? 'outlined' : 'contained'}
                       color={selected ? 'inherit' : 'primary'}
-                      disabled={savingAthleteId === athleteId}
+                      disabled={Boolean(savingAthleteId) || (!selected && roster.modalidad === 'playa'
+                        && selectedIds.size + (roster.prestamos || []).length >= roster.cantidad_atletas)}
                       title={athlete.ya_en_otro_roster && !selected ? 'Ya pertenece a otro equipo de este torneo' : ''}
                       onClick={() => {
                         if (selected) {
@@ -515,6 +551,11 @@ function RosterAtletasView() {
             </Box>
           </Box>
 
+          {roster.modalidad === 'playa' && <Box sx={{ p: 1.25, borderBottom: '1px solid #eef2f6' }}>
+            <RosterBeachNumbers roster={roster} atletas={athletes} onSaved={(actualizado) => setRoster((prev) => ({
+              ...prev, jugadores_datos: actualizado.jugadores_datos, prestamos: actualizado.prestamos, __v: actualizado.__v
+            }))} />
+          </Box>}
           {paginatedSelectedAthletes.map((athlete) => {
             const athleteId = getId(athlete);
             const status = statusByAthlete.get(athleteId) || 'pendiente';
@@ -532,6 +573,7 @@ function RosterAtletasView() {
                     </Avatar>
                     <Box sx={{ minWidth: 0 }}>
                       <Typography noWrap sx={{ fontSize: 10.5, fontWeight: 800 }}>{athlete.nombre_completo}</Typography>
+                      {athlete.activo === false && <Chip label="Inactivo" size="small" color="warning" sx={{ height: 20, fontSize: 8.5 }} />}
                       <Typography noWrap sx={{ fontSize: 9, color: '#94a3b8' }}>{[athlete.sexo, athlete.categoria, athlete.sede_nombre].filter(Boolean).join(' · ')}</Typography>
                     </Box>
                   </Box>

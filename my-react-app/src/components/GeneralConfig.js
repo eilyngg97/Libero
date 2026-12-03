@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useBeforeUnload, useBlocker } from 'react-router-dom';
 import {
   Accordion,
   AccordionDetails,
@@ -30,10 +31,12 @@ import ImageOutlinedIcon from '@mui/icons-material/ImageOutlined';
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded';
 import { mediaUrl } from '../utils/mediaUrl';
 import ConstanciaVariables from './ConstanciaVariables';
+import UnsavedChangesDialog from './UnsavedChangesDialog';
 
 const API_BASE = process.env.REACT_APP_API_URL || window.location.origin;
 
 const EMPTY_CONSTANCIAS_CONFIG = {
+  no_disponibles_representantes: [],
   personalizados: [],
   institucion_nombre: '',
   subtitulo: '',
@@ -181,6 +184,7 @@ const TEMPLATE_SECTIONS = [
 
 function buildConstanciasConfig(data = {}) {
   return {
+    no_disponibles_representantes: Array.isArray(data?.no_disponibles_representantes) ? data.no_disponibles_representantes : [],
     personalizados: (data?.personalizados || []).map((item) => ({
       ...item,
       template: { ...DEFAULT_PERSONALIZADO_TEMPLATE, ...item.template }
@@ -293,6 +297,8 @@ function GeneralConfig() {
   const [logoPreview, setLogoPreview] = useState('');
   const [dragLogoActive, setDragLogoActive] = useState(false);
   const [constanciasConfig, setConstanciasConfig] = useState(EMPTY_CONSTANCIAS_CONFIG);
+  const [constanciasGuardadas, setConstanciasGuardadas] = useState(null);
+  const [guardandoAlSalir, setGuardandoAlSalir] = useState(false);
   const [nuevoFormatoNombre, setNuevoFormatoNombre] = useState('');
   const [formatoAEliminar, setFormatoAEliminar] = useState(null);
   const [categoriasConfig, setCategoriasConfig] = useState(EMPTY_CATEGORIAS_CONFIG);
@@ -309,6 +315,20 @@ function GeneralConfig() {
   const logosConstanciasInputRef = useRef(null);
   const logosRetiroInputRef = useRef(null);
   const apiBase = useMemo(() => (process.env.REACT_APP_API_URL || window.location.origin).replace(/\/$/, ''), []);
+  const hayCambiosPendientes = Boolean(constanciasGuardadas && (
+    JSON.stringify(constanciasConfig) !== JSON.stringify(constanciasGuardadas)
+    || membreteFile || logosConstanciasFiles.length || logosRetiroFiles.length
+  ));
+  const operacionEnCurso = guardandoAlSalir || guardandoConstancias || subiendoMembrete
+    || subiendoLogosConstancias || subiendoLogosRetiro;
+  const blocker = useBlocker(useCallback(({ currentLocation, nextLocation }) =>
+    (hayCambiosPendientes || operacionEnCurso) && currentLocation.pathname !== nextLocation.pathname,
+  [hayCambiosPendientes, operacionEnCurso]));
+  useBeforeUnload(useCallback((event) => {
+    if (!hayCambiosPendientes && !operacionEnCurso) return;
+    event.preventDefault();
+    event.returnValue = '';
+  }, [hayCambiosPendientes, operacionEnCurso]));
 
   const sectionCardSx = {
     p: 2.4,
@@ -449,12 +469,15 @@ function GeneralConfig() {
           headers: token ? { Authorization: `Bearer ${token}` } : undefined
         });
         const payload = await res.json().catch(() => ({}));
-        if (!active || !res.ok) return;
-        setConstanciasConfig(buildConstanciasConfig(payload?.constancias));
+        if (!active) return;
+        if (!res.ok) throw new Error(payload?.error || 'No se pudo cargar la configuracion de constancias.');
+        const normalized = buildConstanciasConfig(payload?.constancias);
+        setConstanciasConfig(normalized);
+        setConstanciasGuardadas(normalized);
         setCategoriasConfig(buildCategoriasConfig(payload?.categorias));
-      } catch (_) {
+      } catch (err) {
         if (active) {
-          setError((prev) => prev || 'No se pudo cargar la configuracion de constancias.');
+          setError(err.message || 'No se pudo cargar la configuracion de constancias.');
         }
       } finally {
         if (active) {
@@ -629,6 +652,7 @@ function GeneralConfig() {
 
       const normalized = buildConstanciasConfig(data?.constancias);
       setConstanciasConfig(normalized);
+      setConstanciasGuardadas(normalized);
       setSuccessMessage(successText);
       return normalized;
     } catch (err) {
@@ -779,15 +803,22 @@ function GeneralConfig() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || data?.detalle || 'No se pudieron subir los logos.');
+      if (!Array.isArray(data?.logos)) throw new Error('No se recibieron los logos guardados.');
 
       setConstanciasConfig((prev) => ({
         ...prev,
         logos: Array.isArray(data?.logos) ? data.logos : prev.logos
       }));
+      setConstanciasGuardadas((prev) => ({
+        ...prev,
+        logos: Array.isArray(data?.logos) ? data.logos : prev.logos
+      }));
       setLogosConstanciasFiles([]);
       setSuccessMessage(data?.message || 'Logos de constancias actualizados.');
+      return data;
     } catch (err) {
       setError(err.message || 'No se pudieron subir los logos de constancias.');
+      return null;
     } finally {
       setSubiendoLogosConstancias(false);
     }
@@ -826,15 +857,19 @@ function GeneralConfig() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || data?.detalle || 'No se pudo subir el membrete.');
+      if (!data?.membrete) throw new Error('No se recibio el membrete guardado.');
 
       setConstanciasConfig((prev) => ({
         ...prev,
         membrete: data?.membrete || prev.membrete
       }));
+      setConstanciasGuardadas((prev) => ({ ...prev, membrete: data?.membrete || prev.membrete }));
       setMembreteFile(null);
       setSuccessMessage(data?.message || 'Membrete de constancias actualizado.');
+      return data;
     } catch (err) {
       setError(err.message || 'No se pudo subir el membrete.');
+      return null;
     } finally {
       setSubiendoMembrete(false);
     }
@@ -855,6 +890,7 @@ function GeneralConfig() {
         ...prev,
         membrete: data?.membrete || EMPTY_CONSTANCIAS_CONFIG.membrete
       }));
+      setConstanciasGuardadas((prev) => ({ ...prev, membrete: data?.membrete || EMPTY_CONSTANCIAS_CONFIG.membrete }));
       setMembreteFile(null);
       setSuccessMessage(data?.message || 'Membrete eliminado.');
     } catch (err) {
@@ -911,6 +947,7 @@ function GeneralConfig() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || data?.detalle || 'No se pudieron subir los logos de retiro personalizado.');
+      if (!Array.isArray(data?.logos)) throw new Error('No se recibieron los logos de retiro guardados.');
 
       setConstanciasConfig((prev) => ({
         ...prev,
@@ -919,12 +956,51 @@ function GeneralConfig() {
           logos: Array.isArray(data?.logos) ? data.logos : prev.retiro_personalizado.logos
         }
       }));
+      setConstanciasGuardadas((prev) => ({
+        ...prev,
+        retiro_personalizado: {
+          ...prev.retiro_personalizado,
+          logos: Array.isArray(data?.logos) ? data.logos : prev.retiro_personalizado.logos
+        }
+      }));
       setLogosRetiroFiles([]);
       setSuccessMessage(data?.message || 'Logos de retiro personalizado actualizados.');
+      return data;
     } catch (err) {
       setError(err.message || 'No se pudieron subir los logos de retiro personalizado.');
+      return null;
     } finally {
       setSubiendoLogosRetiro(false);
+    }
+  };
+
+  const guardarAntesDeSalir = async () => {
+    if (constanciasConfig.personalizados.some((item) => !item.nombre.trim())) {
+      setError('Cada formato personalizado debe tener un nombre.');
+      return;
+    }
+    setGuardandoAlSalir(true);
+    try {
+      let nextConfig = constanciasConfig;
+      if (membreteFile) {
+        const data = await subirMembrete();
+        if (!data) return;
+        nextConfig = { ...nextConfig, membrete: data.membrete };
+      }
+      if (logosConstanciasFiles.length) {
+        const data = await subirLogosConstancias();
+        if (!data) return;
+        nextConfig = { ...nextConfig, logos: data.logos };
+      }
+      if (logosRetiroFiles.length) {
+        const data = await subirLogosRetiro();
+        if (!data) return;
+        nextConfig = { ...nextConfig, retiro_personalizado: { ...nextConfig.retiro_personalizado, logos: data.logos } };
+      }
+      const saved = await guardarConstancias(nextConfig);
+      if (saved) blocker.proceed();
+    } finally {
+      setGuardandoAlSalir(false);
     }
   };
 
@@ -1452,12 +1528,43 @@ function GeneralConfig() {
                       }
                     }}
                   >
-                    <Typography sx={{ fontWeight: 800, color: '#1f2a3d' }}>{section.title}</Typography>
-                    <Typography sx={{ fontSize: 12, color: '#738198', mr: 1 }}>
+                    <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0.5, minWidth: 0 }}>
+                      <Typography sx={{ fontWeight: 800, color: '#1f2a3d' }}>{section.title}</Typography>
+                      <Chip
+                        size="small"
+                        label={['retiro', 'listado_alumnos'].includes(section.key) || constanciasConfig.no_disponibles_representantes.includes(section.key)
+                          ? 'Solo administrador' : 'Visible para representantes'}
+                      />
+                    </Box>
+                    <Typography sx={{ fontSize: 12, color: '#738198', mr: 1, flexShrink: 0 }}>
                       {expandedTemplate === section.key ? 'Ocultar campos' : 'Mostrar campos'}
                     </Typography>
                   </AccordionSummary>
                   <AccordionDetails sx={{ px: 2, pb: 2 }}>
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          checked={!['retiro', 'listado_alumnos'].includes(section.key) && !constanciasConfig.no_disponibles_representantes.includes(section.key)}
+                          disabled={['retiro', 'listado_alumnos'].includes(section.key)}
+                          onChange={(event) => {
+                            const disponible = event.target.checked;
+                            setConstanciasConfig((prev) => ({
+                              ...prev,
+                              no_disponibles_representantes: disponible
+                                ? prev.no_disponibles_representantes.filter((id) => id !== section.key)
+                                : [...prev.no_disponibles_representantes, section.key]
+                            }));
+                          }}
+                        />
+                      }
+                      label="Disponible para representantes"
+                      sx={{ mb: 2 }}
+                    />
+                    {['retiro', 'listado_alumnos'].includes(section.key) && (
+                      <Typography variant="caption" display="block">
+                        Este tipo está reservado para administradores.
+                      </Typography>
+                    )}
                     {section.personalizado && (
                       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 2, flexWrap: 'wrap' }}>
                         <TextField
@@ -1856,6 +1963,15 @@ function GeneralConfig() {
         )}
       </Paper>
 
+      <UnsavedChangesDialog
+        open={blocker.state === 'blocked'}
+        busy={operacionEnCurso}
+        saving={guardandoAlSalir || guardandoConstancias}
+        error={error}
+        onCancel={() => blocker.reset()}
+        onDiscard={() => blocker.proceed()}
+        onSave={guardarAntesDeSalir}
+      />
       <Dialog
         open={Boolean(formatoAEliminar)}
         onClose={() => {

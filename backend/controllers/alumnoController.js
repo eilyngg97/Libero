@@ -57,10 +57,13 @@ const UniformePedido = require('../models/UniformePedido');
 const Partido = require('../models/Partido');
 const Torneo = require('../models/Torneo');
 const PDFDocument = require('pdfkit');
+const { renderFichaTecnicaPdf } = require('../services/fichaTecnicaPdf');
 const path = require('path');
 const bcrypt = require('bcryptjs');
 const mongoose = require('mongoose');
 const XLSX = require('xlsx');
+const sharp = require('sharp');
+const { unlink } = require('fs/promises');
 const { getTenantBusinessConnection } = require('../config/tenantBusinessConnection');
 const { getTenantCoreConnection } = require('../config/tenantCoreConnection');
 const { getTenantCoreModel } = require('../models/TenantCore');
@@ -68,11 +71,33 @@ const { getTenantModel } = require('../services/tenantModelService');
 const { resolveRequestTenantId } = require('../services/tenantFallbackService');
 const { generarMensualidadesPendientesAlumno } = require('./mensualidadController');
 const { registrarOperacion } = require('../services/operacionService');
+const { ejecutarConTransaccion } = require('../services/financeTransaction');
+const { guardarMensualidadConRecibo } = require('../services/paymentReceipt');
 
 const { obtenerCoberturaMensualidad } = require('../services/monthlyPaymentCoverage');
 
-function getPeriodoInicioCobroImportacion() {
+function getPeriodoInicioCobroImportacion(value) {
   const now = new Date();
+  if (value !== null && value !== undefined && String(value).trim() !== '') {
+    let fecha;
+    if (typeof value === 'string') {
+      const raw = value.trim();
+      const match = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+      const iso = match
+        ? `${match[3]}-${match[2].padStart(2, '0')}-${match[1].padStart(2, '0')}`
+        : raw;
+      fecha = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? parseDateInput(iso) : null;
+    } else {
+      fecha = parseExcelDateInput(value);
+    }
+    if (!fecha) {
+      throw new Error('FECHA INICIO COBRO invalida. Usa una fecha de Excel o DD/MM/AAAA.');
+    }
+    if (!esFechaDelAnioActual(fecha)) {
+      throw new Error(getMensajeErrorFechaInicioCobroAnioActual());
+    }
+    return { fecha, ...obtenerPeriodoDesdeFecha(fecha) };
+  }
   return {
     fecha: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 12, 0, 0)),
     mes: now.getUTCMonth() + 1,
@@ -392,11 +417,11 @@ function construirFinDeDiaCaracasPeriodo(anio, mes, dia) {
   return new Date(Date.UTC(anio, mes - 1, diaAjustado, 23 + CARACAS_OFFSET_UTC_HOURS, 59, 59, 999));
 }
 
-async function obtenerDiaVencimientoCobro(models = {}) {
+async function obtenerDiaVencimientoCobro(models = {}, { session } = {}) {
   try {
     const TenantConfigModel = models.TenantConfig;
     if (!TenantConfigModel) return 5;
-    const config = await TenantConfigModel.findOne({ key: 'default' }).select('cobro.dia_vencimiento').lean();
+    const config = await applySession(TenantConfigModel.findOne({ key: 'default' }), session).select('cobro.dia_vencimiento').lean();
     return normalizarDiaMes(config?.cobro?.dia_vencimiento, 5);
   } catch {
     return 5;
@@ -574,6 +599,7 @@ function parseAlumnoExcelRows(fileBuffer) {
   }
 
   const idxFechaIngreso = findColumnIndexByCandidates(headerRow, ['FECHA INGRESO', 'FECHA DE INGRESO', 'INGRESO']);
+  const idxFechaInicioCobro = findColumnIndexByCandidates(headerRow, ['FECHA INICIO COBRO', 'FECHA DE INICIO DE COBRO', 'FECHA_INICIO_COBRO']);
   const idxClasif = findColumnIndexByCandidates(headerRow, ['CLASIF INTERNA', 'CLASIFICACION INTERNA', 'CATEGORIA']);
   const idxColegioInstitucion = findColumnIndexByCandidates(headerRow, ['COLEGIO', 'INSTITUCION', 'INSTITUCION EDUCATIVA', 'COLEGIO INSTITUCION', 'COLEGIO / INSTITUCION', 'COLEGIO/INSTITUCION']);
   const idxNumeroFranela = findColumnIndexByCandidates(headerRow, ['NRO DE FRANELA', 'NRO FRANELA', 'NUMERO FRANELA']);
@@ -621,6 +647,7 @@ function parseAlumnoExcelRows(fileBuffer) {
       sexo,
       fecha_nacimiento,
       fecha_inscripcion,
+      fecha_inicio_cobro: idxFechaInicioCobro >= 0 ? row[idxFechaInicioCobro] : '',
       categoria,
       colegio_institucion,
       domicilio,
@@ -850,7 +877,7 @@ function esTipoMensualidadBecaCompleta(tipoMensualidad) {
   return String(tipoMensualidad || '').toLowerCase() === 'beca_completa';
 }
 
-async function obtenerTipoMensualidadAlumnoDesdeMensualidad(mensualidad, models = {}) {
+async function obtenerTipoMensualidadAlumnoDesdeMensualidad(mensualidad, models = {}, { session } = {}) {
   const AlumnoModel = models.Alumno || Alumno;
   const tipoDesdePopulate = mensualidad?.id_alumno?.tipo_mensualidad;
   if (tipoDesdePopulate !== undefined) {
@@ -864,7 +891,7 @@ async function obtenerTipoMensualidadAlumnoDesdeMensualidad(mensualidad, models 
     return null;
   }
 
-  const consultaAlumno = AlumnoModel.findById(alumnoId);
+  const consultaAlumno = applySession(AlumnoModel.findById(alumnoId), session);
   if (!consultaAlumno) return null;
 
   let alumno;
@@ -1156,12 +1183,12 @@ function formatPeriodoTexto(periodo) {
   return `${meses[mes - 1]} ${anio}`;
 }
 
-async function resolverMontoBaseAlumno(alumno, models = {}) {
+async function resolverMontoBaseAlumno(alumno, models = {}, { session } = {}) {
   const SedeModel = models.Sede || Sede;
   const tipoMensualidad = String(alumno?.tipo_mensualidad || '').toLowerCase();
   if (tipoMensualidad === 'monto_sede' || tipoMensualidad === 'media_beca' || !tipoMensualidad) {
     const sedeId = alumno.sede && alumno.sede._id ? alumno.sede._id : alumno.sede;
-    const consultaSede = SedeModel.findById(sedeId);
+    const consultaSede = applySession(SedeModel.findById(sedeId), session);
     const sede = typeof consultaSede?.select === 'function'
       ? await consultaSede.select('costo')
       : await Promise.resolve(consultaSede);
@@ -1179,10 +1206,10 @@ async function resolverMontoBaseAlumno(alumno, models = {}) {
   return 0;
 }
 
-async function recalcularMensualidadPorPagos(mensualidad, estatusAnterior = null, models = {}) {
+async function recalcularMensualidadPorPagos(mensualidad, estatusAnterior = null, models = {}, { session } = {}) {
   const PagoDetalleModel = models.PagoDetalle || PagoDetalle;
   const AlumnoModel = models.Alumno || Alumno;
-  const pagos = await PagoDetalleModel.find({ id_mensualidad: mensualidad._id });
+  const pagos = await applySession(PagoDetalleModel.find({ id_mensualidad: mensualidad._id }), session);
   const tienePagosRegistrados = pagos.length > 0;
   const { totalPagado, montoEsperado, cubreEsperadoConTolerancia } = obtenerCoberturaMensualidad(mensualidad.monto_esperado, pagos);
   const saldoGeneradoPrevio = redondearMonto(mensualidad.saldo_a_favor_generado || 0);
@@ -1190,7 +1217,7 @@ async function recalcularMensualidadPorPagos(mensualidad, estatusAnterior = null
   const deltaSaldo = redondearMonto(saldoGeneradoNuevo - saldoGeneradoPrevio);
 
   if (deltaSaldo !== 0) {
-    const alumnoDoc = await AlumnoModel.findById(mensualidad.id_alumno?._id || mensualidad.id_alumno);
+    const alumnoDoc = await applySession(AlumnoModel.findById(mensualidad.id_alumno?._id || mensualidad.id_alumno), session);
     if (alumnoDoc) {
       const saldoActual = redondearMonto(alumnoDoc.saldo_a_favor_mensualidades || 0);
       const saldoResultante = redondearMonto(saldoActual + deltaSaldo);
@@ -1200,7 +1227,7 @@ async function recalcularMensualidadPorPagos(mensualidad, estatusAnterior = null
       }
 
       alumnoDoc.saldo_a_favor_mensualidades = saldoResultante;
-      await alumnoDoc.save();
+      await alumnoDoc.save(session ? { session } : undefined);
     }
   }
 
@@ -1210,7 +1237,7 @@ async function recalcularMensualidadPorPagos(mensualidad, estatusAnterior = null
   const estaVencida = mensualidad.fecha_vencimiento ? new Date(mensualidad.fecha_vencimiento) < new Date() : false;
   const estatusActualNormalizado = String(mensualidad.estatus || '').toLowerCase();
   const veniaExentoPorReposo = estatusAnteriorNormalizado === 'exento por reposo';
-  const tipoMensualidadAlumno = await obtenerTipoMensualidadAlumnoDesdeMensualidad(mensualidad, models);
+  const tipoMensualidadAlumno = await obtenerTipoMensualidadAlumnoDesdeMensualidad(mensualidad, models, { session });
   const esBecado = esTipoMensualidadBecaCompleta(tipoMensualidadAlumno);
 
   if (esBecado && estatusActualNormalizado !== 'exento por reposo') {
@@ -1229,15 +1256,15 @@ async function recalcularMensualidadPorPagos(mensualidad, estatusAnterior = null
     mensualidad.estatus = 'Abono';
   }
 
-  await mensualidad.save();
+  await guardarMensualidadConRecibo(mensualidad, { session });
 }
 
-async function obtenerReglaReposoParaPeriodo(alumnoId, mes, anio, models = {}) {
+async function obtenerReglaReposoParaPeriodo(alumnoId, mes, anio, models = {}, { session } = {}) {
   const ReposoModel = models.Reposo || Reposo;
   const inicioMes = new Date(Date.UTC(anio, mes - 1, 1, 0, 0, 0, 0));
   const finMes = new Date(Date.UTC(anio, mes, 0, 23, 59, 59, 999));
 
-  const reposoIndefinido = await ReposoModel.findOne({
+  const reposoIndefinido = await applySession(ReposoModel.findOne({
     id_alumno: alumnoId,
     estado: { $ne: 'Inactivo' },
     tipo: 'Indefinido',
@@ -1246,13 +1273,13 @@ async function obtenerReglaReposoParaPeriodo(alumnoId, mes, anio, models = {}) {
       { fecha_fin: null },
       { fecha_fin: { $gte: inicioMes } }
     ]
-  }).sort({ fecha_inicio: -1 });
+  }), session).sort({ fecha_inicio: -1 });
 
   if (reposoIndefinido) {
     return { tipo: 'EXENTO_POR_REPOSO', montoPersonalizado: null };
   }
 
-  const reposoTotal = await ReposoModel.findOne({
+  const reposoTotal = await applySession(ReposoModel.findOne({
     id_alumno: alumnoId,
     estado: { $ne: 'Inactivo' },
     tipo: 'Total',
@@ -1266,13 +1293,13 @@ async function obtenerReglaReposoParaPeriodo(alumnoId, mes, anio, models = {}) {
         fecha_inicio: { $gte: inicioMes, $lte: finMes }
       }
     ]
-  }).sort({ fecha_inicio: -1 });
+  }), session).sort({ fecha_inicio: -1 });
 
   if (reposoTotal) {
     return { tipo: 'EXENTO_POR_REPOSO', montoPersonalizado: null };
   }
 
-  const repososParcialesConsulta = ReposoModel.find({
+  const repososParcialesConsulta = applySession(ReposoModel.find({
     id_alumno: alumnoId,
     estado: { $ne: 'Inactivo' },
     tipo: 'Parcial',
@@ -1282,7 +1309,7 @@ async function obtenerReglaReposoParaPeriodo(alumnoId, mes, anio, models = {}) {
       { fecha_fin: null },
       { fecha_fin: { $gte: inicioMes } }
     ]
-  }).select('fecha_inicio fecha_fin monto_parcial_personalizado');
+  }), session).select('fecha_inicio fecha_fin monto_parcial_personalizado');
 
   const repososParcialesProrrateados = repososParcialesConsulta && typeof repososParcialesConsulta.sort === 'function'
     ? await repososParcialesConsulta.sort({ fecha_inicio: -1, createdAt: -1 })
@@ -1308,7 +1335,7 @@ async function obtenerReglaReposoParaPeriodo(alumnoId, mes, anio, models = {}) {
   };
 }
 
-async function listarPeriodosAfectadosPorReposo(alumnoId, reposo, models = {}) {
+async function listarPeriodosAfectadosPorReposo(alumnoId, reposo, models = {}, { session } = {}) {
   const MensualidadModel = models.Mensualidad || Mensualidad;
   if (!reposo || !reposo.fecha_inicio) return [];
 
@@ -1331,13 +1358,13 @@ async function listarPeriodosAfectadosPorReposo(alumnoId, reposo, models = {}) {
 
   const inicioMes = reposo.fecha_inicio.getUTCMonth() + 1;
   const inicioAnio = reposo.fecha_inicio.getUTCFullYear();
-  const consultaMensualidades = MensualidadModel.find({
+  const consultaMensualidades = applySession(MensualidadModel.find({
     id_alumno: alumnoId,
     $or: [
       { anio: { $gt: inicioAnio } },
       { anio: inicioAnio, mes: { $gte: inicioMes } }
     ]
-  });
+  }), session);
   const mensualidades = consultaMensualidades && typeof consultaMensualidades.select === 'function'
     ? await consultaMensualidades.select('mes anio').lean()
     : (Array.isArray(consultaMensualidades) ? consultaMensualidades : []);
@@ -1396,13 +1423,13 @@ async function validarMensualidadesParaReposoConImpactoMonto(alumnoId, reposo, m
   );
 }
 
-async function sincronizarMensualidadesAfectadasPorReposos(alumnoId, periodos, models = {}) {
+async function sincronizarMensualidadesAfectadasPorReposos(alumnoId, periodos, models = {}, { session } = {}) {
   const AlumnoModel = models.Alumno || Alumno;
   const MensualidadModel = models.Mensualidad || Mensualidad;
   if (!Array.isArray(periodos) || periodos.length === 0) return;
 
   if (!AlumnoModel || typeof AlumnoModel.findById !== 'function') return;
-  const consultaAlumno = AlumnoModel.findById(alumnoId);
+  const consultaAlumno = applySession(AlumnoModel.findById(alumnoId), session);
   if (!consultaAlumno) return;
 
   const alumno = typeof consultaAlumno.select === 'function'
@@ -1415,11 +1442,11 @@ async function sincronizarMensualidadesAfectadasPorReposos(alumnoId, periodos, m
   );
 
   for (const periodo of periodosUnicos) {
-    const reglaReposo = await obtenerReglaReposoParaPeriodo(alumnoId, periodo.mes, periodo.anio, models);
-    let mensualidad = await MensualidadModel.findOne({ id_alumno: alumnoId, mes: periodo.mes, anio: periodo.anio });
+    const reglaReposo = await obtenerReglaReposoParaPeriodo(alumnoId, periodo.mes, periodo.anio, models, { session });
+    let mensualidad = await applySession(MensualidadModel.findOne({ id_alumno: alumnoId, mes: periodo.mes, anio: periodo.anio }), session);
 
     if (reglaReposo.tipo === 'EXENTO_POR_REPOSO') {
-      await upsertMensualidadExentaPorReposo(alumnoId, periodo.mes, periodo.anio, models);
+      await upsertMensualidadExentaPorReposo(alumnoId, periodo.mes, periodo.anio, models, { session });
       continue;
     }
 
@@ -1428,7 +1455,7 @@ async function sincronizarMensualidadesAfectadasPorReposos(alumnoId, periodos, m
     const estatusActual = String(mensualidad.estatus || '').toLowerCase();
     if (['pagado', 'exonerado', 'becado'].includes(estatusActual)) continue;
 
-    const montoBaseNormal = await resolverMontoBaseAlumno(alumno, models);
+    const montoBaseNormal = await resolverMontoBaseAlumno(alumno, models, { session });
     const montoBase = reglaReposo.tipo === 'PRORRATEO_PARCIAL'
       ? redondearMonto(
           Number.isFinite(Number(reglaReposo.montoPersonalizado))
@@ -1444,7 +1471,7 @@ async function sincronizarMensualidadesAfectadasPorReposos(alumnoId, periodos, m
       Math.max(0, montoBase - mensualidad.credito_aplicado - mensualidad.ajuste_extraordinario)
     );
 
-    await recalcularMensualidadPorPagos(mensualidad, estatusActual || 'Exento por reposo', models);
+    await recalcularMensualidadPorPagos(mensualidad, estatusActual || 'Exento por reposo', models, { session });
   }
 }
 
@@ -1478,24 +1505,32 @@ async function aplicarReposoTotalPorPeriodo(alumnoId, fechaInicio, fechaFin = nu
   }
 }
 
-async function upsertMensualidadExentaPorReposo(alumnoId, mes, anio, models = {}) {
+async function upsertMensualidadExentaPorReposo(alumnoId, mes, anio, models = {}, { session } = {}) {
   const MensualidadModel = models.Mensualidad || Mensualidad;
-  const diaVencimiento = await obtenerDiaVencimientoCobro(models);
+  const diaVencimiento = await obtenerDiaVencimientoCobro(models, { session });
   const fechaVencimiento = construirFinDeDiaCaracasPeriodo(anio, mes, diaVencimiento);
+  const periodo = { id_alumno: alumnoId, mes, anio };
+  const ahora = new Date();
+  const cambios = {
+    monto_esperado: 0,
+    estatus: 'Exento por reposo',
+    fecha_vencimiento: fechaVencimiento
+  };
   await MensualidadModel.findOneAndUpdate(
-    { id_alumno: alumnoId, mes, anio, estatus: { $ne: 'Pagado' } },
-    {
-      $set: {
-        monto_esperado: 0,
-        estatus: 'Exento por reposo',
-        fecha_vencimiento: fechaVencimiento
-      }
-    },
+    periodo,
+    { $setOnInsert: { ...cambios, createdAt: ahora, updatedAt: ahora } },
     {
       upsert: true,
       setDefaultsOnInsert: true,
-      new: true
+      new: true,
+      timestamps: false,
+      ...(session ? { session } : {})
     }
+  );
+  await MensualidadModel.findOneAndUpdate(
+    { ...periodo, estatus: { $ne: 'Pagado' } },
+    { $set: cambios },
+    { new: true, ...(session ? { session } : {}) }
   );
 }
 
@@ -1939,7 +1974,6 @@ exports.importarAlumnosExcel = async (req, res) => {
     }
 
     const dryRun = String(req.body?.dryRun || '').trim() === '1';
-  const periodoInicioCobroImportacion = getPeriodoInicioCobroImportacion();
 
     const rows = parseAlumnoExcelRows(req.file.buffer);
     const created = [];
@@ -1954,6 +1988,7 @@ exports.importarAlumnosExcel = async (req, res) => {
           continue;
         }
 
+        const periodoInicioCobroImportacion = getPeriodoInicioCobroImportacion(row.fecha_inicio_cobro);
         const cedulaKey = row.cedula ? `${String(row.cedula).toLowerCase()}::${sedeIdRaw}` : '';
         if (cedulaKey && seenCedulaInFile.has(cedulaKey)) {
           skipped.push({ fila: row.excelRow, motivo: 'Cedula duplicada dentro del mismo archivo.' });
@@ -2118,7 +2153,7 @@ exports.importarAlumnosExcel = async (req, res) => {
             });
           } catch (errMensualidad) {
             await alumno.deleteOne().catch(() => {});
-            throw new Error(`No se pudo crear mensualidad inicial del período actual: ${errMensualidad.message}`);
+            throw new Error(`No se pudo crear mensualidad inicial del periodo ${periodoInicioCobroImportacion.mes}/${periodoInicioCobroImportacion.anio}: ${errMensualidad.message}`);
           }
 
           created.push({
@@ -2134,6 +2169,7 @@ exports.importarAlumnosExcel = async (req, res) => {
             nombres: alumnoData.nombres,
             apellidos: alumnoData.apellidos,
             colegio_institucion: alumnoData.colegio_institucion,
+            fecha_inicio_cobro: alumnoData.fecha_inicio_cobro,
             preview: true,
             representanteDetectado: Boolean(tieneDatosRepresentante)
           });
@@ -2526,200 +2562,6 @@ async function getBrandingFichaTecnica(req) {
   }
 }
 
-function renderEncabezadoFichaTecnica(doc, {
-  institucionNombre = 'ESCUELA DE VOLEIBOL',
-  subtitulo = '',
-  sedeNombre = '-',
-  logoPath = null,
-  academyName = ''
-} = {}) {
-  const left = doc.page.margins.left;
-  const right = doc.page.width - doc.page.margins.right;
-  const logoBoxSize = 68;
-  const logoY = 30;
-  const fallbackLogoPath = path.join(__dirname, '../assets/logo.png');
-
-  let logoRendered = false;
-  const drawLogo = (targetPath) => {
-    if (!targetPath) return false;
-    doc.image(targetPath, left, logoY, { fit: [logoBoxSize, logoBoxSize], align: 'center', valign: 'center' });
-    return true;
-  };
-
-  try {
-    logoRendered = drawLogo(logoPath);
-  } catch (_) {
-    logoRendered = false;
-  }
-
-  if (!logoRendered) {
-    try {
-      drawLogo(fallbackLogoPath);
-    } catch (_) {
-      // Continuar sin logo si falla fallback.
-    }
-  }
-
-  const textX = left + logoBoxSize + 12;
-  const textWidth = right - textX;
-  doc.font('Helvetica-Bold').fontSize(15).fillColor('#111827').text(
-    String(institucionNombre || 'ESCUELA DE VOLEIBOL').trim(),
-    textX,
-    logoY + 2,
-    { width: textWidth, align: 'center' }
-  );
-
-  if (subtitulo) {
-    doc.font('Helvetica').fontSize(11).fillColor('#374151').text(String(subtitulo).trim(), textX, doc.y + 1, {
-      width: textWidth,
-      align: 'center'
-    });
-  }
-
-  if (academyName) {
-    doc.font('Helvetica').fontSize(10).fillColor('#4b5563').text(String(academyName).trim(), textX, doc.y + 1, {
-      width: textWidth,
-      align: 'center'
-    });
-  }
-
-  doc.font('Helvetica').fontSize(10).fillColor('#4b5563').text(`SEDE "${String(sedeNombre || '-').trim().toUpperCase()}"`, textX, doc.y + 1, {
-    width: textWidth,
-    align: 'center'
-  });
-
-  doc.moveTo(left, Math.max(doc.y + 8, logoY + logoBoxSize + 8)).lineTo(right, Math.max(doc.y + 8, logoY + logoBoxSize + 8)).strokeColor('#e5e7eb').lineWidth(1).stroke();
-  doc.y = Math.max(doc.y + 12, logoY + logoBoxSize + 14);
-}
-
-function drawDatoFicha(doc, label, value, x, y, width) {
-  doc.font('Helvetica-Bold').fontSize(9).fillColor('#374151').text(String(label || ''), x, y, { width });
-  doc.font('Helvetica').fontSize(10).fillColor('#111827').text(String(value || '-'), x, y + 11, { width });
-}
-
-function normalizeFichaValue(value) {
-  const text = String(value ?? '').trim();
-  if (!text || text === '-') {
-    return {
-      text: 'No registrado',
-      muted: true
-    };
-  }
-
-  return {
-    text,
-    muted: false
-  };
-}
-
-function drawFichaFieldCell(doc, field, x, y, width) {
-  const label = String(field?.label || '').trim();
-  const meta = normalizeFichaValue(field?.value);
-
-  doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#475569').text(label, x + 8, y + 7, {
-    width: width - 16,
-    align: 'left'
-  });
-
-  doc
-    .font(meta.muted ? 'Helvetica-Oblique' : 'Helvetica')
-    .fontSize(10)
-    .fillColor(meta.muted ? '#94a3b8' : '#0f172a')
-    .text(meta.text, x + 8, y + 19, {
-      width: width - 16,
-      align: 'left'
-    });
-}
-
-function estimateFichaFieldHeight(doc, field, width) {
-  const meta = normalizeFichaValue(field?.value);
-  const labelHeight = doc.font('Helvetica-Bold').fontSize(8.5).heightOfString(String(field?.label || ''), {
-    width: Math.max(20, width - 16)
-  });
-  const valueHeight = doc.font(meta.muted ? 'Helvetica-Oblique' : 'Helvetica').fontSize(10).heightOfString(meta.text, {
-    width: Math.max(20, width - 16)
-  });
-  return labelHeight + valueHeight + 18;
-}
-
-function drawFichaSectionGrid(doc, {
-  x,
-  y,
-  width,
-  title,
-  rows,
-  columns = 3,
-  gap = 8,
-  minRowHeight = 44
-}) {
-  const headerBandHeight = 12;
-  const titleTopOffset = 17;
-  const contentTopOffset = 40;
-  const colWidth = (width - (columns - 1) * gap) / columns;
-  let cursorY = y + contentTopOffset;
-
-  doc.save();
-  doc.fillColor('#f8fafc').strokeColor('#e2e8f0').lineWidth(1).rect(x, y, width, headerBandHeight).fillAndStroke();
-  doc.restore();
-  doc
-    .font('Helvetica-Bold')
-    .fontSize(10.5)
-    .fillColor('#0f172a')
-    .text(String(title || '').trim(), x + 10, y + titleTopOffset, {
-      width: width - 20,
-      align: 'left'
-    });
-
-  rows.forEach((row) => {
-    const safeRow = Array.isArray(row) ? row.filter(Boolean) : [];
-    if (!safeRow.length) return;
-
-    let rowHeight = minRowHeight;
-    let colPointer = 0;
-    safeRow.forEach((field) => {
-      const colSpan = Math.max(1, Math.min(columns, Number(field?.colSpan) || 1));
-      if (colPointer + colSpan > columns) colPointer = 0;
-      const fieldWidth = colSpan * colWidth + (colSpan - 1) * gap;
-      const estimated = estimateFichaFieldHeight(doc, field, fieldWidth);
-      rowHeight = Math.max(rowHeight, estimated + 8);
-      colPointer += colSpan;
-      if (colPointer >= columns) colPointer = 0;
-    });
-
-    colPointer = 0;
-    safeRow.forEach((field) => {
-      let colSpan = Math.max(1, Math.min(columns, Number(field?.colSpan) || 1));
-      if (colPointer + colSpan > columns) {
-        colPointer = 0;
-      }
-      if (colPointer + colSpan > columns) {
-        colSpan = columns - colPointer;
-      }
-
-      const cellX = x + colPointer * (colWidth + gap);
-      const cellWidth = colSpan * colWidth + (colSpan - 1) * gap;
-
-      doc
-        .save()
-        .lineWidth(0.8)
-        .strokeColor('#e2e8f0')
-        .fillColor('#ffffff')
-        .rect(cellX, cursorY, cellWidth, rowHeight)
-        .fillAndStroke()
-        .restore();
-
-      drawFichaFieldCell(doc, field, cellX, cursorY, cellWidth);
-      colPointer += colSpan;
-    });
-
-    cursorY += rowHeight + gap;
-  });
-
-  const sectionHeight = cursorY - y + 2;
-  doc.save().lineWidth(1).strokeColor('#cbd5e1').rect(x, y, width, sectionHeight).stroke().restore();
-  return y + sectionHeight;
-}
-
 function buildFichaFilename(alumno = {}) {
   const nombre = `${String(alumno?.nombres || '').trim()}_${String(alumno?.apellidos || '').trim()}`
     .normalize('NFD')
@@ -2745,11 +2587,19 @@ exports.descargarFichaTecnica = async (req, res) => {
     const institucionNombre = String(config?.constancias?.institucion_nombre || 'ESCUELA DE VOLEIBOL').trim();
     const subtitulo = String(config?.constancias?.subtitulo || '').trim();
     const sedeNombre = String(alumno?.sede?.nombre || '-').trim();
-    const representante = alumno?.representante && typeof alumno.representante === 'object' ? alumno.representante : null;
     const atletaFotoPath = mapUploadUrlToLocalPath(alumno?.foto);
     const branding = await getBrandingFichaTecnica(req);
 
-    const doc = new PDFDocument({ margin: 45, size: 'A4' });
+    const doc = renderFichaTecnicaPdf({
+      alumno,
+      institucionNombre,
+      subtitulo,
+      sedeNombre,
+      branding,
+      atletaFotoPath,
+      formatFecha: formatFechaFicha,
+      edad: calcularEdadFicha(alumno.fecha_nacimiento)
+    });
     const buffers = [];
     doc.on('data', buffers.push.bind(buffers));
     doc.on('end', () => {
@@ -2757,109 +2607,6 @@ exports.descargarFichaTecnica = async (req, res) => {
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', `attachment; filename=${buildFichaFilename(alumno)}`);
       res.send(pdfData);
-    });
-
-    renderEncabezadoFichaTecnica(doc, {
-      institucionNombre,
-      subtitulo,
-      sedeNombre,
-      logoPath: branding.logoPath,
-      academyName: branding.academyName
-    });
-
-    doc.font('Helvetica-Bold').fontSize(14).fillColor('#111827').text('FICHA TÉCNICA DEL ATLETA', doc.page.margins.left, doc.y, {
-      width: doc.page.width - doc.page.margins.left - doc.page.margins.right,
-      align: 'center'
-    });
-    doc.moveDown(0.9);
-
-    const left = doc.page.margins.left;
-    const right = doc.page.width - doc.page.margins.right;
-    const topY = doc.y;
-    const photoBoxWidth = 118;
-    const photoBoxHeight = 142;
-    const photoX = right - photoBoxWidth;
-    const photoY = topY;
-
-    doc.rect(photoX, photoY, photoBoxWidth, photoBoxHeight).lineWidth(1).strokeColor('#cbd5e1').stroke();
-    doc.font('Helvetica-Bold').fontSize(8).fillColor('#6b7280').text('FOTO DEL ATLETA', photoX, photoY + 4, {
-      width: photoBoxWidth,
-      align: 'center'
-    });
-
-    if (atletaFotoPath) {
-      try {
-        doc.image(atletaFotoPath, photoX + 6, photoY + 18, {
-          fit: [photoBoxWidth - 12, photoBoxHeight - 24],
-          align: 'center',
-          valign: 'center'
-        });
-      } catch (_) {
-        doc.font('Helvetica-Oblique').fontSize(9).fillColor('#9ca3af').text('No registrado', photoX, photoY + photoBoxHeight / 2 - 5, {
-          width: photoBoxWidth,
-          align: 'center'
-        });
-      }
-    } else {
-      doc.font('Helvetica-Oblique').fontSize(9).fillColor('#9ca3af').text('No registrado', photoX, photoY + photoBoxHeight / 2 - 5, {
-        width: photoBoxWidth,
-        align: 'center'
-      });
-    }
-
-    const sectionGap = 16;
-    const atletaSectionWidth = (photoX - left) - sectionGap;
-    const atletaEndY = drawFichaSectionGrid(doc, {
-      x: left,
-      y: topY,
-      width: atletaSectionWidth,
-      title: 'DATOS DEL ATLETA',
-      columns: 2,
-      rows: [
-        [
-          { label: 'Nombres', value: alumno?.nombres },
-          { label: 'Apellidos', value: alumno?.apellidos }
-        ],
-        [
-          { label: 'Cédula', value: alumno?.cedula },
-          { label: 'Fecha de nacimiento', value: formatFechaFicha(alumno?.fecha_nacimiento) },
-        ],
-        [
-          { label: 'Edad', value: `${calcularEdadFicha(alumno?.fecha_nacimiento)} años` },
-          { label: 'Teléfono', value: alumno?.telefono }
-        ],
-        [
-          { label: 'Fecha de ingreso', value: formatFechaFicha(alumno?.fecha_inscripcion) },
-          { label: 'Dirección', value: alumno?.domicilio }
-        ]
-      ]
-    });
-
-    const repStartY = Math.max(photoY + photoBoxHeight + 18, atletaEndY + 16);
-    drawFichaSectionGrid(doc, {
-      x: left,
-      y: repStartY,
-      width: right - left,
-      title: 'DATOS DEL REPRESENTANTE',
-      columns: 2,
-      rows: [
-        [
-          { label: 'Nombres', value: representante?.nombres },
-          { label: 'Apellidos', value: representante?.apellidos }
-        ],
-        [
-          { label: 'Cédula', value: representante?.cedula },
-          { label: 'Fecha de nacimiento', value: formatFechaFicha(representante?.fecha_nacimiento) },
-        ],
-        [
-          { label: 'Teléfono', value: representante?.telefono },
-          { label: 'Correo', value: representante?.correo }
-        ],
-        [
-          { label: 'Parentesco', value: alumno?.parentesco },
-          { label: 'Dirección', value: representante?.direccion || representante?.domicilio }
-        ]
-      ]
     });
 
     doc.end();
@@ -2992,6 +2739,47 @@ exports.actualizarEstadoRequisitoRecaudoAlumno = async (req, res) => {
 };
 
 // Actualizar un alumno
+exports.actualizarFotoAlumno = async (req, res) => {
+  let escrituraIntentada = false;
+  const eliminarArchivoNoGuardado = async () => {
+    if (!req.file?.path) return;
+    try {
+      await unlink(req.file.path);
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        console.error('Error al eliminar foto no guardada:', { alumnoId: req.params.id, message: error.message });
+      }
+    }
+  };
+
+  try {
+    if (!req.file) return res.status(400).json({ error: 'Debes adjuntar una foto.' });
+    try {
+      await sharp(req.file.path).metadata();
+    } catch {
+      await eliminarArchivoNoGuardado();
+      return res.status(400).json({ error: 'El archivo no contiene una imagen valida.' });
+    }
+    const { Alumno: TenantAlumno } = await getTenantAlumnoWriteModels(req);
+    const foto = buildUploadUrl(req, req.file, 'alumnos');
+    escrituraIntentada = true;
+    const alumno = await TenantAlumno.findByIdAndUpdate(req.params.id, { $set: { foto } }, {
+      new: true,
+      runValidators: true
+    }).select('_id foto');
+    if (!alumno) {
+      await eliminarArchivoNoGuardado();
+      return res.status(404).json({ error: 'Alumno no encontrado' });
+    }
+    return res.json({ foto: alumno.foto });
+  } catch (error) {
+    // Una escritura sin confirmacion puede haber guardado la URL; no borrar su archivo.
+    if (!escrituraIntentada) await eliminarArchivoNoGuardado();
+    console.error('Error al actualizar foto del alumno:', { alumnoId: req.params.id, message: error.message });
+    return res.status(500).json({ error: 'No se pudo guardar la foto de perfil. Intenta nuevamente.' });
+  }
+};
+
 exports.updateAlumno = async (req, res) => {
   try {
     const tenantModels = await getTenantAlumnoWriteModels(req);
@@ -4118,7 +3906,7 @@ exports.reactivarAlumno = async (req, res) => {
         referencia: (esPrimerPeriodo && tienePago) ? (referencia || undefined) : undefined,
         comprobante_url: esPrimerPeriodo ? comprobanteUrl : undefined,
         fecha_vencimiento: fechaVencimientoPeriodo,
-        estatus: estatusPeriodoInicial
+        estatus: estatusPeriodoInicial === 'Pagado' ? 'Pendiente' : estatusPeriodoInicial
       });
 
       if (esPrimerPeriodo) {
@@ -4476,24 +4264,12 @@ exports.editarReposoAlumno = async (req, res) => {
     const reposo = await TenantReposo.findOne({ _id: req.params.reposoId, id_alumno: alumno._id });
     if (!reposo) return res.status(404).json({ error: 'Reposo no encontrado' });
 
-    const reposoAnterior = {
-      tipo: reposo.tipo,
-      fecha_inicio: reposo.fecha_inicio,
-      fecha_fin: reposo.fecha_fin,
-      modalidad_cobro_parcial: reposo.modalidad_cobro_parcial,
-      monto_parcial_personalizado: reposo.monto_parcial_personalizado,
-      certificados: normalizarListaCertificados(reposo)
-    };
-
     const fecha_inicio_raw = req.body.fecha_inicio || req.body.fechaInicio;
-    const fecha_fin_raw = req.body.fecha_fin || req.body.fechaFin;
+    const fecha_fin_raw = req.body.fecha_fin ?? req.body.fechaFin;
 
     if (fecha_inicio_raw !== undefined) {
       const fechaInicio = parseDateInput(fecha_inicio_raw);
       if (!fechaInicio) return res.status(400).json({ error: 'fecha_inicio inválida' });
-      if (reposo.fecha_fin && fechaInicio.getTime() > reposo.fecha_fin.getTime()) {
-        return res.status(400).json({ error: 'fecha_inicio no puede ser posterior a fecha_fin' });
-      }
       reposo.fecha_inicio = fechaInicio;
     }
 
@@ -4504,9 +4280,6 @@ exports.editarReposoAlumno = async (req, res) => {
       } else {
         const fechaFin = parseDateInput(raw);
         if (!fechaFin) return res.status(400).json({ error: 'fecha_fin inválida' });
-        if (reposo.fecha_inicio && fechaFin.getTime() < reposo.fecha_inicio.getTime()) {
-          return res.status(400).json({ error: 'fecha_fin no puede ser anterior a fecha_inicio' });
-        }
         reposo.fecha_fin = fechaFin;
       }
     }
@@ -4571,6 +4344,14 @@ exports.editarReposoAlumno = async (req, res) => {
       reposo.estado = req.body.estado || 'Activo';
     }
 
+    if (reposo.tipo === 'Indefinido' && reposo.estado !== 'Finalizado') {
+      reposo.fecha_fin = null;
+    }
+
+    if (reposo.fecha_fin && reposo.fecha_inicio.getTime() > reposo.fecha_fin.getTime()) {
+      return res.status(400).json({ error: 'fecha_inicio no puede ser posterior a fecha_fin' });
+    }
+
     if (reposo.estado === 'Finalizado' && !reposo.fecha_fin) {
       return res.status(400).json({ error: 'Debes indicar una fecha_fin para finalizar el reposo.' });
     }
@@ -4617,15 +4398,35 @@ exports.editarReposoAlumno = async (req, res) => {
     reposo.certificados = certificadosActuales;
     reposo.certificado = certificadosActuales[0] || null;
 
-    await reposo.save();
+    const reposoActualizado = await ejecutarConTransaccion(TenantReposo, async (session) => {
+      const vigente = await applySession(TenantReposo.findOne({ _id: reposo._id, id_alumno: alumno._id }), session);
+      if (!vigente) throw Object.assign(new Error('Reposo no encontrado'), { status: 404 });
+      const reposoAnterior = vigente.toObject();
+      vigente.set({
+        fecha_inicio: reposo.fecha_inicio,
+        fecha_fin: reposo.fecha_fin,
+        tipo: reposo.tipo,
+        modalidad_cobro_parcial: reposo.modalidad_cobro_parcial,
+        monto_parcial_personalizado: reposo.monto_parcial_personalizado,
+        motivo: reposo.motivo,
+        estado: reposo.estado,
+        certificados: reposo.certificados,
+        certificado: reposo.certificado
+      });
+      await vigente.save({ session });
 
-    const periodosPrevios = await listarPeriodosAfectadosPorReposo(alumno._id, reposoAnterior, tenantModels);
-    const periodosNuevos = await listarPeriodosAfectadosPorReposo(alumno._id, reposo, tenantModels);
-    await sincronizarMensualidadesAfectadasPorReposos(alumno._id, [...periodosPrevios, ...periodosNuevos], tenantModels);
+      const periodosPrevios = await listarPeriodosAfectadosPorReposo(alumno._id, reposoAnterior, tenantModels, { session });
+      const periodosNuevos = await listarPeriodosAfectadosPorReposo(alumno._id, vigente, tenantModels, { session });
+      await sincronizarMensualidadesAfectadasPorReposos(alumno._id, [...periodosPrevios, ...periodosNuevos], tenantModels, { session });
+      return vigente;
+    }, { obligatoria: true });
 
-    return res.json({ message: 'Reposo actualizado', reposo });
+    return res.json({ message: 'Reposo actualizado', reposo: reposoActualizado });
   } catch (err) {
-    return res.status(500).json({ error: 'Error al actualizar reposo', detalle: err.message });
+    return res.status(err.status || 500).json({
+      error: err.status === 503 ? err.message : 'Error al actualizar reposo',
+      detalle: err.message
+    });
   }
 };
 

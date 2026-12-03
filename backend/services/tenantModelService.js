@@ -7,6 +7,7 @@ const Reposo = require('../models/Reposo');
 const Mensualidad = require('../models/Mensualidad');
 const MensualidadEliminada = require('../models/MensualidadEliminada');
 const PagoDetalle = require('../models/PagoDetalle');
+const ReciboCounter = require('../models/ReciboCounter');
 const PagoAgrupado = require('../models/PagoAgrupado');
 const Aspirante = require('../models/Aspirante');
 const Uniforme = require('../models/Uniforme');
@@ -27,6 +28,9 @@ const Partido = require('../models/Partido');
 const Roster = require('../models/Roster');
 const GrupoEntrenamiento = require('../models/GrupoEntrenamiento');
 const Asistencia = require('../models/Asistencia');
+const CampaniaCobro = require('../models/CampaniaCobro');
+const CargoCampania = require('../models/CargoCampania');
+const PagoCampania = require('../models/PagoCampania');
 
 const modelSchemaMap = {
   User: User.schema,
@@ -38,6 +42,7 @@ const modelSchemaMap = {
   Mensualidad: Mensualidad.schema,
   MensualidadEliminada: MensualidadEliminada.schema,
   PagoDetalle: PagoDetalle.schema,
+  ReciboCounter: ReciboCounter.schema,
   PagoAgrupado: PagoAgrupado.schema,
   Aspirante: Aspirante.schema,
   Uniforme: Uniforme.schema,
@@ -57,7 +62,10 @@ const modelSchemaMap = {
   Partido: Partido.schema,
   Roster: Roster.schema,
   GrupoEntrenamiento: GrupoEntrenamiento.schema,
-  Asistencia: Asistencia.schema
+  Asistencia: Asistencia.schema,
+  CampaniaCobro: CampaniaCobro.schema,
+  CargoCampania: CargoCampania.schema,
+  PagoCampania: PagoCampania.schema
 };
 
 function getTenantModel(connection, modelName) {

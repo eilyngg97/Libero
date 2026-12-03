@@ -263,6 +263,7 @@ function TorneoEquiposView() {
 
             const totalJugadoras = rosterJugadorIds.length;
             const sublinea = [
+              ...(roster.modalidad === 'playa' ? [`Playa · ${roster.cantidad_atletas} atletas`] : []),
               roster.categoria || 'Sin categoria',
               roster.division || 'Sin division',
               roster.grupo_competicion || 'Sin grupo'
@@ -397,6 +398,7 @@ function TorneoEquiposView() {
         onClose={() => setOpenRosterDialog(false)}
         token={token}
         prefillTorneoId={torneoId}
+        modalidad={torneo.modalidad || 'cancha'}
         onCreated={() => {
           fetchData().catch(() => {});
           showUiAlert('success', 'Operacion completada', 'Equipo creado con exito.');

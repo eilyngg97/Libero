@@ -2,6 +2,64 @@
 
 This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
 
+## Inicio de sesion
+
+El login presenta la identidad APEX junto al nombre, logo y lema de la academia
+obtenidos de `/api/tenant/context`. En pantallas pequenas los paneles se apilan
+para conservar el formulario completo, sin desplazamiento horizontal.
+La autenticacion, seleccion de perfil y redirecciones existentes se mantienen.
+
+No se muestra un enlace al sitio web de la academia mientras esta en construccion.
+No se muestra la opcion de recuperar contrasena. El enlace de soporte muestra
+instrucciones para contactar a su administracion; no envia correos ni ejecuta un restablecimiento
+automatico. El rediseno solo requiere actualizar el frontend.
+
+## Edicion de datos del atleta: representante y administrador
+
+- Al aplicar el recorte, la foto de perfil se guarda automaticamente mediante `PATCH /api/alumnos/:id/foto`, sin enviar los otros datos del formulario. La foto anterior sigue visible hasta que el servidor confirma la nueva URL. Se muestran `Subiendo foto...`, un aviso lateral `Foto de perfil actualizada` arriba a la derecha (se cierra automaticamente o con la equis), o un error junto a la foto con `Reintentar`.
+- Los demas datos, la cedula y los documentos conservan el guardado manual. En moviles, `Guardar cambios` permanece fijo abajo, con espacio para la zona segura y para que no tape el final del formulario.
+- La navegacion interna, incluido Volver y cerrar sesion, muestra `Guardar` y `Salir sin guardar` cuando hay cambios pendientes. La equis superior cierra el aviso y permite seguir editando sin perder los cambios; se deshabilita mientras se guarda. Guardar espera la respuesta del servidor; un fallo conserva el formulario. Cerrar sesion no elimina las credenciales hasta que se acepta la salida.
+- Las tres mejoras se aplican al representante (`usuario`) y al administrador (`admin`, `administrador`, `super_admin`). El router de datos de React Router permite el bloqueo sin interceptar enlaces ni modificar el historial manualmente. Las rutas y permisos existentes se mantienen.
+- El panel del representante carga el atleta desde el ID de la URL, incluso al volver del formulario o recargar sin datos de navegacion. Consulta los datos actuales del servidor para mostrar la foto guardada; mientras carga o si falla, no muestra acciones del atleta y ofrece reintento ante un error.
+- El representante puede consultar las categorias sugeridas sin permisos de gestion; la seleccion manual de categoria y division sigue reservada al administrador. El selector de franela conserva el numero actual mientras carga la disponibilidad, sin declararlo libre si aparece ocupado.
+- Al recargar o cerrar una pestaña se solicita el aviso nativo del navegador: no admite botones ni texto personalizados. Safari/iOS puede omitir `beforeunload` al cerrar la app o cambiar de aplicacion; no se puede garantizar ese aviso en esos casos. La foto ya confirmada permanece guardada.
+- Pruebas: `npm test -- --watch=false --runInBand --runTestsByPath src\components\AlumnoEditar.test.js src\App.test.js src\components\Login.test.js`. Validar tambien en dispositivos Android/Chrome e iOS/Safari: recorte, subida lenta/error/reintento, recarga, navegacion con datos pendientes y boton fijo con teclado abierto.
+
+## Torneos de playa y numeración de franelas
+
+- Al crear un torneo se selecciona **Cancha** o **Playa**. Los torneos existentes
+  siguen funcionando como Cancha. La modalidad no se puede cambiar si ya hay equipos.
+- Cada equipo de Playa se crea como **Dupla (2)**, **Trío (3)** o **Cuarteto (4)**.
+  El límite incluye tanto alumnos de la academia como atletas a préstamo.
+- Al agregar atletas se asigna el primer número libre entre 1 y el tamaño del equipo,
+  conservando los números de quienes ya estaban convocados.
+- El listado de atletas disponibles permite filtrar por **Sede**, junto con los
+  demás filtros, sin ocultar atletas ya convocados. **Sede** aparece después de
+  **Categorías**; ambos permiten marcar varias opciones a la vez con casillas.
+  Desmarcar todas las sedes o usar **Limpiar filtros** vuelve a mostrarlas todas;
+  también aplica a los equipos de Cancha.
+- En la convocatoria y en el editor del documento, **Franelas de playa** permite
+  intercambiar números y guardarlos juntos. Los números se almacenan en el roster,
+  nunca en la ficha del alumno, y se utilizan en la vista previa, PDF y DOC.
+- El DOC incluye un párrafo espaciador de 10 pt entre los datos del entrenador/
+  asistentes y la tabla, sin depender de márgenes que Word o WPS puedan ignorar.
+- El backend rechaza duplicados, números fuera de rango y equipos que exceden su
+  capacidad. Para oficializar o finalizar se exige el equipo completo y numerado.
+  Para retirar atletas de un equipo oficial primero debe pasarse a borrador.
+- Los guardados concurrentes del roster se verifican por versión y notifican
+  el conflicto, para evitar que dos ediciones sobrescriban datos o excedan el cupo.
+
+## Recordatorio de cumpleaños
+
+Al entrar al portal como admin o super_admin, un diálogo centrado recuerda los
+cumpleaños del día de atletas activos y entrenadores activos de la academia.
+Solo aparece si hay cumpleañeros. Se registra una vez al día en la cuenta de
+cada usuario, por academia, y no se repite al iniciar sesión desde otro equipo.
+El día se calcula en America/Caracas; la confirmación es atómica para evitar
+avisos duplicados entre sesiones simultáneas.
+El diálogo usa el fondo oscuro y los acentos degradados del inicio de sesión;
+se puede cerrar con la X, Entendido, Escape o al pulsar fuera de la tarjeta.
+
 ## Formatos de constancias por academia
 
 En Configuraciones > Constancias, los cinco formatos predeterminados se mantienen.
@@ -9,6 +67,18 @@ Para crear uno adicional, escribe su nombre y pulsa **Agregar formato**. El nuev
 desplegable permite cambiar su nombre y editar titulo, destinatario, cuerpo, nota,
 lugar de emision y cierre. Pulsa **Guardar configuracion de constancias** para
 persistir los cambios.
+
+En cada formato, **Disponible para representantes** permite ocultarlo y bloquear
+su emisión o solicitud por representantes sin borrar su configuración ni afectar
+las constancias emitidas. Guarda la configuración para aplicar el cambio; el
+administrador sigue viendo y emitiendo el formato. Los formatos existentes y
+nuevos están disponibles por defecto, salvo retiro y listado de alumnos, que
+siguen reservados para administradores.
+
+Al salir de la configuración de constancias con cambios pendientes, se muestra
+el mismo aviso de alumnos: **Guardar**, **Salir sin guardar** o cerrar el aviso
+para seguir editando. Si el guardado falla, se conserva la edición y se muestra
+el error. Al cerrar o recargar la página se usa la confirmación del navegador.
 
 Los formatos nuevos incluyen este cierre predeterminado, que sigue siendo editable:
 "Esta constancia no será válida ni tendrá efecto legal alguno si carece de la firma
@@ -49,6 +119,19 @@ y cierre. Los formatos predeterminados siguen requiriendo alumnos y los usuarios
 no administrativos no pueden consultar ni emitir datos de entrenadores.
 Las restricciones actuales de acceso y solvencia siguen aplicandose a alumnos.
 No es necesario migrar los datos existentes.
+
+## Importar atletas desde Excel
+
+En **Importar Excel**, la columna opcional `FECHA INICIO COBRO` permite indicar
+la fecha de cada atleta, como fecha de Excel, `DD/MM/AAAA` o `AAAA-MM-DD`.
+Por ejemplo, usa `01/12/2026` en todas las filas que deban comenzar a pagar en
+diciembre de 2026. La fecha debe pertenecer al anio actual; las fechas invalidas
+se reportan por fila tanto en la vista previa como al importar.
+
+Si la columna no existe o la celda esta vacia, se conserva el dia 1 del mes
+actual. La mensualidad inicial se crea solo para el mes de inicio indicado,
+sin generar meses anteriores. La sede se selecciona antes de importar.
+Este cambio requiere actualizar el backend.
 
 ## Available Scripts
 

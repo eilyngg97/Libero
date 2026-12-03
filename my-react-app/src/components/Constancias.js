@@ -110,7 +110,7 @@ function Constancias() {
   const [selectedAlumno, setSelectedAlumno] = useState(alumnoNavegado || null);
   const [loadingAlumnos, setLoadingAlumnos] = useState(false);
   const [inputValue, setInputValue] = useState('');
-  const [rol, setRol] = useState('');
+  const [rol, setRol] = useState(() => localStorage.getItem('rol') || '');
   const [solventeMensualidades, setSolventeMensualidades] = useState(true);
   const [validandoSolvencia, setValidandoSolvencia] = useState(false);
   const [diasEntrenamiento, setDiasEntrenamiento] = useState([]);
@@ -126,6 +126,7 @@ function Constancias() {
     return `${year}-${month}-${day}`;
   });
   const [eventoHoraDesde, setEventoHoraDesde] = useState('');
+  const [eventoFechaHasta, setEventoFechaHasta] = useState('');
   const [eventoHoraHasta, setEventoHoraHasta] = useState('');
   const [eventoMotivo, setEventoMotivo] = useState('amistoso');
   const [asistenciaTiempo, setAsistenciaTiempo] = useState('pasado');
@@ -135,6 +136,7 @@ function Constancias() {
   const [requestSuccess, setRequestSuccess] = useState('');
   const [requestError, setRequestError] = useState('');
   const [formatosPersonalizados, setFormatosPersonalizados] = useState([]);
+  const [tiposPermitidos, setTiposPermitidos] = useState([]);
   const [entrenadores, setEntrenadores] = useState([]);
   const [selectedEntrenador, setSelectedEntrenador] = useState(null);
   const [loadingEntrenadores, setLoadingEntrenadores] = useState(false);
@@ -186,6 +188,27 @@ function Constancias() {
   }, [token]);
   const esAdmin = String(rol || '').trim().toLowerCase() === 'admin' || String(rol || '').trim().toLowerCase() === 'super_admin';
   const isEsportaUserRequestMode = rol === 'usuario' && tenantId === 'esporta';
+
+  React.useEffect(() => {
+    if (esAdmin) return undefined;
+    const controller = new AbortController();
+    const cargarTipos = async () => {
+      try {
+        const res = await fetch(`${process.env.REACT_APP_API_URL || window.location.origin}/api/constancias/tipos-disponibles`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          signal: controller.signal
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || 'No se pudieron cargar los tipos de constancia disponibles.');
+        if (!Array.isArray(data)) throw new Error('Respuesta inválida al cargar los tipos de constancia.');
+        setTiposPermitidos(data);
+      } catch (err) {
+        if (err.name !== 'AbortError') setRequestError(err.message);
+      }
+    };
+    cargarTipos();
+    return () => controller.abort();
+  }, [esAdmin, token]);
 
   React.useEffect(() => {
     if (!esAdmin) return undefined;
@@ -307,12 +330,13 @@ function Constancias() {
 
   const tiposDisponibles = React.useMemo(() => {
     return todosLosTipos.filter((t) => {
+      if (!esAdmin && !tiposPermitidos.includes(t.value)) return false;
       if (t.value === 'retiro' && !esAdmin) return false;
       if (t.value === 'listado_alumnos' && !esAdmin) return false;
       if (!esAdmin && t.value !== 'listado_alumnos' && alumnoId && !solventeMensualidades) return false;
       return true;
     });
-  }, [esAdmin, solventeMensualidades, alumnoId, todosLosTipos]);
+  }, [esAdmin, solventeMensualidades, alumnoId, todosLosTipos, tiposPermitidos]);
 
   React.useEffect(() => {
     if (!tiposDisponibles.length) {
@@ -343,6 +367,7 @@ function Constancias() {
   React.useEffect(() => {
     if (!usaAsistencia) {
       setAsistenciaPara('atleta');
+      setEventoFechaHasta('');
       setEventoHoraDesde('');
       setEventoHoraHasta('');
       setEventoMotivo('amistoso');
@@ -365,6 +390,7 @@ function Constancias() {
         fechaEmision,
         asistenciaPara: usaAsistencia ? asistenciaPara : 'atleta',
         eventoFecha: usaAsistencia ? eventoFecha : '',
+        eventoFechaHasta: usaAsistencia ? eventoFechaHasta : '',
         eventoHoraDesde: usaAsistencia ? eventoHoraDesde : '',
         eventoHoraHasta: usaAsistencia ? eventoHoraHasta : '',
         eventoMotivo: usaAsistencia ? eventoMotivo : '',
@@ -622,7 +648,7 @@ function Constancias() {
               <InputLabel id="tipo-label">Tipo de constancia</InputLabel>
               <Select
                 labelId="tipo-label"
-                value={tipo}
+                value={tiposDisponibles.some((t) => t.value === tipo) ? tipo : ''}
                 label="Tipo de constancia"
                 onChange={e => setTipo(e.target.value)}
                 sx={inputSx}
@@ -700,10 +726,23 @@ function Constancias() {
                 <TextField
                   fullWidth
                   margin="normal"
-                  label="Dia del evento"
+                  label="Fecha desde (opcional)"
                   type="date"
                   value={eventoFecha}
                   onChange={(e) => setEventoFecha(e.target.value)}
+                  InputLabelProps={{ shrink: true }}
+                  sx={inputSx}
+                />
+                <TextField
+                  fullWidth
+                  margin="normal"
+                  label="Fecha hasta (opcional)"
+                  type="date"
+                  value={eventoFechaHasta}
+                  onChange={(e) => setEventoFechaHasta(e.target.value)}
+                  inputProps={{ min: eventoFecha || undefined }}
+                  error={Boolean(eventoFecha && eventoFechaHasta && eventoFechaHasta < eventoFecha)}
+                  helperText={eventoFecha && eventoFechaHasta && eventoFechaHasta < eventoFecha ? 'La fecha hasta no puede ser anterior a la fecha desde.' : ''}
                   InputLabelProps={{ shrink: true }}
                   sx={inputSx}
                 />
@@ -722,7 +761,7 @@ function Constancias() {
                 <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1.5, mt: 1 }}>
                   <TextField
                     fullWidth
-                    label="Hora desde"
+                    label="Hora desde (opcional)"
                     type="time"
                     value={eventoHoraDesde}
                     onChange={(e) => setEventoHoraDesde(e.target.value)}
@@ -731,7 +770,7 @@ function Constancias() {
                   />
                   <TextField
                     fullWidth
-                    label="Hora hasta"
+                    label="Hora hasta (opcional)"
                     type="time"
                     value={eventoHoraHasta}
                     onChange={(e) => setEventoHoraHasta(e.target.value)}
@@ -758,10 +797,10 @@ function Constancias() {
                   loading ||
                   (tipo === 'listado_alumnos' ? selectedAlumnosListado.length === 0 : (!alumnoId && (!esPersonalizado || !esAdmin || !selectedEntrenador || requisitos.alumno))) ||
                   (requisitos.entrenador && (!esAdmin || !selectedEntrenador)) ||
-                  !tipo ||
+                  !tiposDisponibles.some((t) => t.value === tipo) ||
                   (!esAdmin && validandoSolvencia) ||
                   (usaHorario && (diasEntrenamiento.length === 0 || !horaInicioEntrenamiento || !horaFinEntrenamiento)) ||
-                  (usaAsistencia && (!eventoFecha || !eventoHoraDesde || !eventoHoraHasta))
+                  (usaAsistencia && Boolean(eventoFecha && eventoFechaHasta && eventoFechaHasta < eventoFecha))
                 }
                 fullWidth
                 sx={{ fontWeight: 700, borderRadius: 2, py: 1.2 }}

@@ -87,6 +87,7 @@ app.use((req, res, next) => {
 app.patch('/config', configController.patchConfiguracionAdmin);
 app.get('/config', configController.getConfiguracionAdmin);
 app.get('/formatos', constancias.getFormatosPersonalizados);
+app.get('/tipos-disponibles', constancias.getTiposDisponibles);
 app.get('/entrenadores', constancias.getEntrenadoresConstancias);
 app.post('/pdf', constancias.generarConstancia);
 app.post('/solicitudes', solicitudes.crearSolicitudConstancia);
@@ -101,10 +102,119 @@ const formato = {
   }
 };
 
+test('deshabilita y rehabilita tipos para representantes sin modificar sus plantillas', async () => {
+  const inicial = await request(app).patch('/config').send({ constancias: { personalizados: [formato] } });
+  expect(inicial.status).toBe(200);
+  expect(inicial.body.constancias.no_disponibles_representantes).toEqual([]);
+  expect((await request(app).get('/tipos-disponibles').set('x-test-role', 'usuario')).body)
+    .toEqual(expect.arrayContaining(['simple', formato.id]));
+
+  const deshabilitada = await request(app).patch('/config').send({
+    constancias: { no_disponibles_representantes: ['simple', formato.id] }
+  });
+  expect(deshabilitada.status).toBe(200);
+  expect(deshabilitada.body.constancias.personalizados).toEqual([formato]);
+  expect((await request(app).get('/formatos').set('x-test-role', 'usuario')).body).toEqual([]);
+  expect((await request(app).get('/formatos')).body).toMatchObject([{ value: formato.id }]);
+  const tiposUsuario = (await request(app).get('/tipos-disponibles').set('x-test-role', 'usuario')).body;
+  expect(tiposUsuario).not.toContain('simple');
+  expect(tiposUsuario).not.toContain(formato.id);
+  expect((await request(app).get('/tipos-disponibles')).body).toEqual(expect.arrayContaining(['simple', formato.id]));
+  for (const tipo of ['simple', formato.id]) {
+    expect((await request(app).post('/pdf').set('x-test-role', 'usuario').send({ alumnoId: 'alumno1', tipo })).status).toBe(403);
+    expect((await request(app).post('/pdf').send({ alumnoId: 'alumno1', tipo })).status).toBe(200);
+  }
+  const otroTenant = await request(app).get('/tipos-disponibles').set('x-test-role', 'usuario').set('x-test-tenant', 'academia-b');
+  expect(otroTenant.body).toContain('simple');
+  const rehabilitada = await request(app).patch('/config').send({ constancias: { no_disponibles_representantes: [] } });
+  expect(rehabilitada.body.constancias.personalizados).toEqual([formato]);
+  expect((await request(app).get('/formatos').set('x-test-role', 'usuario')).body).toMatchObject([{ value: formato.id }]);
+  expect((await request(app).post('/pdf').set('x-test-role', 'usuario').send({ alumnoId: 'alumno1', tipo: 'simple' })).status).toBe(200);
+}, 20000);
+
+test('bloquea solicitudes directas de tipos deshabilitados y permite solicitarlos al rehabilitarlos', async () => {
+  mockConfigs.esporta = { constancias: { personalizados: [formato], no_disponibles_representantes: ['simple', formato.id] } };
+  for (const tipo of ['simple', formato.id]) {
+    const result = await request(app).post('/solicitudes').set('x-test-tenant', 'esporta').set('x-test-role', 'usuario')
+      .send({ tipo, alumnoId: 'alumno1', fechaEmision: '2026-11-10' });
+    expect(result.status).toBe(403);
+  }
+  expect(mockCreateSolicitud).not.toHaveBeenCalled();
+  mockConfigs.esporta.constancias.no_disponibles_representantes = [];
+  expect((await request(app).post('/solicitudes').set('x-test-tenant', 'esporta').set('x-test-role', 'usuario')
+    .send({ tipo: formato.id, alumnoId: 'alumno1', fechaEmision: '2026-11-10' })).status).toBe(201);
+});
+
+test('rechaza configuraciones de disponibilidad invalidas', async () => {
+  const result = await request(app).patch('/config').send({ constancias: { no_disponibles_representantes: ['invalido'] } });
+  expect(result.status).toBe(400);
+});
+
 beforeEach(() => {
   for (const key of Object.keys(mockConfigs)) delete mockConfigs[key];
   for (const key of Object.keys(mockEntrenadores)) delete mockEntrenadores[key];
   jest.clearAllMocks();
+});
+
+test.each([
+  [{}, 'estuvo presente', ['el dia', 'desde las', 'hasta las']],
+  [{ eventoFecha: '2026-11-10' }, 'el dia 10/11/2026', ['desde las', 'hasta las']],
+  [{ eventoFecha: '2026-11-10', eventoFechaHasta: '2026-11-12' }, 'desde el dia 10/11/2026 hasta el dia 12/11/2026', ['desde las']],
+  [{ eventoFechaHasta: '2026-11-12' }, 'hasta el dia 12/11/2026', ['desde las']],
+  [{ eventoHoraDesde: '10:00', eventoHoraHasta: '14:00' }, 'desde las 10:00 AM hasta las 2:00 PM', ['el dia']],
+  [{ eventoHoraDesde: '10:00' }, 'desde las 10:00 AM', ['hasta las']],
+  [{ eventoHoraHasta: '14:00' }, 'hasta las 2:00 PM', ['desde las']]
+])('asistencia admite fechas y horas opcionales: %j', async (datos, esperado, ausentes) => {
+  const textSpy = jest.spyOn(PDFDocument.prototype, 'text');
+  try {
+    const result = await request(app).post('/pdf').send({ tipo: 'asistencia', alumnoId: 'alumno1', ...datos });
+    expect(result.status).toBe(200);
+    const text = textSpy.mock.calls.map(([value]) => value).join(' ').replace(/\s+/g, ' ');
+    expect(text).toContain(esperado);
+    for (const fragmento of ausentes) expect(text).not.toContain(fragmento);
+  } finally {
+    textSpy.mockRestore();
+  }
+});
+
+test.each([
+  [{}, 'estuvo presente en amistoso.'],
+  [{ eventoHoraDesde: '10:00' }, 'estuvo presente en amistoso desde las 10:00 AM.'],
+  [{ eventoHoraHasta: '14:00' }, 'estuvo presente en amistoso hasta las 2:00 PM.'],
+  [{ eventoFecha: '2026-11-10', eventoFechaHasta: '2026-11-12', asistenciaTiempo: 'futuro' }, 'estara presente en amistoso desde el dia 10/11/2026 hasta el dia 12/11/2026.'],
+  [{ eventoFecha: '2026-11-10', eventoFechaHasta: '2026-11-10', eventoHoraDesde: '10:00', eventoHoraHasta: '14:00' }, 'estuvo presente en amistoso el dia 10/11/2026 desde las 10:00 AM hasta las 2:00 PM.']
+])('adapta plantilla guardada con dos puntos y comas: %j', async (datos, esperado) => {
+  mockConfigs['academia-a'] = { constancias: { templates: { asistencia: {
+    cuerpo: '{{asistencia_nombre}} estuvo presente en {{asistencia_motivo_evento}} el dia: {{asistencia_dia_evento}}, desde las {{asistencia_hora_desde}}, hasta las {{asistencia_hora_hasta}}.'
+  } } } };
+  const textSpy = jest.spyOn(PDFDocument.prototype, 'text');
+  try {
+    const result = await request(app).post('/pdf').send({ tipo: 'asistencia', alumnoId: 'alumno1', eventoMotivo: 'amistoso', ...datos });
+    expect(result.status).toBe(200);
+    const texto = textSpy.mock.calls.map(([value]) => value).join(' ').replace(/\s+/g, ' ').replace(/\s+([,.])/g, '$1');
+    expect(texto).toContain(esperado);
+    expect(texto).not.toMatch(/,\s*\.|{{/);
+  } finally {
+    textSpy.mockRestore();
+  }
+});
+
+test.each([{}, { eventoFecha: '2026-11-10', eventoFechaHasta: '2026-11-12' }])('solicitudes conservan fechas opcionales sin exigir horas: %j', async (datos) => {
+  const result = await request(app).post('/solicitudes')
+    .set('x-test-tenant', 'esporta').set('x-test-role', 'usuario')
+    .send({ tipo: 'asistencia', alumnoId: 'alumno1', fechaEmision: '2026-11-10', ...datos });
+  expect(result.status).toBe(201);
+  const doc = new ConstanciaSolicitud({ ...result.body.solicitud, alumno: '507f1f77bcf86cd799439012' });
+  expect(doc.validateSync()).toBeUndefined();
+  expect(doc.payload.eventoFechaHasta).toBe(datos.eventoFechaHasta || '');
+  expect(doc.payload.eventoHoraDesde).toBe('');
+  expect(doc.payload.eventoHoraHasta).toBe('');
+});
+
+test('rechaza fechas invertidas tanto en PDF como en solicitudes', async () => {
+  const body = { tipo: 'asistencia', alumnoId: 'alumno1', fechaEmision: '2026-11-10', eventoFecha: '2026-11-12', eventoFechaHasta: '2026-11-10' };
+  expect((await request(app).post('/pdf').send(body)).status).toBe(400);
+  expect((await request(app).post('/solicitudes').set('x-test-tenant', 'esporta').set('x-test-role', 'usuario').send(body)).status).toBe(400);
 });
 
 test('guarda y recarga los seis campos, conserva los cinco defaults y permite renombrar', async () => {
@@ -123,9 +233,11 @@ test('guarda y recarga los seis campos, conserva los cinco defaults y permite re
 });
 
 test('el esquema persiste formatos personalizados sin agregar ids a los desplegables', () => {
-  const doc = new TenantConfig({ constancias: { personalizados: [formato] } });
+  const doc = new TenantConfig({ constancias: { personalizados: [formato], no_disponibles_representantes: ['simple', formato.id] } });
   expect(doc.validateSync()).toBeUndefined();
   expect(doc.toObject().constancias.personalizados).toEqual([formato]);
+  expect(doc.toObject().constancias.no_disponibles_representantes).toEqual(['simple', formato.id]);
+  expect(new TenantConfig().toObject().constancias.no_disponibles_representantes).toEqual([]);
 });
 
 test('elimina solo el formato indicado del tenant actual y bloquea su emision posterior', async () => {
@@ -332,7 +444,7 @@ describe('variables de entrenadores', () => {
       eventoFecha: '2026-10-15', eventoHoraDesde: '14:00', eventoHoraHasta: '16:00', eventoMotivo: 'Capacitacion'
     };
     expect((await request(app).post('/pdf').send({ ...body, horaInicio: '' })).status).toBe(400);
-    expect((await request(app).post('/pdf').send({ ...body, eventoFecha: '' })).status).toBe(400);
+    expect((await request(app).post('/pdf').send({ ...body, eventoFecha: '', eventoHoraDesde: '', eventoHoraHasta: '' })).status).toBe(200);
     const textSpy = jest.spyOn(PDFDocument.prototype, 'text');
     try {
       const result = await request(app).post('/pdf').send(body);

@@ -35,6 +35,7 @@ router.get('/eligible-students', authMiddleware, permisoMiddleware('rosters.view
 router.post('/', authMiddleware, permisoMiddleware('rosters.manage'), rosterController.crearRoster);
 router.patch('/:id/status', authMiddleware, permisoMiddleware('rosters.manage'), rosterController.actualizarEstatusRoster);
 router.patch('/:id/jugadores', authMiddleware, permisoMiddleware('rosters.manage'), rosterController.actualizarJugadoresRoster);
+router.patch('/:id/numeracion', authMiddleware, permisoMiddleware('rosters.manage'), rosterController.actualizarNumeracionRoster);
 router.patch('/:id/jugadores/:alumnoId/procedencia', authMiddleware, permisoMiddleware('rosters.manage'), rosterController.actualizarProcedenciaJugadorRoster);
 router.post('/:id/prestamos', authMiddleware, permisoMiddleware('rosters.manage'), uploadRosterLogo.fields([
 	{ name: 'foto', maxCount: 1 },

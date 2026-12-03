@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 
 const TorneoSchema = new mongoose.Schema({
   nombre: { type: String, required: true },
+  modalidad: { type: String, enum: ['cancha', 'playa'], default: 'cancha' },
   descripcion: { type: String },
   fecha_limite: { type: Date },
   convocados: [

@@ -9,6 +9,7 @@ function TorneoCrear() {
   const navigate = useNavigate();
   const { categorias: categoriasTenant } = useTenantCategorias();
   const [nombre, setNombre] = useState('');
+  const [modalidad, setModalidad] = useState('cancha');
   const [descripcion, setDescripcion] = useState('');
   const [fechaLimite, setFechaLimite] = useState('');
   const [saveError, setSaveError] = useState('');
@@ -221,6 +222,7 @@ function TorneoCrear() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           nombre,
+          modalidad,
           descripcion,
           fecha_limite: fechaLimite || null,
           convocados
@@ -254,6 +256,10 @@ function TorneoCrear() {
             <Box sx={{ bgcolor: '#fff', borderRadius: 3, p: 2.5, boxShadow: '0 6px 18px rgba(15, 23, 42, 0.06)' }}>
               <Typography variant="subtitle1" sx={{ fontWeight: 700, color: '#0f172a', mb: 1 }}>Datos del torneo</Typography>
               <TextField label="Nombre del Torneo" fullWidth margin="normal" value={nombre} onChange={e => setNombre(e.target.value)} />
+              <TextField select label="Modalidad" fullWidth margin="normal" value={modalidad} onChange={e => setModalidad(e.target.value)}>
+                <MenuItem value="cancha">Cancha</MenuItem>
+                <MenuItem value="playa">Playa</MenuItem>
+              </TextField>
               <TextField label="Descripcion" fullWidth margin="normal" multiline rows={3} value={descripcion} onChange={e => setDescripcion(e.target.value)} />
               <TextField
                 label="Fecha limite de respuesta"

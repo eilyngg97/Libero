@@ -155,14 +155,14 @@ test('archivo de eliminadas oculta el acceso sin permiso de gestion', async () =
 test('reporte de pagos utiliza el mes seleccionado y se deshabilita con Todos', async () => {
   const original = global.fetch.getMockImplementation();
   global.fetch.mockImplementation(async (url, options) => url.includes('/reporte-pagos?')
-    ? { ok: true, json: async () => ({ pagos: [], habitos: [], periodos_habito: [], resumen: { pagos: 0 } }) }
+    ? { ok: true, json: async () => ({ cuotas_del_mes: [], pagos: [], habitos: [], periodos_habito: [], resumen: { pagos: 0 } }) }
     : original(url, options));
   render(<Mensualidades />);
   await screen.findByRole('button', { name: 'Ver detalle' });
   fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Mes', exact: true }));
   fireEvent.click(await screen.findByRole('option', { name: 'Octubre', exact: true }));
   fireEvent.click(screen.getByRole('button', { name: 'Reporte de pagos', exact: true }));
-  expect(await screen.findByText('No hay pagos recibidos para esta selección.')).toBeInTheDocument();
+  expect(await screen.findByText('No hay cuotas para esta selección.')).toBeInTheDocument();
   expect(global.fetch.mock.calls.find(([url]) => url.includes('/reporte-pagos?'))[0]).toContain('mes=10');
   fireEvent.click(screen.getByRole('button', { name: 'Cerrar reporte' }));
   await screen.findByRole('button', { name: 'Reporte de pagos', exact: true });
@@ -236,11 +236,91 @@ test.each([
   await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
   const [filas, , encabezados, opciones] = exportToExcel.mock.calls[0];
   expect(encabezados).toEqual([
-    'Alumno', 'Representante', 'Categoria', 'Sede', 'Mes', 'Anio', 'Monto total sin recargo', 'Recargo', 'Monto total', 'Estado'
+    'Alumno', 'Representante', 'Categoria', 'Sede', 'Mes', 'Anio', 'Monto total sin recargo', 'Recargo', 'Monto total', 'Estado', 'Fecha de pago'
   ]);
   expect(filas[0]).toMatchObject({ 'Monto total sin recargo': sinRecargo, Recargo: recargo, 'Monto total': total });
   expect(opciones.numberColumns).toEqual(['Monto total sin recargo', 'Recargo', 'Monto total']);
   expect(opciones.numberFormat).toBe('#,##0.00');
+});
+
+test.each([
+  ['Pagado', '2026-10-06T00:00:00.000Z', '2026-10-01', '06 oct 2026'],
+  ['Pagado', null, '2026-10-01', '01 oct 2026'],
+  ['Pagado', null, null, ''],
+  ['Abono', '2026-10-06', '2026-10-01', ''],
+  ['En revision', '2026-10-06', '2026-10-01', '']
+])('exporta fecha de pago solo para %s: %s / %s', async (estatus, ultimaFecha, fechaLegacy, esperado) => {
+  exportToExcel.mockClear();
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options = {}) => {
+    const respuesta = await original(url, options);
+    if (!url.includes('/api/mensualidades')) return respuesta;
+    const [mensualidad] = await respuesta.json();
+    return { ok: true, json: async () => [{ ...mensualidad, estatus,
+      fecha_ultimo_pago: ultimaFecha, fecha_pago: fechaLegacy }] };
+  });
+  render(<Mensualidades />);
+  await screen.findByRole('button', { name: 'Ver detalle' });
+  if (estatus === 'Pagado') {
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Estado', exact: true }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Pagado', exact: true }));
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Exportar Excel' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Aplicar' }));
+  await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
+  const [filas, , encabezados] = exportToExcel.mock.calls[0];
+  expect(encabezados).toContain('Fecha de pago');
+  expect(filas).toHaveLength(1);
+  expect(filas[0]).toMatchObject({ Estado: estatus, 'Fecha de pago': esperado });
+});
+
+test.each(['Todos', 'Pagado'])('Excel ordena por fecha de pago ascendente sin alterar la tabla con estado %s', async (estado) => {
+  exportToExcel.mockClear();
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options = {}) => {
+    const respuesta = await original(url, options);
+    if (!url.includes('/api/mensualidades')) return respuesta;
+    const [mensualidad] = await respuesta.json();
+    const registros = [
+      { nombre: 'Ana', estatus: 'Pagado', fecha_ultimo_pago: '2026-11-15', fecha_pago: '2026-10-01' },
+      { nombre: 'Bea', estatus: 'Pagado', fecha_pago: '2026-10-23' },
+      { nombre: 'Caro', estatus: 'Pagado', fecha_ultimo_pago: '2026-11-05T00:00:00.000Z' },
+      { nombre: 'Dani', estatus: 'Pagado', fecha_ultimo_pago: '2026-10-06' },
+      { nombre: 'Eva', estatus: 'Pagado', fecha_ultimo_pago: '2025-12-31' },
+      { nombre: 'Fabi', estatus: 'Pagado', fecha_ultimo_pago: '2026-10-06' },
+      { nombre: 'Gaby', estatus: 'Pagado' },
+      { nombre: 'Hana', estatus: 'Abono', fecha_ultimo_pago: '2025-01-01' }
+    ];
+    return { ok: true, json: async () => registros.map(({ nombre, ...pago }, index) => ({
+      ...mensualidad, ...pago, _id: `m${index}`,
+      id_alumno: { _id: `a${index}`, nombres: nombre, apellidos: 'Prueba' }
+    })) };
+  });
+  render(<Mensualidades />);
+  await screen.findByText('Hana Prueba');
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Estado', exact: true }));
+  fireEvent.click(await screen.findByRole('option', { name: estado, exact: true }));
+  const nombresTabla = () => screen.getAllByText(/^(Ana|Bea|Caro|Dani|Eva|Fabi|Gaby|Hana) Prueba$/)
+    .map((nombre) => nombre.textContent.match(/(Ana|Bea|Caro|Dani|Eva|Fabi|Gaby|Hana) Prueba$/)[0]);
+  const tablaAntes = nombresTabla();
+  expect(tablaAntes).toEqual(
+    ['Ana', 'Bea', 'Caro', 'Dani', 'Eva', 'Fabi', 'Gaby', ...(estado === 'Todos' ? ['Hana'] : [])].map((nombre) => `${nombre} Prueba`)
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Exportar Excel' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Aplicar' }));
+  await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
+  const [filas] = exportToExcel.mock.calls[0];
+  expect(filas.map((fila) => [fila.Alumno, fila['Fecha de pago']])).toEqual([
+    ['Eva Prueba', '31 dic 2025'],
+    ['Dani Prueba', '06 oct 2026'],
+    ['Fabi Prueba', '06 oct 2026'],
+    ['Bea Prueba', '23 oct 2026'],
+    ['Caro Prueba', '05 nov 2026'],
+    ['Ana Prueba', '15 nov 2026'],
+    ['Gaby Prueba', ''],
+    ...(estado === 'Todos' ? [['Hana Prueba', '']] : [])
+  ]);
+  expect(nombresTabla()).toEqual(tablaAntes);
 });
 
 test.each(['Zelle', 'PayPal', 'Binance'])('detalle de %s muestra el monto real en divisa y no cero Bs', async (metodo) => {
@@ -637,14 +717,14 @@ test('reporte abre el año futuro seleccionado y se bloquea con todos los años'
   const futuro = new Date().getFullYear() + 1;
   const original = global.fetch.getMockImplementation();
   global.fetch.mockImplementation(async (url, options) => url.includes('/reporte-pagos?')
-    ? { ok: true, json: async () => ({ pagos: [], habitos: [], periodos_habito: [], resumen: { pagos: 0 } }) }
+    ? { ok: true, json: async () => ({ cuotas_del_mes: [], pagos: [], habitos: [], periodos_habito: [], resumen: { pagos: 0 } }) }
     : original(url, options));
   render(<Mensualidades />);
   await screen.findByRole('button', { name: 'Ver detalle' });
   fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Año', exact: true }));
   fireEvent.click(await screen.findByRole('option', { name: String(futuro), exact: true }));
   fireEvent.click(screen.getByRole('button', { name: 'Reporte de pagos', exact: true }));
-  expect(await screen.findByText('No hay pagos recibidos para esta selección.')).toBeInTheDocument();
+  expect(await screen.findByText('No hay cuotas para esta selección.')).toBeInTheDocument();
   const [url] = global.fetch.mock.calls.find(([ruta]) => ruta.includes('/reporte-pagos?'));
   const params = new URLSearchParams(url.split('?')[1]);
   expect(params.get('anio')).toBe(String(futuro));

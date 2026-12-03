@@ -88,6 +88,9 @@ function getMenuOptions(handleLogout, handleDashboardNavigation) {
     if (canViewEgresos) {
       options.push({ text: 'Egresos', icon: <AttachMoneyIcon />, path: '/egresos' });
     }
+    if (esAdminLegacy) {
+      options.push({ text: 'Cobros adicionales', icon: <AccountBalanceIcon />, path: '/cobros-adicionales' });
+    }
     if (canViewReglamento) {
       options.push({ text: 'Reglamento', icon: <GavelIcon />, path: '/terminos-condiciones' });
     }
@@ -173,12 +176,7 @@ function Sidebar({ variant = 'permanent', open, onClose }) {
   const drawerWidth = collapsed ? 64 : 220;
 
   const handleLogout = () => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('rol');
-    localStorage.removeItem('usuario');
-    localStorage.removeItem('tenantId');
-    localStorage.removeItem('sedeSeleccionada');
-    navigate('/login');
+    navigate('/login', { state: { cerrarSesion: true, limpiarTenant: true } });
   };
 
   const handleDashboardNavigation = async () => {

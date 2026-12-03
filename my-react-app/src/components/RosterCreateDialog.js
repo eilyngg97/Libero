@@ -16,7 +16,7 @@ import useTenantCategorias from '../hooks/useTenantCategorias';
 
 const DIVISIONES_DISPONIBLES = ['Primera división', 'Segunda división', 'Tercera división'];
 
-function RosterCreateDialog({ open, onClose, token, prefillTorneoId = '', onCreated }) {
+function RosterCreateDialog({ open, onClose, token, prefillTorneoId = '', modalidad = 'cancha', onCreated }) {
   const { categorias } = useTenantCategorias();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -26,7 +26,8 @@ function RosterCreateDialog({ open, onClose, token, prefillTorneoId = '', onCrea
     categoria: '',
     sexo: '',
     division: '',
-    grupoCompeticion: ''
+    grupoCompeticion: '',
+    cantidadAtletas: 2
   });
 
   useEffect(() => {
@@ -64,6 +65,7 @@ function RosterCreateDialog({ open, onClose, token, prefillTorneoId = '', onCrea
           sexo: form.sexo,
           division: form.division,
           grupoCompeticion: form.grupoCompeticion,
+          ...(modalidad === 'playa' ? { cantidadAtletas: form.cantidadAtletas } : {})
         })
       });
       const data = await res.json();
@@ -87,6 +89,15 @@ function RosterCreateDialog({ open, onClose, token, prefillTorneoId = '', onCrea
           <Typography sx={{ fontSize: 15, fontWeight: 700, color: '#0f172a', mb: 0.45 }}>Datos del equipo</Typography>
           <Typography sx={{ fontSize: 12, color: '#64748b', mb: 2 }}>Define la categoría y el grupo antes de agregar atletas.</Typography>
           <Grid container spacing={2}>
+            {modalidad === 'playa' && <Grid size={{ xs: 12 }}>
+              <TextField select label="Formato del equipo de playa" fullWidth value={form.cantidadAtletas}
+                onChange={(event) => setForm((prev) => ({ ...prev, cantidadAtletas: Number(event.target.value) }))} sx={fieldSx}
+                helperText="La numeración se guarda en este equipo, no en la ficha del alumno.">
+                <MenuItem value={2}>Dupla · 2 atletas</MenuItem>
+                <MenuItem value={3}>Trío · 3 atletas</MenuItem>
+                <MenuItem value={4}>Cuarteto · 4 atletas</MenuItem>
+              </TextField>
+            </Grid>}
             <Grid size={{ xs: 12, sm: 6 }}>
               <TextField select label="Categoría" fullWidth value={form.categoria} onChange={(e) => setForm((prev) => ({ ...prev, categoria: e.target.value }))} sx={fieldSx}>
                 {categorias.map((categoria) => <MenuItem key={categoria} value={categoria}>{categoria}</MenuItem>)}

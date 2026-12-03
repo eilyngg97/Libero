@@ -8,6 +8,7 @@ async function getTenantTournamentModels(req) {
   const connection = await getTenantBusinessConnection(req.tenant || { tenantId: req.tenantId });
   return {
     Torneo: getTenantModel(connection, 'Torneo'),
+    Roster: getTenantModel(connection, 'Roster'),
     Partido: getTenantModel(connection, 'Partido'),
     Alumno: getTenantModel(connection, 'Alumno')
   };
@@ -90,7 +91,10 @@ router.get('/:id', authMiddleware, permisoMiddleware('torneos.view'), async (req
 router.post('/', authMiddleware, permisoMiddleware('torneos.manage'), async (req, res) => {
   try {
     const { Torneo, Alumno } = await getTenantTournamentModels(req);
-    const { nombre, descripcion, fecha_limite, convocados } = req.body;
+    const { nombre, descripcion, fecha_limite, convocados, modalidad = 'cancha' } = req.body;
+    if (!['cancha', 'playa'].includes(modalidad)) {
+      return res.status(400).json({ error: 'Modalidad invalida. Selecciona Cancha o Playa.' });
+    }
     if (!nombre) {
       return res.status(400).json({ error: 'Nombre es obligatorio' });
     }
@@ -112,6 +116,7 @@ router.post('/', authMiddleware, permisoMiddleware('torneos.manage'), async (req
 
     const torneo = await Torneo.create({
       nombre,
+      modalidad,
       descripcion,
       fecha_limite: fecha_limite || null,
       convocados: convocadosList
@@ -125,9 +130,20 @@ router.post('/', authMiddleware, permisoMiddleware('torneos.manage'), async (req
 // PUT /api/torneos/:id
 router.put('/:id', authMiddleware, permisoMiddleware('torneos.manage'), async (req, res) => {
   try {
-    const { Torneo, Alumno } = await getTenantTournamentModels(req);
-    const { nombre, descripcion, fecha_limite, convocados } = req.body;
+    const { Torneo, Alumno, Roster } = await getTenantTournamentModels(req);
+    const { nombre, descripcion, fecha_limite, convocados, modalidad } = req.body;
     const update = {};
+    if (modalidad !== undefined) {
+      if (!['cancha', 'playa'].includes(modalidad)) {
+        return res.status(400).json({ error: 'Modalidad invalida. Selecciona Cancha o Playa.' });
+      }
+      const actual = await Torneo.findById(req.params.id);
+      if (!actual) return res.status(404).json({ error: 'Torneo no encontrado' });
+      if (modalidad !== (actual.modalidad || 'cancha') && await Roster.exists({ torneo: actual._id })) {
+        return res.status(409).json({ error: 'No se puede cambiar la modalidad de un torneo que ya tiene equipos.' });
+      }
+      update.modalidad = modalidad;
+    }
     if (nombre !== undefined) update.nombre = nombre;
     if (descripcion !== undefined) update.descripcion = descripcion;
     if (fecha_limite !== undefined) update.fecha_limite = fecha_limite || null;

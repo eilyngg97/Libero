@@ -1,6 +1,117 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render as testingRender, screen, waitFor, within } from '@testing-library/react';
+import { createMemoryRouter, Link, RouterProvider } from 'react-router-dom';
 import GeneralConfig from './GeneralConfig';
+
+test('guarda y recupera la disponibilidad sin alterar la plantilla', async () => {
+  let savedConfig = { constancias: { templates: { simple: { cuerpo: 'Texto conservado' } } } };
+  const originalFetch = global.fetch;
+  global.fetch = jest.fn(async (url, options = {}) => {
+    if (options.method === 'PATCH') savedConfig = JSON.parse(options.body);
+    return { ok: true, json: async () => url.endsWith('/api/tenant/context') ? {} : savedConfig };
+  });
+  localStorage.setItem('rol', 'admin');
+  try {
+    const { unmount } = render(<GeneralConfig />);
+    const heading = await screen.findByRole('button', { name: /Constancia simple/ });
+    expect(heading).toHaveTextContent('Visible para representantes');
+    fireEvent.click(heading);
+    const panel = within(heading.closest('.MuiAccordion-root'));
+    const disponibilidad = panel.getByRole('switch', { name: 'Disponible para representantes' });
+    expect(disponibilidad).toBeChecked();
+    fireEvent.click(disponibilidad);
+    expect(heading).toHaveTextContent('Solo administrador');
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar configuracion de constancias' }));
+    await screen.findByText('Configuracion de constancias actualizada.');
+    expect(savedConfig.constancias.no_disponibles_representantes).toEqual(['simple']);
+    expect(savedConfig.constancias.templates.simple.cuerpo).toBe('Texto conservado');
+    unmount();
+    render(<GeneralConfig />);
+    const recargado = await screen.findByRole('button', { name: /Constancia simple/ });
+    expect(recargado).toHaveTextContent('Solo administrador');
+    fireEvent.click(recargado);
+    expect(within(recargado.closest('.MuiAccordion-root')).getByRole('switch', { name: 'Disponible para representantes' })).not.toBeChecked();
+  } finally {
+    global.fetch = originalFetch;
+    localStorage.clear();
+  }
+}, 30000);
+
+const routers = [];
+function render(ui) {
+  const router = createMemoryRouter([
+    { path: '/', element: <><Link to="/destino">Volver</Link>{ui}</> },
+    { path: '/destino', element: <div>Destino</div> }
+  ]);
+  routers.push(router);
+  return testingRender(<RouterProvider router={router} future={{ v7_startTransition: true }} />);
+}
+afterEach(() => { routers.splice(0).forEach((router) => router.dispose()); });
+
+test('permite seguir editando o salir sin guardar y avisa al cerrar la pagina', async () => {
+  const originalFetch = global.fetch;
+  global.fetch = jest.fn(async () => ({ ok: true, json: async () => ({ constancias: {} }) }));
+  try {
+    render(<GeneralConfig />);
+    await screen.findByRole('button', { name: /Constancia simple/ });
+    expect(screen.queryByText('Datos fiscales de recibos')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Nombre institucional'), { target: { value: 'Cambio pendiente' } });
+    const unload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+    fireEvent.click(screen.getByRole('link', { name: 'Volver' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Cambios sin guardar' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar y seguir editando' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByLabelText('Nombre institucional')).toHaveValue('Cambio pendiente');
+    fireEvent.click(screen.getByRole('link', { name: 'Volver' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Salir sin guardar' }));
+    expect(await screen.findByText('Destino')).toBeInTheDocument();
+    expect(global.fetch.mock.calls.some(([, options]) => options?.method === 'PATCH')).toBe(false);
+  } finally { global.fetch = originalFetch; }
+}, 30000);
+
+test('guarda antes de salir y permanece en el dialogo si el guardado falla', async () => {
+  const originalFetch = global.fetch;
+  let fail = true;
+  let saved;
+  global.fetch = jest.fn(async (url, options = {}) => {
+    if (options.method === 'PATCH') {
+      if (fail) return { ok: false, json: async () => ({ error: 'Error de guardado' }) };
+      saved = JSON.parse(options.body);
+      return { ok: true, json: async () => saved };
+    }
+    return { ok: true, json: async () => ({ constancias: {} }) };
+  });
+  try {
+    render(<GeneralConfig />);
+    await screen.findByRole('button', { name: /Constancia simple/ });
+    fireEvent.change(screen.getByLabelText('Nombre institucional'), { target: { value: 'Academia editada' } });
+    fireEvent.click(screen.getByRole('link', { name: 'Volver' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Cambios sin guardar' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Guardar' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Error de guardado');
+    expect(screen.queryByText('Destino')).not.toBeInTheDocument();
+    fail = false;
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Guardar' }));
+    expect(await screen.findByText('Destino')).toBeInTheDocument();
+    expect(saved.constancias.institucion_nombre).toBe('Academia editada');
+  } finally { global.fetch = originalFetch; }
+}, 30000);
+
+test('no bloquea la salida si no hay cambios o si se revierten', async () => {
+  const originalFetch = global.fetch;
+  global.fetch = jest.fn(async () => ({ ok: true, json: async () => ({ constancias: { institucion_nombre: 'Original' } }) }));
+  try {
+    render(<GeneralConfig />);
+    await waitFor(() => expect(screen.getByLabelText('Nombre institucional')).toHaveValue('Original'));
+    fireEvent.change(screen.getByLabelText('Nombre institucional'), { target: { value: 'Editado' } });
+    fireEvent.change(screen.getByLabelText('Nombre institucional'), { target: { value: 'Original' } });
+    fireEvent.click(screen.getByRole('link', { name: 'Volver' }));
+    expect(await screen.findByText('Destino')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  } finally { global.fetch = originalFetch; }
+}, 30000);
 
 test('agrega, edita, guarda y recarga un desplegable propio sin cambiar los cinco actuales', async () => {
   let savedConfig = { constancias: {} };

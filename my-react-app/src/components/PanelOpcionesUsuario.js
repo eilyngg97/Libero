@@ -1,16 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Box, Typography, Grid, IconButton, Button, Chip, Avatar, Alert, Dialog, DialogActions, DialogContent } from '@mui/material';
+import { Box, Typography, Grid, IconButton, Button, Chip, Avatar, Alert, CircularProgress, Dialog, DialogActions, DialogContent } from '@mui/material';
 import NotificationsIcon from '@mui/icons-material/Notifications';
 import PersonIcon from '@mui/icons-material/Person';
 import DescriptionIcon from '@mui/icons-material/Description';
 import ShoppingBagIcon from '@mui/icons-material/ShoppingBag';
+import CampaignOutlinedIcon from '@mui/icons-material/CampaignOutlined';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
 import PendingActionsIcon from '@mui/icons-material/PendingActions';
 import SavingsOutlinedIcon from '@mui/icons-material/SavingsOutlined';
 import PushPinOutlinedIcon from '@mui/icons-material/PushPinOutlined';
 import CloseIcon from '@mui/icons-material/Close';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import ArrowForwardIosIcon from '@mui/icons-material/ArrowForwardIos';
 import { mediaUrl } from '../utils/mediaUrl';
 import TerminosPendientesAlert from './TerminosPendientesAlert.js';
@@ -56,6 +57,11 @@ const parseFechaSinDesfase = (value) => {
 function PanelOpcionesUsuario() {
    const location = useLocation();
   const navigate = useNavigate();
+  const { alumnoId } = useParams();
+  const [alumno, setAlumno] = useState(null);
+  const [alumnoLoading, setAlumnoLoading] = useState(true);
+  const [alumnoError, setAlumnoError] = useState('');
+  const [intentoAlumno, setIntentoAlumno] = useState(0);
   const [loadingRep, setLoadingRep] = useState(false);
   const [avisoExpedienteOpen, setAvisoExpedienteOpen] = useState(false);
   const [, setTorneosAlumno] = useState([]);
@@ -70,8 +76,10 @@ function PanelOpcionesUsuario() {
   const [pedidosUniforme, setPedidosUniforme] = useState([]);
   const [uniformesLoading, setUniformesLoading] = useState(false);
   const [uniformesError, setUniformesError] = useState('');
-  const alumno = location.state?.alumno;
-  const sede = location.state?.sede;
+  const [cargosCampania, setCargosCampania] = useState([]);
+  const [campaniasLoading, setCampaniasLoading] = useState(true);
+  const [campaniasError, setCampaniasError] = useState('');
+  const sede = alumno?.sede || location.state?.sede;
   const token = localStorage.getItem('token');
   const tenantId = String(localStorage.getItem('tenantId') || '').trim().toLowerCase();
   const esUsuarioEsporta = tenantId === 'esporta';
@@ -81,6 +89,35 @@ function PanelOpcionesUsuario() {
   const monedaCobro = String(dolar?.moneda || 'USD').toUpperCase() === 'EUR' ? 'EUR' : 'USD';
   const simboloMonedaCobro = monedaCobro === 'EUR' ? '€' : '$';
   const avisoExpedienteKey = alumno?._id ? `aviso-expediente-leido:${tenantId}:${alumno._id}` : '';
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setAlumno(null);
+    setAlumnoLoading(true);
+    setAlumnoError('');
+    const cargarAlumno = async () => {
+      try {
+        if (!alumnoId) throw new Error('No se indicó el atleta solicitado.');
+        const res = await fetch(`${process.env.REACT_APP_API_URL}/api/alumnos/${encodeURIComponent(alumnoId)}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+          cache: 'no-store',
+          signal: controller.signal
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || data?.msg || 'No se pudieron cargar los datos del atleta.');
+        if (!data || typeof data._id !== 'string' || data._id !== alumnoId) {
+          throw new Error('El servidor no devolvió los datos del atleta solicitado.');
+        }
+        if (!controller.signal.aborted) setAlumno(data);
+      } catch (error) {
+        if (!controller.signal.aborted) setAlumnoError(error.message || 'No se pudieron cargar los datos del atleta.');
+      } finally {
+        if (!controller.signal.aborted) setAlumnoLoading(false);
+      }
+    };
+    cargarAlumno();
+    return () => controller.abort();
+  }, [alumnoId, token, intentoAlumno]);
 
   useEffect(() => {
     if (!avisoExpedienteKey) return;
@@ -171,6 +208,36 @@ function PanelOpcionesUsuario() {
     };
 
     fetchPedidosUniforme();
+  }, [alumno?._id, token]);
+
+  useEffect(() => {
+    if (!alumno?._id) return;
+    const controller = new AbortController();
+    setCargosCampania([]);
+    setCampaniasError('');
+    setCampaniasLoading(true);
+    const cargar = async () => {
+      try {
+        if (!alumno?._id || !token) throw new Error('Sin datos');
+        const res = await fetch(`${process.env.REACT_APP_API_URL}/api/campanias-cobro/mis-cargos?alumnoId=${encodeURIComponent(alumno._id)}`, {
+          headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: controller.signal
+        });
+        const data = await res.json();
+        if (!res.ok || !Array.isArray(data.cargos) || data.cargos.some((cargo) =>
+          cargo?.alumno !== alumno._id || !['abierta', 'cerrada', 'cancelada'].includes(cargo.campania?.estado)
+          || !['pendiente', 'abono', 'pagado', 'no_aplica'].includes(cargo.estado)
+          || !Number.isFinite(cargo.saldo_pendiente) || cargo.saldo_pendiente < 0
+          || !Number.isFinite(cargo.disponible) || cargo.disponible < 0 || cargo.disponible > cargo.saldo_pendiente
+          || typeof cargo.pago_en_revision !== 'boolean')) throw new Error('Sin datos');
+        if (!controller.signal.aborted) setCargosCampania(data.cargos);
+      } catch (error) {
+        if (!controller.signal.aborted) setCampaniasError('No se pudieron cargar tus cobros adicionales');
+      } finally {
+        if (!controller.signal.aborted) setCampaniasLoading(false);
+      }
+    };
+    cargar();
+    return () => controller.abort();
   }, [alumno?._id, token]);
 
   const obtenerFechaVencimientoVisible = useCallback((mensualidad) => {
@@ -277,6 +344,24 @@ function PanelOpcionesUsuario() {
     };
   }, [uniformesError, uniformesLoading, uniformesPendientesPago]);
 
+  const resumenCampania = useMemo(() => {
+    if (campaniasLoading) return { label: 'Cargando', detalle: 'Revisando tus cobros adicionales' };
+    if (campaniasError) return { label: 'Sin datos', detalle: campaniasError };
+    const conSaldo = cargosCampania.filter((cargo) => cargo.campania.estado !== 'cancelada'
+      && cargo.estado !== 'no_aplica' && cargo.saldo_pendiente > 0);
+    const pendientes = conSaldo.filter((cargo) => cargo.disponible > 0);
+    if (pendientes.length > 0) return {
+      label: 'Pago pendiente',
+      detalle: `Tienes ${pendientes.length} cobro${pendientes.length > 1 ? 's' : ''} adicional${pendientes.length > 1 ? 'es' : ''} con saldo pendiente`
+    };
+    const enRevision = conSaldo.filter((cargo) => cargo.pago_en_revision);
+    if (enRevision.length > 0) return {
+      label: 'Pago en revision',
+      detalle: `Tienes ${enRevision.length} cobro${enRevision.length > 1 ? 's' : ''} con pago en revision`
+    };
+    return { label: 'Sin pendientes', detalle: 'No tienes cobros adicionales por pagar' };
+  }, [campaniasError, campaniasLoading, cargosCampania]);
+
   const irAMisDatos = async () => {
     if (!alumno?._id || loadingRep) return;
     if (alumno.representante && typeof alumno.representante === 'string') {
@@ -306,6 +391,27 @@ function PanelOpcionesUsuario() {
     cerrarAvisoExpediente();
     irAMisDatos();
   };
+
+  if (alumnoLoading || (!alumnoError && alumno?._id !== alumnoId)) {
+    return (
+      <Box role="status" sx={{ p: 3, display: 'flex', alignItems: 'center', gap: 1.5 }}>
+        <CircularProgress size={24} />
+        <Typography>Cargando datos del atleta...</Typography>
+      </Box>
+    );
+  }
+
+  if (alumnoError) {
+    return (
+      <Box sx={{ p: 2 }}>
+        <Alert severity="error" action={
+          <Button color="inherit" onClick={() => setIntentoAlumno((actual) => actual + 1)}>Reintentar</Button>
+        }>
+          {alumnoError}
+        </Alert>
+      </Box>
+    );
+  }
 
   return (
     <Box sx={{ p: 2 }}>
@@ -599,6 +705,36 @@ function PanelOpcionesUsuario() {
                     }}
                   />
                 </Box>
+              </Grid>
+              <Grid item size={sizeTarjetaOpciones}>
+                <Button fullWidth
+                  onClick={() => navigate(`/campanias-alumno/${alumno._id}`, { state: { alumno, sede } })}
+                  sx={{ minHeight: (theme) => `calc(200px + ${theme.spacing(4)})`, p: 2, borderRadius: 3, boxShadow: 4, color: '#fff', textTransform: 'none',
+                    display: 'flex', flexDirection: 'column', alignItems: 'flex-start', justifyContent: 'space-between', textAlign: 'left',
+                    position: 'relative', overflow: 'hidden', transition: 'transform 0.2s',
+                    background: 'linear-gradient(135deg, #d62490 0%, #ba1b79 100%)',
+                    '& > *:not(.bg-icon)': { position: 'relative', zIndex: 1 },
+                    '&:hover': { transform: 'scale(1.04)', background: 'linear-gradient(135deg, #d62490 0%, #ba1b79 100%)' } }}>
+                  <Box sx={{ display: 'inline-flex', bgcolor: 'rgba(255,255,255,0.2)', borderRadius: '50%', p: 1, mb: 1 }}>
+                    <CampaignOutlinedIcon sx={{ fontSize: 32, color: 'white' }} />
+                  </Box>
+                  <Typography variant="h6" sx={{ fontWeight: 700 }}>Cobros adicionales</Typography>
+                  <Typography variant="body2">Ver y gestionar tus cobros</Typography>
+                  <Chip
+                    component="span"
+                    label={resumenCampania.label}
+                    size="small"
+                    sx={{ mt: 1, bgcolor: 'rgba(255,255,255,0.18)', color: '#ffffff', fontWeight: 800,
+                      border: '1px solid rgba(255,255,255,0.24)' }}
+                  />
+                  <Typography component="span" variant="caption" sx={{ opacity: 0.9 }}>
+                    {resumenCampania.detalle}
+                  </Typography>
+                  <CampaignOutlinedIcon
+                    className="bg-icon"
+                    sx={{ position: 'absolute', top: 12, right: 12, fontSize: 96, opacity: 0.16, color: 'white' }}
+                  />
+                </Button>
               </Grid>
             </Grid>
           </Grid>

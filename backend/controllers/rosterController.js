@@ -7,6 +7,17 @@ const { getTenantBusinessConnection } = require('../config/tenantBusinessConnect
 const { getTenantModel } = require('../services/tenantModelService');
 const { resolveRequestTenantId } = require('../services/tenantFallbackService');
 const { registrarOperacion } = require('../services/operacionService');
+const { beachPlayers, validateBeachRoster, assignBeachNumbers } = require('../services/rosterBeachService');
+
+function rosterWriteError(res, err, message) {
+  if (err instanceof mongoose.Error.VersionError) {
+    return res.status(409).json({ error: 'Otro usuario modifico este roster. Recarga la vista antes de volver a guardar.' });
+  }
+  if (err instanceof mongoose.Error.ValidationError) {
+    return res.status(400).json({ error: err.message });
+  }
+  return res.status(500).json({ error: message, detalle: err.message });
+}
 
 const DEFAULT_ROSTER_TEMPLATE = {
   header_title: 'ROSTER',
@@ -186,7 +197,7 @@ async function populateTenantTournaments(Torneo, rosters = []) {
   if (torneoIds.length === 0) return source;
 
   const torneos = await Torneo.find({ _id: { $in: torneoIds } })
-    .select('nombre fecha_limite')
+    .select('nombre fecha_limite modalidad')
     .lean();
   const torneoMap = new Map(torneos.map((torneo) => [String(torneo._id), torneo]));
 
@@ -266,6 +277,20 @@ exports.obtenerEstudiantesElegibles = async (req, res) => {
       dado_de_baja: { $ne: true }
     };
 
+    if (cleanValue(req.query?.incluirInactivosRoster).toLowerCase() === 'true') {
+      if (!mongoose.Types.ObjectId.isValid(rosterId)) {
+        return res.status(400).json({ error: 'Id de roster invalido' });
+      }
+      const roster = await Roster.findById(rosterId).select('jugadores').lean();
+      if (!roster) return res.status(404).json({ error: 'Roster no encontrado' });
+      filtroAlumnos.$or = [
+        { activo: filtroAlumnos.activo, dado_de_baja: filtroAlumnos.dado_de_baja },
+        { _id: { $in: roster.jugadores || [] } }
+      ];
+      delete filtroAlumnos.activo;
+      delete filtroAlumnos.dado_de_baja;
+    }
+
     if (torneoId && !incluirTodos) {
       if (!mongoose.Types.ObjectId.isValid(torneoId)) {
         return res.status(400).json({ error: 'torneoId invalido' });
@@ -300,7 +325,7 @@ exports.obtenerEstudiantesElegibles = async (req, res) => {
     }
 
     const alumnos = await Alumno.find(filtroAlumnos)
-      .select('nombres apellidos foto cedula fecha_nacimiento numero_franela sexo categoria division telefono sede representante')
+      .select('nombres apellidos foto cedula fecha_nacimiento numero_franela sexo categoria division telefono sede representante activo dado_de_baja')
       .populate('sede', 'nombre')
       .populate('representante', 'nombres apellidos telefono')
       .sort({ apellidos: 1, nombres: 1 })
@@ -333,6 +358,7 @@ exports.obtenerEstudiantesElegibles = async (req, res) => {
         nombres: alumno.nombres || '',
         apellidos: alumno.apellidos || '',
         nombre_completo: `${alumno.nombres || ''} ${alumno.apellidos || ''}`.trim(),
+        activo: alumno.activo !== false && alumno.dado_de_baja !== true,
         foto: alumno.foto || '',
         cedula: alumno.cedula || '',
         fecha_nacimiento: alumno.fecha_nacimiento || null,
@@ -372,8 +398,13 @@ exports.crearRoster = async (req, res) => {
     if (!division) return res.status(400).json({ error: 'division es obligatoria' });
     if (!grupoCompeticion) return res.status(400).json({ error: 'grupoCompeticion es obligatorio' });
 
-    const torneo = await Torneo.findById(torneoId).select('_id nombre').lean();
+    const torneo = await Torneo.findById(torneoId).select('_id nombre modalidad').lean();
     if (!torneo) return res.status(404).json({ error: 'Torneo no encontrado' });
+    const modalidad = torneo.modalidad || 'cancha';
+    const cantidadAtletas = modalidad === 'playa' ? req.body?.cantidadAtletas : null;
+    if (modalidad === 'playa' && ![2, 3, 4].includes(cantidadAtletas)) {
+      return res.status(400).json({ error: 'Selecciona dupla, trio o cuarteto para el equipo de playa.' });
+    }
 
     const existeMismaClave = await Roster.findOne({
       torneo: torneoId,
@@ -399,6 +430,8 @@ exports.crearRoster = async (req, res) => {
 
     const roster = await Roster.create({
       torneo: torneoId,
+      modalidad,
+      cantidad_atletas: cantidadAtletas,
       liga_name: cleanValue(torneo.nombre),
       categoria,
       sexo,
@@ -416,7 +449,7 @@ exports.crearRoster = async (req, res) => {
       roster
     });
   } catch (err) {
-    return res.status(500).json({ error: 'No se pudo crear el roster', detalle: err.message });
+    return rosterWriteError(res, err, 'No se pudo crear el roster');
   }
 };
 
@@ -436,6 +469,9 @@ exports.actualizarEstatusRoster = async (req, res) => {
 
     const roster = await Roster.findById(rosterId);
     if (!roster) return res.status(404).json({ error: 'Roster no encontrado' });
+
+    const beachError = validateBeachRoster(roster, status !== 'borrador');
+    if (beachError) return res.status(400).json({ error: beachError });
 
     if (roster.status !== status && ['borrador', 'oficial'].includes(status)) {
       const conflicto = await Roster.findOne({
@@ -461,7 +497,7 @@ exports.actualizarEstatusRoster = async (req, res) => {
 
     return res.json({ message: 'Estatus de roster actualizado', roster });
   } catch (err) {
-    return res.status(500).json({ error: 'No se pudo actualizar estatus del roster', detalle: err.message });
+    return rosterWriteError(res, err, 'No se pudo actualizar estatus del roster');
   }
 };
 
@@ -484,12 +520,23 @@ exports.actualizarJugadoresRoster = async (req, res) => {
       dado_de_baja: { $ne: true }
     }).select('_id categoria').lean();
 
-    if (alumnos.length !== jugadores.length) {
+    const jugadoresActuales = new Set((roster.jugadores || []).map(String));
+    const soloRetiro = jugadores.length < jugadoresActuales.size
+      && jugadores.every((id) => jugadoresActuales.has(id));
+
+    if (alumnos.length !== jugadores.length && !soloRetiro) {
       return res.status(400).json({ error: 'Hay atletas no validos o inactivos en la seleccion.' });
     }
 
     const torneo = await Torneo.findById(roster.torneo);
     if (!torneo) return res.status(404).json({ error: 'Torneo no encontrado' });
+
+    const jugadoresPrevios = (roster.jugadores || []).map(String);
+    roster.jugadores = jugadores;
+    roster.jugadores_datos = (roster.jugadores_datos || []).filter((item) => jugadores.includes(String(item.alumno)));
+    assignBeachNumbers(roster);
+    const beachError = validateBeachRoster(roster);
+    if (beachError) return res.status(400).json({ error: beachError });
 
     const seleccionados = new Set(jugadores);
     const convocadosActuales = new Map(
@@ -507,8 +554,7 @@ exports.actualizarJugadoresRoster = async (req, res) => {
       }
     });
 
-    const eliminados = (roster.jugadores || [])
-      .map((jugadorId) => String(jugadorId))
+    const eliminados = jugadoresPrevios
       .filter((jugadorId) => !seleccionados.has(jugadorId));
 
     if (eliminados.length > 0) {
@@ -526,15 +572,18 @@ exports.actualizarJugadoresRoster = async (req, res) => {
       });
     }
 
-    roster.jugadores = jugadores;
-    roster.jugadores_datos = (roster.jugadores_datos || []).filter((item) => seleccionados.has(String(item.alumno)));
     roster.updated_by = req.user?.id || req.user?._id || roster.updated_by;
-    await torneo.save();
-    await roster.save();
+    if (roster.modalidad === 'playa') {
+      await roster.save();
+      await torneo.save();
+    } else {
+      await torneo.save();
+      await roster.save();
+    }
 
     return res.json({ message: 'Atletas del roster actualizados', roster });
   } catch (err) {
-    return res.status(500).json({ error: 'No se pudieron actualizar los atletas del roster', detalle: err.message });
+    return rosterWriteError(res, err, 'No se pudieron actualizar los atletas del roster');
   }
 };
 
@@ -560,7 +609,7 @@ exports.actualizarProcedenciaJugadorRoster = async (req, res) => {
 
     const clubProcedencia = cleanValue(req.body?.club_procedencia);
     const existingIndex = (roster.jugadores_datos || []).findIndex((item) => String(item.alumno) === alumnoId);
-    if (!clubProcedencia && !fechaCambioPrestamo) {
+    if (!clubProcedencia && !fechaCambioPrestamo && !roster.jugadores_datos[existingIndex]?.numero_franela) {
       if (existingIndex >= 0) roster.jugadores_datos.splice(existingIndex, 1);
     } else if (existingIndex >= 0) {
       roster.jugadores_datos[existingIndex].club_procedencia = clubProcedencia;
@@ -578,7 +627,58 @@ exports.actualizarProcedenciaJugadorRoster = async (req, res) => {
     const jugadorDato = (roster.jugadores_datos || []).find((item) => String(item.alumno) === alumnoId) || null;
     return res.json({ message: 'Datos de procedencia actualizados', jugador_dato: jugadorDato });
   } catch (err) {
-    return res.status(500).json({ error: 'No se pudieron actualizar los datos de procedencia', detalle: err.message });
+    return rosterWriteError(res, err, 'No se pudieron actualizar los datos de procedencia');
+  }
+};
+
+exports.actualizarNumeracionRoster = async (req, res) => {
+  try {
+    const { Roster } = await getTenantRosterModels(req);
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) return res.status(400).json({ error: 'Id de roster invalido' });
+    const roster = await Roster.findById(req.params.id);
+    if (!roster) return res.status(404).json({ error: 'Roster no encontrado' });
+    if (roster.modalidad !== 'playa') return res.status(400).json({ error: 'La numeracion por equipo solo aplica a Playa.' });
+    if (req.body?.version !== undefined && req.body.version !== roster.__v) {
+      return res.status(409).json({ error: 'Otro usuario modifico este roster. Recarga la vista antes de volver a guardar.' });
+    }
+    const jugadores = beachPlayers(roster);
+    const numeros = req.body?.numeros;
+    if (!Array.isArray(numeros) || numeros.length !== jugadores.length) {
+      return res.status(400).json({ error: 'Indica el numero de todos los atletas del equipo, incluidos los prestamos.' });
+    }
+    const claves = new Set(jugadores.map((item) => `${item.tipo}:${item.id}`));
+    const recibidos = new Set();
+    for (const item of numeros) {
+      const clave = `${item?.tipo}:${item?.id}`;
+      const numero = String(item?.numero ?? '').trim();
+      if (!claves.has(clave) || recibidos.has(clave)) {
+        return res.status(400).json({ error: 'La numeracion contiene atletas ajenos al equipo o atletas repetidos.' });
+      }
+      if (!/^[1-4]$/.test(numero) || Number(numero) > roster.cantidad_atletas) {
+        return res.status(400).json({ error: `Los numeros de franela deben estar entre 1 y ${roster.cantidad_atletas}.` });
+      }
+      recibidos.add(clave);
+    }
+    if (new Set(numeros.map((item) => String(item.numero).trim())).size !== numeros.length) {
+      return res.status(400).json({ error: 'No se puede repetir un numero de franela dentro del mismo equipo.' });
+    }
+    for (const item of numeros) {
+      const numero = String(item.numero).trim();
+      if (item.tipo === 'prestamo') {
+        roster.prestamos.find((prestamo) => String(prestamo._id) === item.id).numero_franela = numero;
+      } else {
+        const dato = roster.jugadores_datos.find((dato) => String(dato.alumno) === item.id);
+        if (dato) dato.numero_franela = numero;
+        else roster.jugadores_datos.push({ alumno: item.id, numero_franela: numero });
+      }
+    }
+    const error = validateBeachRoster(roster);
+    if (error) return res.status(400).json({ error });
+    roster.updated_by = req.user.id;
+    await roster.save();
+    return res.json({ message: 'Numeros de franela del equipo actualizados', roster });
+  } catch (err) {
+    return rosterWriteError(res, err, 'No se pudo guardar la numeracion del equipo');
   }
 };
 
@@ -621,6 +721,12 @@ exports.agregarPrestamoRoster = async (req, res) => {
       fecha_prestamo: fechaPrestamo,
       foto_cedula: fotoCedula ? `/uploads/${tenantId}/rosters/${fotoCedula.filename}` : ''
     });
+    assignBeachNumbers(roster);
+    const beachError = validateBeachRoster(roster);
+    if (beachError) {
+      removeUploadedFiles(uploadedFiles);
+      return res.status(400).json({ error: beachError });
+    }
     roster.updated_by = req.user?.id || req.user?._id || roster.updated_by;
     await roster.save();
 
@@ -630,7 +736,7 @@ exports.agregarPrestamoRoster = async (req, res) => {
     });
   } catch (err) {
     removeUploadedFiles(uploadedFiles);
-    return res.status(500).json({ error: 'No se pudo agregar el atleta prestado', detalle: err.message });
+    return rosterWriteError(res, err, 'No se pudo agregar el atleta prestado');
   }
 };
 
@@ -684,6 +790,12 @@ exports.actualizarPrestamoRoster = async (req, res) => {
       ...(foto ? { foto: `/uploads/${tenantId}/rosters/${foto.filename}` } : {}),
       ...(fotoCedula ? { foto_cedula: `/uploads/${tenantId}/rosters/${fotoCedula.filename}` } : {})
     });
+    assignBeachNumbers(roster);
+    const beachError = validateBeachRoster(roster);
+    if (beachError) {
+      removeUploadedFiles(uploadedFiles);
+      return res.status(400).json({ error: beachError });
+    }
     roster.updated_by = req.user?.id || req.user?._id || roster.updated_by;
     await roster.save();
     removeUploadedFiles(replacedImagePaths.map((filePath) => ({ path: filePath })));
@@ -691,7 +803,7 @@ exports.actualizarPrestamoRoster = async (req, res) => {
     return res.json({ message: 'Atleta prestado actualizado', prestamo });
   } catch (err) {
     removeUploadedFiles(uploadedFiles);
-    return res.status(500).json({ error: 'No se pudo actualizar el atleta prestado', detalle: err.message });
+    return rosterWriteError(res, err, 'No se pudo actualizar el atleta prestado');
   }
 };
 
@@ -712,6 +824,12 @@ exports.eliminarPrestamoRoster = async (req, res) => {
     const imagePaths = [prestamo.foto, prestamo.foto_cedula]
       .map((url) => uploadUrlToLocalPath(url))
       .filter(Boolean);
+    const beachError = validateBeachRoster({
+      modalidad: roster.modalidad, cantidad_atletas: roster.cantidad_atletas, status: roster.status,
+      jugadores: roster.jugadores, jugadores_datos: roster.jugadores_datos,
+      prestamos: roster.prestamos.filter((item) => String(item._id) !== prestamoId)
+    });
+    if (beachError) return res.status(400).json({ error: beachError });
     prestamo.deleteOne();
     roster.updated_by = req.user?.id || req.user?._id || roster.updated_by;
     await roster.save();
@@ -719,7 +837,7 @@ exports.eliminarPrestamoRoster = async (req, res) => {
 
     return res.json({ message: 'Atleta prestado eliminado del roster' });
   } catch (err) {
-    return res.status(500).json({ error: 'No se pudo eliminar el atleta prestado', detalle: err.message });
+    return rosterWriteError(res, err, 'No se pudo eliminar el atleta prestado');
   }
 };
 
@@ -839,7 +957,7 @@ exports.actualizarPlantillaRoster = async (req, res) => {
 
     return res.json({ message: 'Plantilla de roster actualizada', template });
   } catch (err) {
-    return res.status(500).json({ error: 'No se pudo actualizar la plantilla de roster', detalle: err.message });
+    return rosterWriteError(res, err, 'No se pudo actualizar la plantilla de roster');
   }
 };
 
@@ -876,7 +994,7 @@ exports.obtenerDocumentoRoster = async (req, res) => {
     const rosterDoc = await Roster.findById(rosterId)
       .populate({
         path: 'jugadores',
-        select: 'nombres apellidos cedula fecha_nacimiento numero_franela foto foto_cedula sede representante telefono',
+        select: 'nombres apellidos cedula fecha_nacimiento numero_franela foto foto_cedula sede representante telefono activo dado_de_baja',
         populate: [
           { path: 'sede', select: 'nombre' },
           { path: 'representante', select: 'nombres apellidos telefono' }
@@ -914,7 +1032,7 @@ exports.actualizarDocumentoRoster = async (req, res) => {
 
     return res.json({ message: 'Documento del roster actualizado', documento: roster.documento });
   } catch (err) {
-    return res.status(500).json({ error: 'No se pudo actualizar el documento del roster', detalle: err.message });
+    return rosterWriteError(res, err, 'No se pudo actualizar el documento del roster');
   }
 };
 
@@ -962,7 +1080,7 @@ exports.subirLogoDocumentoRoster = async (req, res) => {
     return res.status(201).json({ message: 'Logo agregado al roster', logo, logos: roster.documento.logos });
   } catch (err) {
     if (uploadedPath && fs.existsSync(uploadedPath)) fs.unlinkSync(uploadedPath);
-    return res.status(500).json({ error: 'No se pudo subir el logo del roster', detalle: err.message });
+    return rosterWriteError(res, err, 'No se pudo subir el logo del roster');
   }
 };
 
@@ -1138,7 +1256,7 @@ function buildRosterPlayers(roster = {}) {
       nombre: `${item?.nombres || ''} ${item?.apellidos || ''}`.trim(),
       cedula: cleanValue(item?.cedula),
       fecha_nacimiento: formatRosterDate(item?.fecha_nacimiento),
-      numero_franela: item?.numero_franela || '',
+      numero_franela: roster.modalidad === 'playa' ? (jugadorDato.numero_franela || '') : (item?.numero_franela || ''),
       foto: cleanValue(item?.foto),
       foto_cedula: cleanValue(item?.foto_cedula),
       representante: [representante, telefono].filter(Boolean).join(' · '),
@@ -1592,6 +1710,7 @@ exports.exportarRosterDoc = async (req, res) => {
           <strong>${escapeHtml(template.entrenador_principal_label)}: ${escapeHtml(documento.campos.entrenador_principal || '__________________')} &nbsp;&nbsp;
           ${escapeHtml(template.asistente_label)}: ${escapeHtml(documento.campos.asistentes.length > 0 ? documento.campos.asistentes.join(', ') : '__________________')}</strong>
         </div>
+        <p class="table-spacer" style="margin:0; mso-margin-top-alt:0pt; mso-margin-bottom-alt:0pt; font-size:1pt; line-height:10pt; mso-line-height-rule:exactly;">&nbsp;</p>
         <table class="players" width="718">
           <thead>
             <tr bgcolor="#5b9be6" style="background-color:#5b9be6">
