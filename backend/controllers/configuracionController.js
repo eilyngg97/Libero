@@ -7,7 +7,7 @@ const { getTenantCoreModel } = require('../models/TenantCore');
 const { getTenantModel } = require('../services/tenantModelService');
 const { resolveRequestTenantId } = require('../services/tenantFallbackService');
 const { hasRequestPermission } = require('../middleware/auth');
-const { normalizePersonalizados } = require('../services/constanciaTemplateService');
+const { normalizePersonalizados, normalizeNoDisponiblesRepresentantes } = require('../services/constanciaTemplateService');
 
 const DEFAULT_CONFIG = {
   recibos: { nombre_oficial: '', rif: '' },
@@ -405,6 +405,7 @@ function normalizeConstanciasPayload(constancias = {}, fallback = DEFAULT_CONFIG
   const retiroFallback = fallback?.retiro_personalizado || DEFAULT_CONFIG.constancias.retiro_personalizado;
 
   return {
+    no_disponibles_representantes: normalizeNoDisponiblesRepresentantes(root.no_disponibles_representantes ?? fallback.no_disponibles_representantes),
     personalizados: normalizePersonalizados(root.personalizados ?? fallback.personalizados ?? []),
     institucion_nombre: cleanValue(root.institucion_nombre || fallback.institucion_nombre),
     subtitulo: cleanValue(root.subtitulo || fallback.subtitulo),

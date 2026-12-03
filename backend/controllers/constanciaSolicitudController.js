@@ -2,7 +2,7 @@ const { getTenantBusinessConnection } = require('../config/tenantBusinessConnect
 const { getTenantModel } = require('../services/tenantModelService');
 const { resolveRequestTenantId } = require('../services/tenantFallbackService');
 const constanciaController = require('./constanciaController');
-const { normalizarTipoConstancia, normalizePersonalizados, esTipoPersonalizado, getTemplateRequirements } = require('../services/constanciaTemplateService');
+const { normalizarTipoConstancia, normalizePersonalizados, esTipoPersonalizado, getTemplateRequirements, disponibleParaRepresentantes } = require('../services/constanciaTemplateService');
 
 const ESTADOS_VALIDOS = new Set(['pendiente', 'en_revision', 'completada', 'rechazada']);
 
@@ -83,10 +83,13 @@ exports.crearSolicitudConstancia = async (req, res) => {
     }
 
     const { ConstanciaSolicitud, TenantConfig } = await getTenantSolicitudModels(req);
+    const config = await TenantConfig.findOne({ key: 'default' }).select('constancias').lean();
+    if (!disponibleParaRepresentantes(config?.constancias, tipo)) {
+      return res.status(403).json({ error: 'Este tipo de constancia no está disponible para representantes.' });
+    }
     let tipoNombre = '';
     let requisitos = {};
     if (esTipoPersonalizado(tipo)) {
-      const config = await TenantConfig.findOne({ key: 'default' }).select('constancias.personalizados').lean();
       const personalizado = normalizePersonalizados(config?.constancias?.personalizados).find((item) => item.id === tipo);
       if (!personalizado) return res.status(400).json({ error: 'El formato personalizado no existe en esta academia.' });
       requisitos = getTemplateRequirements(personalizado.template);

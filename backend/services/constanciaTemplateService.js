@@ -11,6 +11,17 @@ function normalizarTipoConstancia(tipo) {
   return TIPOS_CONSTANCIA.includes(value) || esTipoPersonalizado(value) ? value : '';
 }
 
+function normalizeNoDisponiblesRepresentantes(items = []) {
+  if (!Array.isArray(items) || items.some((item) => typeof item !== 'string' || normalizarTipoConstancia(item) !== item)) {
+    throw new Error('Los tipos no disponibles para representantes son invalidos.');
+  }
+  return [...new Set(items)];
+}
+
+function disponibleParaRepresentantes(constancias, tipo) {
+  return !normalizeNoDisponiblesRepresentantes(constancias?.no_disponibles_representantes).includes(tipo);
+}
+
 function getTemplateRequirements(template = {}) {
   const texto = CAMPOS_TEMPLATE.map((campo) => template[campo] || '').join('\n');
   return {
@@ -45,4 +56,4 @@ function normalizePersonalizados(items = []) {
   });
 }
 
-module.exports = { TIPOS_CONSTANCIA, esTipoPersonalizado, normalizarTipoConstancia, normalizePersonalizados, getTemplateRequirements };
+module.exports = { TIPOS_CONSTANCIA, esTipoPersonalizado, normalizarTipoConstancia, normalizePersonalizados, getTemplateRequirements, normalizeNoDisponiblesRepresentantes, disponibleParaRepresentantes };

@@ -119,6 +119,7 @@ const ConstanciaPersonalizadaSchema = new mongoose.Schema({
 }, { _id: false });
 
 const ConstanciasSchema = new mongoose.Schema({
+  no_disponibles_representantes: { type: [String], default: [] },
   institucion_nombre: { type: String, default: '' },
   subtitulo: { type: String, default: '' },
   membrete: {

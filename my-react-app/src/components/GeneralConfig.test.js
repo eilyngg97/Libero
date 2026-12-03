@@ -2,6 +2,40 @@ import React from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import GeneralConfig from './GeneralConfig';
 
+test('guarda y recupera la disponibilidad sin alterar la plantilla', async () => {
+  let savedConfig = { constancias: { templates: { simple: { cuerpo: 'Texto conservado' } } } };
+  const originalFetch = global.fetch;
+  global.fetch = jest.fn(async (url, options = {}) => {
+    if (options.method === 'PATCH') savedConfig = JSON.parse(options.body);
+    return { ok: true, json: async () => url.endsWith('/api/tenant/context') ? {} : savedConfig };
+  });
+  localStorage.setItem('rol', 'admin');
+  try {
+    const { unmount } = render(<GeneralConfig />);
+    const heading = await screen.findByRole('button', { name: /Constancia simple/ });
+    expect(heading).toHaveTextContent('Visible para representantes');
+    fireEvent.click(heading);
+    const panel = within(heading.closest('.MuiAccordion-root'));
+    const disponibilidad = panel.getByRole('switch', { name: 'Disponible para representantes' });
+    expect(disponibilidad).toBeChecked();
+    fireEvent.click(disponibilidad);
+    expect(heading).toHaveTextContent('Solo administrador');
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar configuracion de constancias' }));
+    await screen.findByText('Configuracion de constancias actualizada.');
+    expect(savedConfig.constancias.no_disponibles_representantes).toEqual(['simple']);
+    expect(savedConfig.constancias.templates.simple.cuerpo).toBe('Texto conservado');
+    unmount();
+    render(<GeneralConfig />);
+    const recargado = await screen.findByRole('button', { name: /Constancia simple/ });
+    expect(recargado).toHaveTextContent('Solo administrador');
+    fireEvent.click(recargado);
+    expect(within(recargado.closest('.MuiAccordion-root')).getByRole('switch', { name: 'Disponible para representantes' })).not.toBeChecked();
+  } finally {
+    global.fetch = originalFetch;
+    localStorage.clear();
+  }
+}, 30000);
+
 test('agrega, edita, guarda y recarga un desplegable propio sin cambiar los cinco actuales', async () => {
   let savedConfig = { constancias: {} };
   const originalFetch = global.fetch;
