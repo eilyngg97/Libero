@@ -25,6 +25,17 @@ automatico. El rediseno solo requiere actualizar el frontend.
 - Al recargar o cerrar una pestaña se solicita el aviso nativo del navegador: no admite botones ni texto personalizados. Safari/iOS puede omitir `beforeunload` al cerrar la app o cambiar de aplicacion; no se puede garantizar ese aviso en esos casos. La foto ya confirmada permanece guardada.
 - Pruebas: `npm test -- --watch=false --runInBand --runTestsByPath src\components\AlumnoEditar.test.js src\App.test.js src\components\Login.test.js`. Validar tambien en dispositivos Android/Chrome e iOS/Safari: recorte, subida lenta/error/reintento, recarga, navegacion con datos pendientes y boton fijo con teclado abierto.
 
+## Recordatorio de cumpleaños
+
+Al entrar al portal como admin o super_admin, un diálogo centrado recuerda los
+cumpleaños del día de atletas activos y entrenadores activos de la academia.
+Solo aparece si hay cumpleañeros. Se registra una vez al día en la cuenta de
+cada usuario, por academia, y no se repite al iniciar sesión desde otro equipo.
+El día se calcula en America/Caracas; la confirmación es atómica para evitar
+avisos duplicados entre sesiones simultáneas.
+El diálogo usa el fondo oscuro y los acentos degradados del inicio de sesión;
+se puede cerrar con la X, Entendido, Escape o al pulsar fuera de la tarjeta.
+
 ## Formatos de constancias por academia
 
 En Configuraciones > Constancias, los cinco formatos predeterminados se mantienen.

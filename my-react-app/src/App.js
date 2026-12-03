@@ -8,6 +8,7 @@ import { useTheme } from '@mui/material/styles';
 import Dashboard from './components/Dashboard';
 import DashboardOperativo from './components/DashboardOperativo';
 import SystemPaymentReminder from './components/SystemPaymentReminder';
+import BirthdayReminder from './components/BirthdayReminder';
 import Uniformes from './components/Uniformes';
 import DashboardUsuario from './components/DashboardUsuario';
 import PanelOpciones from './components/PanelOpciones';
@@ -362,6 +363,7 @@ function AppRoutes() {
                       <main style={{ flex: 1, minWidth: 0, maxWidth: '100%', overflowX: 'hidden', padding: 16, background: '#FFFFFF', color: '#0B0F2A' }}>
                         <BackNavigationButton />
                         <SedeBreadcrumb />
+                        <BirthdayReminder />
                         <Routes>
                           <Route path="dashboard" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['dashboard.view']}><DashboardEntry /></ProtectedRoute>} />
                           <Route path="sin-acceso" element={<ProtectedRoute allowedRoles={['entrenador']}><SinAccesoEntrenador /></ProtectedRoute>} />
