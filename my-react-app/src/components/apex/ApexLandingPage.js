@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
 import { Dialog, DialogTitle, DialogContent, IconButton } from '@mui/material';
 import ArrowForwardRounded from '@mui/icons-material/ArrowForwardRounded';
 import PlayCircleFilledRounded from '@mui/icons-material/PlayCircleFilledRounded';
@@ -10,15 +11,19 @@ import PhoneOutlined from '@mui/icons-material/PhoneOutlined';
 import LocationOnOutlined from '@mui/icons-material/LocationOnOutlined';
 import Instagram from '@mui/icons-material/Instagram';
 import GroupsOutlined from '@mui/icons-material/GroupsOutlined';
-import PaymentsOutlined from '@mui/icons-material/PaymentsOutlined';
+import CreditCardOutlined from '@mui/icons-material/CreditCardOutlined';
 import ApartmentOutlined from '@mui/icons-material/ApartmentOutlined';
 import DescriptionOutlined from '@mui/icons-material/DescriptionOutlined';
 import BarChartOutlined from '@mui/icons-material/BarChartOutlined';
-import VerifiedUserOutlined from '@mui/icons-material/VerifiedUserOutlined';
+import ShieldOutlined from '@mui/icons-material/ShieldOutlined';
+import FormatQuoteRounded from '@mui/icons-material/FormatQuoteRounded';
+import CheckRounded from '@mui/icons-material/CheckRounded';
 import logo from '../../assets/logos/logo_apex.png';
 import rostersLaptop from '../../assets/apex-rosters-laptop.png';
-import dashboardMockup from '../../assets/apex-dashboard-mockup.png';
+import studentsTablet from '../../assets/apex-students-tablet.png';
+import heroDevices from '../../assets/apex-hero-devices.png';
 import founderPortrait from '../../assets/apex-founder.jpeg';
+import cpoPortrait from '../../assets/apex-cpo.png';
 import './ApexLandingPage.css';
 
 const whatsappContactUrl = 'https://wa.me/584125163627';
@@ -41,8 +46,8 @@ const solutions = [
   {
     title: 'Pagos y finanzas',
     description: 'Gestiona mensualidades, recaudos, egresos y conciliaciones con total claridad.',
-    details: 'Lleva el control de las mensualidades y los movimientos de tu club desde una misma plataforma. Consulta los pagos y organiza los recaudos, egresos y conciliaciones para dar seguimiento a tus finanzas.',
-    Icon: PaymentsOutlined,
+    details: 'Lleva el control de las mensualidades y los movimientos de tu club desde una misma plataforma. Consulta los pagos y organiza las solicitudes de uniformes, egresos y conciliaciones para dar seguimiento a tus finanzas.',
+    Icon: CreditCardOutlined,
     tone: 'orange'
   },
   {
@@ -54,8 +59,8 @@ const solutions = [
   },
   {
     title: 'Documentos al instante',
-    description: 'Genera constancias, reglamentos y nóminas sin procesos manuales.',
-    details: 'Simplifica la preparación de constancias, reglamentos y nóminas de tu organización. Mantén la documentación de tu club organizada y reduce las tareas repetitivas.',
+    description: 'Genera constancias, reglamentos y nóminas/rosters sin procesos manuales.',
+    details: 'Simplifica la preparación de constancias, reglamentos y nóminas/rosters de tu organización. Mantén la documentación de tu club organizada y reduce las tareas repetitivas.',
     Icon: DescriptionOutlined,
     tone: 'blue'
   },
@@ -70,8 +75,29 @@ const solutions = [
     title: 'Control y seguridad',
     description: 'Define usuarios, permisos y accesos para mantener tu operación protegida.',
     details: 'Organiza los accesos de tu equipo según sus responsabilidades. Define usuarios y permisos para que cada persona consulte y gestione la información que le corresponde.',
-    Icon: VerifiedUserOutlined,
+    Icon: ShieldOutlined,
     tone: 'orange'
+  }
+];
+
+const testimonials = [
+  {
+    name: 'Mariana Torres',
+    role: 'Directora de academia',
+    initials: 'MT',
+    quote: 'Antes teníamos la información repartida entre mensajes y planillas. Con APEX podemos organizar los pagos y los alumnos en un solo lugar, y dedicarle más tiempo a nuestra academia.'
+  },
+  {
+    name: 'Carlos Méndez',
+    role: 'Entrenador',
+    initials: 'CM',
+    quote: 'Tener los datos de mis atletas y los rosters a la mano me facilita muchísimo el trabajo. Puedo consultar lo que necesito desde el teléfono, incluso cuando estoy en la cancha.'
+  },
+  {
+    name: 'Andrea Rivas',
+    role: 'Representante',
+    initials: 'AR',
+    quote: 'Me gusta poder revisar los pagos de mis hijos sin tener que preguntar por mensajes. Todo está más claro y siento que estoy al día con la academia.'
   }
 ];
 
@@ -137,10 +163,36 @@ function AcademyLogo({ name, file }) {
   );
 }
 
+function AnimatedImage(props) {
+  const reduceMotion = useReducedMotion();
+  return (
+    <motion.img
+      {...props}
+      initial={reduceMotion ? false : { opacity: 0, y: 24 }}
+      whileInView={{ opacity: 1, y: 0 }}
+      viewport={{ once: true, amount: 0.15 }}
+      transition={{ duration: reduceMotion ? 0 : 0.7, ease: [0.22, 1, 0.36, 1] }}
+    />
+  );
+}
+
 export function PlatformPreview() {
   return (
-    <section id="apex-plataforma" className="apex-platform-preview" aria-label="APEX en escritorio y móvil">
-      <img className="apex-dashboard-mockup" src={dashboardMockup} alt="Dashboard de APEX en computadora y teléfono con resumen de alumnos, ingresos, egresos y sedes" width="1750" height="890" loading="lazy" decoding="async" />
+    <section id="apex-plataforma" className="apex-platform-preview" aria-label="Gestión de alumnos en APEX">
+      <div className="apex-platform-inner">
+        <div className="apex-platform-copy">
+          <p className="apex-solutions-eyebrow">Gestión de alumnos, sin complicaciones</p>
+          <h2>Tus alumnos,<span>en una sola vista.</span></h2>
+          <p className="apex-platform-description">Centraliza la información de tus atletas, organiza sus categorías y consulta su estado de solvencia. Encuentra lo que necesitas sin depender de planillas ni mensajes dispersos.</p>
+          <ul className="apex-platform-benefits" aria-label="Beneficios de la plataforma">
+            <li><span aria-hidden="true"><CheckRounded /></span>Expedientes y categorías organizados</li>
+            <li><span aria-hidden="true"><CheckRounded /></span>Filtros para encontrar a cada atleta</li>
+            <li><span aria-hidden="true"><CheckRounded /></span>Inscripciones y solvencia bajo control</li>
+          </ul>
+          <a className="apex-button apex-button-primary" href="#apex-soluciones">Descubrir APEX<ArrowForwardRounded aria-hidden="true" /></a>
+        </div>
+        <AnimatedImage className="apex-dashboard-mockup" src={studentsTablet} alt="Tableta con la lista de alumnos de APEX y filtros para gestionar sus inscripciones y categorías" width="1152" height="768" loading="lazy" decoding="async" />
+      </div>
     </section>
   );
 }
@@ -184,9 +236,8 @@ export default function ApexLandingPage() {
           </a>
           <nav className={`apex-nav${menuOpen ? ' is-open' : ''}`} aria-label="Navegación principal" id="apex-navigation">
             <a href="#apex-soluciones" onClick={() => setMenuOpen(false)}>Soluciones</a>
-            {Object.keys(topics).map((name) => (
-              <button type="button" key={name} onClick={() => openPanel(name)}>{name}</button>
-            ))}
+            <a href="#apex-equipo" onClick={() => setMenuOpen(false)}>Nosotros</a>
+            <a href="#apex-testimonios" onClick={() => setMenuOpen(false)}>Comunidad</a>
             <a href="#apex-preguntas" onClick={() => setMenuOpen(false)}>Preguntas</a>
           </nav>
           <div className="apex-header-actions">
@@ -200,20 +251,24 @@ export default function ApexLandingPage() {
       </header>
       <main id="apex-inicio" className="apex-hero">
         <div className="apex-hero-inner">
-          <p className="apex-eyebrow"><span aria-hidden="true" />La nueva forma de gestionar tu academia</p>
-          <h1>Tu academia merece<span>llegar más lejos</span></h1>
-          <p className="apex-description">Centraliza alumnos, pagos, sedes y estadísticas en una plataforma diseñada para que tu organización deportiva crezca sin límites.</p>
-          <div className="apex-hero-actions">
-            <a className="apex-button apex-button-primary" href={demoUrl} target="_blank" rel="noopener noreferrer">Quiero una demostración<ArrowForwardRounded aria-hidden="true" /></a>
-            <button type="button" className="apex-button apex-button-outline" onClick={() => openPanel('Plataforma')}><PlayCircleFilledRounded aria-hidden="true" />Ver cómo funciona</button>
+          <div className="apex-hero-copy">
+            <p className="apex-eyebrow"><AutoAwesomeRounded aria-hidden="true" />Plataforma de gestión para academias</p>
+            <h1>Tu academia merece<span>llegar más lejos</span></h1>
+            <p className="apex-description">Centraliza alumnos, pagos, sedes y estadísticas en una plataforma diseñada para que tu organización deportiva crezca sin límites.</p>
+            <div className="apex-hero-actions">
+              <a className="apex-button apex-button-primary" href={demoUrl} target="_blank" rel="noopener noreferrer">Quiero una demostración<ArrowForwardRounded aria-hidden="true" /></a>
+              <button type="button" className="apex-button apex-button-outline" onClick={() => openPanel('Plataforma')}><PlayCircleFilledRounded aria-hidden="true" />Ver cómo funciona</button>
+            </div>
+          </div>
+          <div className="apex-hero-visual">
+            <img className="apex-hero-mockup" src={heroDevices} alt="Dashboard de APEX en laptop y teléfono con gestión de alumnos y finanzas" width="1536" height="768" loading="eager" decoding="async" />
           </div>
         </div>
       </main>
       <section className="apex-trust" aria-labelledby="apex-trust-title">
         <div className="apex-trust-inner">
           <div className="apex-trust-heading">
-            <h2 id="apex-trust-title">La confianza se juega en equipo</h2>
-            <p>Academias que confían en <strong>APEX</strong></p>
+            <h2 id="apex-trust-title">Academias que ya crecen con <span>APEX</span></h2>
           </div>
           <div className="apex-marquee" tabIndex={0} role="region" aria-label="Logos de academias">
             <div className="apex-marquee-track" style={{ '--apex-strip-duration': `${trustedAcademies.length * 6}s` }}>
@@ -238,9 +293,11 @@ export default function ApexLandingPage() {
             {solutions.map(({ title, description, Icon, tone }) => (
               <article className="apex-solution-card" key={title}>
                 <span className={`apex-solution-icon apex-solution-icon-${tone}`} aria-hidden="true"><Icon /></span>
-                <h3>{title}</h3>
-                <p>{description}</p>
-                <button type="button" aria-label={`Conocer más sobre ${title.toLowerCase()}`} onClick={() => openPanel(title)}>Conocer más<ArrowForwardRounded aria-hidden="true" /></button>
+                <div className="apex-solution-copy">
+                  <h3>{title}</h3>
+                  <p>{description}</p>
+                </div>
+                <button type="button" aria-label={`Conocer más sobre ${title.toLowerCase()}`} onClick={() => openPanel(title)}><ArrowForwardRounded aria-hidden="true" /></button>
               </article>
             ))}
           </div>
@@ -250,7 +307,7 @@ export default function ApexLandingPage() {
       <section id="apex-rosters" className="apex-rosters" aria-label="Rosters de tu club en APEX">
         <div className="apex-rosters-stage">
           <p className="apex-rosters-word" aria-hidden="true">ROSTERS</p>
-          <img className="apex-rosters-laptop" src={rostersLaptop} alt="Laptop con el editor de rosters de APEX para organizar la nómina de tu equipo" width="1536" height="1024" loading="lazy" decoding="async" />
+          <AnimatedImage className="apex-rosters-laptop" src={rostersLaptop} alt="Laptop con el editor de rosters de APEX para organizar la nómina de tu equipo" width="1152" height="768" loading="lazy" decoding="async" />
         </div>
       </section>
       <section id="apex-equipo" className="apex-team" aria-labelledby="apex-team-title">
@@ -263,19 +320,41 @@ export default function ApexLandingPage() {
           </div>
           <div className="apex-team-cards">
             <figure className="apex-team-card">
-              <img src={founderPortrait} alt="Founder & CEO / CTO de APEX" width="1254" height="1254" loading="lazy" decoding="async" />
+              <AnimatedImage src={founderPortrait} alt="Founder & CEO / CTO de APEX" width="1254" height="1254" loading="lazy" decoding="async" />
               <figcaption>
-                <span>APEX</span>
+                <span>EILYN GONZALEZ</span>
                 <strong>FOUNDER &amp; CEO / CTO</strong>
               </figcaption>
             </figure>
             <figure className="apex-team-card">
-              <img src={founderPortrait} alt="Foto provisional de CPO & Co-founder de APEX" width="1254" height="1254" loading="lazy" decoding="async" />
+              <AnimatedImage src={cpoPortrait} alt="Deylyn Gonzalez, CPO & Co-founder de APEX" width="768" height="768" loading="lazy" decoding="async" />
               <figcaption>
-                <span>APEX</span>
-                <strong>CPO &amp; Co-founder</strong>
+                <span>DEYLYN GONZALEZ</span>
+                <strong>Co-founder &amp; CPO</strong>
               </figcaption>
             </figure>
+          </div>
+        </div>
+      </section>
+      <section id="apex-testimonios" className="apex-testimonials" aria-labelledby="apex-testimonials-title" aria-describedby="apex-testimonials-note">
+        <div className="apex-testimonials-inner">
+          <div className="apex-testimonials-heading">
+            <p className="apex-eyebrow"><span aria-hidden="true" />Voces de nuestra comunidad</p>
+            <h2 id="apex-testimonials-title">Personas que <span>confían en nosotros</span></h2>
+            <p>Más tiempo para el deporte. Una gestión más simple para todos.</p>
+          </div>
+          <p id="apex-testimonials-note" className="apex-testimonials-note">Contenido de ejemplo: los nombres y comentarios son ficticios. Pronto compartiremos testimonios reales.</p>
+          <div className="apex-testimonials-grid">
+            {testimonials.map(({ name, role, initials, quote }) => (
+              <figure className="apex-testimonial-card" key={name}>
+                <FormatQuoteRounded className="apex-testimonial-quote" aria-hidden="true" />
+                <blockquote><p>{quote}</p></blockquote>
+                <figcaption>
+                  <span className="apex-testimonial-avatar" aria-hidden="true">{initials}</span>
+                  <div><strong>{name}</strong><span>{role}</span></div>
+                </figcaption>
+              </figure>
+            ))}
           </div>
         </div>
       </section>

@@ -1,19 +1,33 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import ApexLandingPage, { getAcademyLoginUrl, PlatformPreview } from './ApexLandingPage';
 
-test('muestra el mockup completo del dashboard sin duplicar dispositivos provisionales', () => {
+test('muestra el mockup de la tableta con alumnos sin duplicar dispositivos provisionales', () => {
   render(<PlatformPreview />);
-  const section = within(screen.getByRole('region', { name: 'APEX en escritorio y móvil' }));
+  const section = within(screen.getByRole('region', { name: 'Gestión de alumnos en APEX' }));
   expect(section.getAllByRole('img')).toHaveLength(1);
-  expect(section.getByRole('img', { name: /Dashboard de APEX en computadora y teléfono/ })).toHaveAttribute('src', expect.stringContaining('apex-dashboard-mockup.png'));
+  expect(section.getByRole('img', { name: /Tableta con la lista de alumnos de APEX/ })).toHaveAttribute('src', expect.stringContaining('apex-students-tablet.png'));
   expect(section.queryByText('100 %')).not.toBeInTheDocument();
   expect(section.queryByAltText(/imagen provisional/)).not.toBeInTheDocument();
 });
 
+test('presenta la gestion de alumnos junto a la tableta y enlaza las soluciones desde Descubrir APEX', () => {
+  render(<ApexLandingPage />);
+  const section = within(screen.getByRole('region', { name: 'Gestión de alumnos en APEX' }));
+  expect(section.getByRole('heading', { level: 2 })).toHaveTextContent('Tus alumnos,en una sola vista.');
+  const benefits = within(section.getByRole('list', { name: 'Beneficios de la plataforma' }));
+  expect(benefits.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+    'Expedientes y categorías organizados',
+    'Filtros para encontrar a cada atleta',
+    'Inscripciones y solvencia bajo control'
+  ]);
+  const link = section.getByRole('link', { name: 'Descubrir APEX' });
+  const solutions = screen.getByRole('region', { name: 'Menos tareas. Más tiempo para hacer crecer tu club.' });
+  expect(link).toHaveAttribute('href', `#${solutions.id}`);
+});
+
 test('muestra todas las academias y conserva sus nombres si falta el logo', () => {
   render(<ApexLandingPage />);
-  expect(screen.getByRole('heading', { name: 'La confianza se juega en equipo' })).toBeInTheDocument();
-  expect(screen.getByText('Academias que confían en', { exact: false })).toHaveTextContent('Academias que confían en APEX');
+  expect(screen.getByRole('heading', { name: 'Academias que ya crecen con APEX' })).toBeInTheDocument();
   const list = within(screen.getByRole('list', { name: 'Academias clientes' }));
   const names = ['Villasport', 'Esporta', 'Academia Fénix', 'Club Villa Cantevista', 'Olympykus', 'Starvolley', 'E.B.E.R.', 'Zenith', 'Monarca', 'Elite', 'Bigstars', 'Starelite'];
   expect(list.getAllByRole('listitem')).toHaveLength(names.length);
@@ -27,10 +41,20 @@ test('muestra todas las academias y conserva sus nombres si falta el logo', () =
 
 test('la cinta oculta su copia accesible y no muestra controles de pausa', () => {
   render(<ApexLandingPage />);
-  expect(screen.getAllByRole('list')).toHaveLength(1);
-  expect(screen.getAllByRole('list', { hidden: true })).toHaveLength(2);
+  const marquee = within(screen.getByRole('region', { name: 'Logos de academias' }));
+  expect(marquee.getAllByRole('list')).toHaveLength(1);
+  expect(marquee.getAllByRole('list', { hidden: true })).toHaveLength(2);
   expect(screen.getByRole('region', { name: 'Logos de academias' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /pausar cinta|reanudar cinta/i })).not.toBeInTheDocument();
+});
+
+test('el menu conserva Soluciones y Preguntas sin las opciones Plataforma y Beneficios', () => {
+  render(<ApexLandingPage />);
+  const nav = within(screen.getByRole('navigation', { name: 'Navegación principal' }));
+  expect(nav.getByRole('link', { name: 'Soluciones' })).toBeInTheDocument();
+  expect(nav.getByRole('link', { name: 'Preguntas' })).toBeInTheDocument();
+  expect(nav.queryByRole('button', { name: 'Plataforma' })).not.toBeInTheDocument();
+  expect(nav.queryByRole('button', { name: 'Beneficios' })).not.toBeInTheDocument();
 });
 
 test('muestra el titular y abre la informacion de la plataforma', () => {
@@ -38,6 +62,18 @@ test('muestra el titular y abre la informacion de la plataforma', () => {
   expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Tu academia merecellegar más lejos');
   fireEvent.click(screen.getByRole('button', { name: 'Ver cómo funciona' }));
   expect(screen.getByRole('dialog')).toHaveTextContent('Tu academia cuenta con su propio subdominio');
+});
+
+test('el hero conserva su mockup independiente de la tableta de la seccion de plataforma', () => {
+  render(<ApexLandingPage />);
+  const hero = within(screen.getByRole('main'));
+  const image = hero.getByRole('img', { name: 'Dashboard de APEX en laptop y teléfono con gestión de alumnos y finanzas' });
+  expect(image).toHaveAttribute('src', expect.stringContaining('apex-hero-devices.png'));
+  expect(image).toHaveAttribute('loading', 'eager');
+  const platform = within(screen.getByRole('region', { name: 'Gestión de alumnos en APEX' }));
+  expect(platform.getByRole('img')).toHaveAttribute('src', expect.stringContaining('apex-students-tablet.png'));
+  expect(hero.getByRole('link', { name: 'Quiero una demostración' })).toBeVisible();
+  expect(hero.getByRole('button', { name: 'Ver cómo funciona' })).toBeVisible();
 });
 
 test('permite abrir el acceso y rechaza dominios completos', () => {
@@ -53,6 +89,33 @@ test('construye el login solo dentro de apex.com.ve', () => {
   expect(getAcademyLoginUrl('team-gonzalez')).toBe('https://team-gonzalez.apex.com.ve/login');
   expect(getAcademyLoginUrl('evil.com/path')).toBe('');
   expect(getAcademyLoginUrl('-club')).toBe('');
+});
+
+test('muestra a Deylyn Gonzalez con su retrato en la tarjeta de CPO sin cambiar el del fundador', () => {
+  render(<ApexLandingPage />);
+  const team = within(screen.getByRole('region', { name: 'El equipo detrás de APEX' }));
+  const portrait = team.getByRole('img', { name: 'Deylyn Gonzalez, CPO & Co-founder de APEX' });
+  expect(portrait).toHaveAttribute('src', expect.stringContaining('apex-cpo.png'));
+  const card = within(portrait.closest('figure'));
+  expect(card.getByText('DEYLYN GONZALEZ')).toBeVisible();
+  expect(card.getByText('Co-founder & CPO')).toBeVisible();
+  expect(team.getByRole('img', { name: 'Founder & CEO / CTO de APEX' })).toHaveAttribute('src', expect.stringContaining('apex-founder.jpeg'));
+  expect(team.queryByAltText(/Foto provisional de CPO/)).not.toBeInTheDocument();
+});
+
+test('muestra testimonios de ejemplo identificados antes de las preguntas frecuentes', () => {
+  render(<ApexLandingPage />);
+  const section = screen.getByRole('region', { name: 'Personas que confían en nosotros' });
+  expect(section).toHaveAccessibleDescription(/los nombres y comentarios son ficticios/);
+  const cards = within(section).getAllByRole('figure');
+  expect(cards).toHaveLength(3);
+  ['Directora de academia', 'Entrenador', 'Representante'].forEach((role, index) => {
+    expect(within(cards[index]).getByText(role)).toBeVisible();
+    expect(cards[index].querySelector('blockquote')).not.toBeEmptyDOMElement();
+    expect(cards[index].querySelector('figcaption strong')).not.toBeEmptyDOMElement();
+  });
+  const faq = screen.getByRole('region', { name: 'Preguntas frecuentes' });
+  expect(section.compareDocumentPosition(faq) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 test('muestra las ocho preguntas con sus respuestas en acordeones', () => {
@@ -82,12 +145,16 @@ test('muestra las ocho preguntas con sus respuestas en acordeones', () => {
   });
 });
 
-test('el enlace de preguntas apunta a la seccion y cierra el menu movil', () => {
+test.each([
+  ['Preguntas', 'apex-preguntas', 'Preguntas frecuentes'],
+  ['Nosotros', 'apex-equipo', 'El equipo detrás de APEX'],
+  ['Comunidad', 'apex-testimonios', 'Personas que confían en nosotros']
+])('el enlace %s apunta a su seccion y cierra el menu movil', (label, id, sectionName) => {
   render(<ApexLandingPage />);
   fireEvent.click(screen.getByRole('button', { name: 'Abrir menú' }));
-  const link = screen.getByRole('link', { name: 'Preguntas' });
-  expect(link).toHaveAttribute('href', '#apex-preguntas');
-  expect(screen.getByRole('region', { name: 'Preguntas frecuentes' })).toHaveAttribute('id', 'apex-preguntas');
+  const link = screen.getByRole('link', { name: label });
+  expect(link).toHaveAttribute('href', `#${id}`);
+  expect(screen.getByRole('region', { name: sectionName })).toHaveAttribute('id', id);
   fireEvent.click(link);
   expect(screen.getByRole('button', { name: 'Abrir menú' })).toHaveAttribute('aria-expanded', 'false');
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -130,8 +197,8 @@ test('muestra las seis soluciones entre las academias y la vista de la plataform
   const section = screen.getByRole('region', { name: 'Menos tareas. Más tiempo para hacer crecer tu club.' });
   const titles = within(section).getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent);
   expect(titles).toEqual(['Gestión de alumnos', 'Pagos y finanzas', 'Múltiples sedes', 'Documentos al instante', 'Reportes inteligentes', 'Control y seguridad']);
-  const trust = screen.getByRole('region', { name: 'La confianza se juega en equipo' });
-  const platform = screen.getByRole('region', { name: 'APEX en escritorio y móvil' });
+  const trust = screen.getByRole('region', { name: 'Academias que ya crecen con APEX' });
+  const platform = screen.getByRole('region', { name: 'Gestión de alumnos en APEX' });
   expect(trust.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(section.compareDocumentPosition(platform) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Abrir menú' }));
