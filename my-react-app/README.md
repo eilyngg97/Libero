@@ -33,6 +33,11 @@ desplegable permite cambiar su nombre y editar titulo, destinatario, cuerpo, not
 lugar de emision y cierre. Pulsa **Guardar configuracion de constancias** para
 persistir los cambios.
 
+Al salir de la configuración de constancias con cambios pendientes, se muestra
+el mismo aviso de alumnos: **Guardar**, **Salir sin guardar** o cerrar el aviso
+para seguir editando. Si el guardado falla, se conserva la edición y se muestra
+el error. Al cerrar o recargar la página se usa la confirmación del navegador.
+
 Los formatos nuevos incluyen este cierre predeterminado, que sigue siendo editable:
 "Esta constancia no será válida ni tendrá efecto legal alguno si carece de la firma
 autógrafa y el sello húmedo de la institución/academia." Los cierres ya guardados

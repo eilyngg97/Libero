@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useState, useRef } from 'react';
 import { useParams, useBlocker, useBeforeUnload } from 'react-router-dom';
-import { TextField, Typography, FormControl, InputLabel, Select, MenuItem, Paper, FormControlLabel, Autocomplete, Box, Switch, Snackbar, Alert, AlertTitle, CircularProgress, Button, IconButton, Dialog, DialogTitle, DialogContent, DialogActions } from '@mui/material';
+import { TextField, Typography, FormControl, InputLabel, Select, MenuItem, Paper, FormControlLabel, Autocomplete, Box, Switch, Snackbar, Alert, AlertTitle, CircularProgress, Button } from '@mui/material';
 import { OPCIONES_MENSUALIDAD } from './Alumnos';
 import CancelIcon from '@mui/icons-material/Cancel';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
-import CloseIcon from '@mui/icons-material/Close';
+import UnsavedChangesDialog from './UnsavedChangesDialog';
 import { mediaUrl } from '../utils/mediaUrl';
 import './Alumnos.css';
 import { Accordion, AccordionSummary, AccordionDetails, List, ListItem, ListItemText } from '@mui/material';
@@ -1538,84 +1538,22 @@ function AlumnoEditar({ locationState }) {
         onCancel={() => setCedulaCrop(null)}
         onConfirm={handleCedulaCropConfirm}
       />
-      <Dialog
+      <UnsavedChangesDialog
         open={blocker.state === 'blocked'}
-        onClose={operacionEnCurso ? undefined : () => blocker.reset()}
-        fullWidth
-        maxWidth="xs"
-        aria-labelledby="cambios-pendientes-titulo"
-        aria-describedby="cambios-pendientes-descripcion"
-        PaperProps={{ sx: {
-          borderRadius: 4, m: 2, width: 'calc(100% - 32px)', overflow: 'hidden',
-          boxShadow: '0 24px 64px rgba(15, 23, 42, 0.24)'
-        } }}
-      >
-        <DialogTitle component="div" sx={{
-          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-          gap: 1.5, px: 2.5, pt: 2.5, pb: 1.5
-        }}>
-          <Typography component="h2" id="cambios-pendientes-titulo" sx={{
-            fontSize: 20, fontWeight: 800, color: '#0f172a', lineHeight: 1.3
-          }}>
-            Cambios sin guardar
-          </Typography>
-          <IconButton
-            aria-label="Cerrar y seguir editando"
-            disabled={operacionEnCurso}
-            onClick={() => blocker.reset()}
-            sx={{
-              width: 40, height: 40, flexShrink: 0, bgcolor: '#f1f5f9', color: '#64748b',
-              '&:hover': { bgcolor: '#e2e8f0', color: '#0f172a' }
-            }}
-          >
-            <CloseIcon fontSize="small" />
-          </IconButton>
-        </DialogTitle>
-        <DialogContent sx={{ px: 2.5, pb: 2.5 }}>
-          <Typography id="cambios-pendientes-descripcion" sx={{ color: '#64748b', fontSize: 15, lineHeight: 1.7 }}>
-            {operacionEnCurso
-              ? 'Espera a que termine el guardado antes de salir.'
-              : 'Si sales ahora, perderás los cambios pendientes. Puedes guardarlos antes de continuar.'}
-          </Typography>
-          {(error || fotoError) && <Alert severity="error" sx={{ mt: 2 }}>{fotoError || error}</Alert>}
-        </DialogContent>
-        <DialogActions disableSpacing sx={{
-          display: 'grid', gridTemplateColumns: 'minmax(0, 1.3fr) minmax(0, 1fr)',
-          gap: 1.5, px: 2.5, py: 2, bgcolor: '#f8fafc', borderTop: '1px solid #e2e8f0'
-        }}>
-          <Button
-            variant="outlined"
-            disabled={operacionEnCurso}
-            onClick={() => blocker.proceed()}
-            sx={{
-              minHeight: 44, px: 1, borderRadius: 2, textTransform: 'none', fontSize: 13,
-              fontWeight: 700, color: '#475569', borderColor: '#cbd5e1',
-              '&:hover': { borderColor: '#94a3b8', bgcolor: '#f1f5f9' }
-            }}
-          >
-            Salir sin guardar
-          </Button>
-          <Button
-            variant="contained"
-            disabled={operacionEnCurso}
-            disableElevation
-            sx={{
-              minHeight: 44, px: 1, borderRadius: 2, textTransform: 'none', fontWeight: 700,
-              bgcolor: '#171b4b', '&:hover': { bgcolor: '#242960' }
-            }}
-            onClick={() => {
-              if (!formRef.current.checkValidity()) {
-                blocker.reset();
-                formRef.current.reportValidity();
-                return;
-              }
-              formRef.current.requestSubmit();
-            }}
-          >
-            {guardando ? 'Guardando...' : 'Guardar'}
-          </Button>
-        </DialogActions>
-      </Dialog>
+        busy={operacionEnCurso}
+        saving={guardando}
+        error={fotoError || error}
+        onCancel={() => blocker.reset()}
+        onDiscard={() => blocker.proceed()}
+        onSave={() => {
+          if (!formRef.current.checkValidity()) {
+            blocker.reset();
+            formRef.current.reportValidity();
+            return;
+          }
+          formRef.current.requestSubmit();
+        }}
+      />
     </Box>
   );
 }
