@@ -87,12 +87,50 @@ test('consulta sesiones de la sede seleccionada y muestra resumen', async () => 
   expect(screen.getByText('2 alumnos')).toBeInTheDocument();
   expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('sede=sede-a'), expect.any(Object));
   const pasarLista = screen.getByRole('button', { name: 'Pasar lista' });
-  expect(pasarLista).toHaveStyle({ width: '100%', minHeight: '44px', backgroundColor: '#374151', color: '#fff', fontSize: '14px' });
+  expect(pasarLista).toHaveStyle({ width: '100%', minHeight: '44px', backgroundColor: '#0B0F2A', color: '#fff', fontSize: '14px' });
   expect(within(pasarLista).getByTestId('EventAvailableIcon')).toBeInTheDocument();
   expect(screen.getAllByText('Sin tomar')).toHaveLength(1);
   fireEvent.click(pasarLista);
   expect(await screen.findByRole('dialog')).toBeInTheDocument();
 });
+test('resumen del dia cuenta convocatorias y pendientes reales y se actualiza al cambiar de fecha', async () => {
+  const implementation = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options) => {
+    if (url.includes('/sesiones')) return { ok: true, json: async () => ({ sesiones: url.includes(`fecha=${fecha}`) ? [
+      sesion,
+      { ...sesion, grupo: 'grupo-b', nombre: 'Intermedio', tomada: true, total: 4, presentes: 1, sin_marcar: 1 },
+      { ...sesion, grupo: 'grupo-c', nombre: 'Avanzado', tomada: true, total: 3, presentes: 1, sin_marcar: 0 }
+    ] : [], hoy: fecha }) };
+    return implementation(url, options);
+  });
+  mount();
+  const resumen = within(await screen.findByRole('complementary', { name: 'Resumen del día' }));
+  expect(resumen.getByText('3 sesiones')).toBeInTheDocument();
+  expect(resumen.getByText('9', { exact: true })).toBeInTheDocument();
+  expect(resumen.getByText('3', { exact: true })).toBeInTheDocument();
+  expect(resumen.getByText('Un deportista puede estar convocado a más de una sesión.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Dia siguiente' }));
+  expect(await screen.findByText('No hay sesiones programadas para esta fecha.')).toBeInTheDocument();
+  const resumenVacio = within(screen.getByRole('complementary', { name: 'Resumen del día' }));
+  expect(resumenVacio.getByText('0 sesiones')).toBeInTheDocument();
+  expect(resumenVacio.getAllByText('0', { exact: true })).toHaveLength(2);
+  expect(screen.queryByRole('article')).not.toBeInTheDocument();
+});
+
+test.each([
+  [undefined, 'No disponible'],
+  [[{ estado: 'ausente' }, { estado: 'justificado' }, { estado: '' }], '1']
+])('resumen no presupone que una lista guardada este completa sin conteo de pendientes %j', async (registros, esperado) => {
+  const implementation = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options) => {
+    if (url.includes('/sesiones')) return { ok: true, json: async () => ({ sesiones: [{ ...sesion, tomada: true, total: 3, registros }], hoy: fecha }) };
+    return implementation(url, options);
+  });
+  mount();
+  const resumen = within(await screen.findByRole('complementary', { name: 'Resumen del día' }));
+  expect(resumen.getByText(esperado, { exact: true })).toBeInTheDocument();
+});
+
 test.each([
   [{ fecha: '2099-01-01' }, true, 'No puedes pasar lista en una fecha futura.'],
   [{ total: 0 }, true, 'No hay alumnos activos en las categorias de este grupo.'],
@@ -115,32 +153,33 @@ test.each([
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   expect(global.fetch).not.toHaveBeenCalledWith(expect.stringContaining('/lista/'), expect.any(Object));
 });
-test('mantiene las pestanas grises al cambiar de vista aunque el tema sea morado', async () => {
+test('mantiene el acento naranja en las pestanas al cambiar de vista aunque el tema sea morado', async () => {
   render(<ThemeProvider theme={createTheme({ palette: { primary: { main: '#9c27b0' } } })}><MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><Asistencias /></MemoryRouter></ThemeProvider>);
   expect(await screen.findByText('Iniciacion')).toBeInTheDocument();
   const sesiones = screen.getByRole('tab', { name: 'Sesiones' });
   const grupos = screen.getByRole('tab', { name: 'Grupos de entrenamiento' });
-  expect(sesiones).toHaveStyle({ color: '#374151' });
-  expect(grupos).toHaveStyle({ color: '#6b7280' });
-  expect(screen.getByRole('tab', { name: 'Historial' })).toHaveStyle({ color: '#6b7280' });
+  expect(sesiones).toHaveStyle({ color: '#9a3412', backgroundColor: '#fff' });
+  expect(grupos).toHaveStyle({ color: '#64748b' });
+  expect(screen.getByRole('tab', { name: 'Historial' })).toHaveStyle({ color: '#64748b' });
   fireEvent.click(grupos);
   expect(await screen.findByText('No hay grupos de entrenamiento en esta sede.')).toBeInTheDocument();
   expect(grupos).toHaveAttribute('aria-selected', 'true');
-  expect(grupos).toHaveStyle({ color: '#374151' });
-  expect(sesiones).toHaveStyle({ color: '#6b7280' });
+  expect(grupos).toHaveStyle({ color: '#9a3412', backgroundColor: '#fff' });
+  expect(sesiones).toHaveStyle({ color: '#64748b' });
 });
-test('mantiene el estandar gris en los botones superiores y conserva la navegacion', async () => {
+test('mantiene los acentos del portal en los botones superiores y conserva la navegacion', async () => {
   render(<ThemeProvider theme={createTheme({ palette: { primary: { main: '#9c27b0' } } })}><MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><Asistencias /></MemoryRouter></ThemeProvider>);
   expect(await screen.findByText('Iniciacion')).toBeInTheDocument();
-  for (const nombre of ['Hoy', 'Configurar grupos', 'Historial']) {
-    expect(screen.getByRole('button', { name: nombre, exact: true })).toHaveStyle({ color: '#475569', borderColor: '#94a3b8', backgroundColor: '#fff', minHeight: '36px' });
+  for (const nombre of ['Configurar grupos', 'Historial']) {
+    expect(screen.getByRole('button', { name: nombre, exact: true })).toHaveStyle({ color: '#0B0F2A', borderColor: '#e2e8f0', backgroundColor: '#fff', minHeight: '40px' });
   }
+  expect(screen.getByRole('button', { name: 'Hoy', exact: true })).toHaveStyle({ color: '#9a3412', borderColor: '#e2e8f0', backgroundColor: '#fff', minHeight: '40px' });
   fireEvent.click(screen.getByRole('button', { name: 'Configurar grupos' }));
   expect(await screen.findByText('No hay grupos de entrenamiento en esta sede.')).toBeInTheDocument();
   expect(screen.getByRole('tab', { name: 'Grupos de entrenamiento' })).toHaveAttribute('aria-selected', 'true');
   fireEvent.click(screen.getByRole('button', { name: 'Historial', exact: true }));
   expect(screen.getByRole('tab', { name: 'Historial' })).toHaveAttribute('aria-selected', 'true');
-  expect(screen.getByRole('button', { name: 'Sesiones', exact: true })).toHaveStyle({ color: '#475569', borderColor: '#94a3b8', backgroundColor: '#fff' });
+  expect(screen.getByRole('button', { name: 'Sesiones', exact: true })).toHaveStyle({ color: '#0B0F2A', borderColor: '#e2e8f0', backgroundColor: '#fff' });
   fireEvent.click(screen.getByRole('button', { name: 'Sesiones', exact: true }));
   expect(await screen.findByText('Iniciacion')).toBeInTheDocument();
   expect(screen.getByRole('tab', { name: 'Sesiones' })).toHaveAttribute('aria-selected', 'true');
@@ -158,6 +197,25 @@ test('desktop muestra foto del atleta e iniciales cuando no hay foto', async () 
   expect(dialog.getByText('MR')).toBeInTheDocument();
   expect(dialog.getByRole('button', { name: 'Cancelar' })).toBeEnabled();
   expect(dialog.getByRole('button', { name: 'Guardar asistencia' })).toBeDisabled();
+});
+
+test('desktop conserva el resumen completo al buscar y avisa cuando hay cambios pendientes', async () => {
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: 'Pasar lista' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Iniciacion', exact: true }));
+  const resumen = within(dialog.getByRole('region', { name: 'Resumen y busqueda de asistencia' }));
+  expect(dialog.getByText('Sin cambios pendientes.')).toBeInTheDocument();
+  fireEvent.change(resumen.getByRole('textbox', { name: 'Buscar alumno' }), { target: { value: 'Ana' } });
+  expect(dialog.getAllByRole('group')).toHaveLength(1);
+  expect(resumen.getByText('2 convocados')).toBeInTheDocument();
+  expect(resumen.getByText('2 sin marcar')).toBeInTheDocument();
+  fireEvent.change(dialog.getByRole('textbox', { name: 'Nota de Perez, Ana' }), { target: { value: 'Llega mas tarde' } });
+  expect(dialog.getByText('Tienes cambios sin guardar.')).toBeInTheDocument();
+  fireEvent.change(resumen.getByRole('textbox', { name: 'Buscar alumno' }), { target: { value: 'Sin coincidencias' } });
+  expect(dialog.getByText('No hay alumnos para mostrar.')).toBeInTheDocument();
+  expect(resumen.getByText('2 convocados')).toBeInTheDocument();
+  fireEvent.change(resumen.getByRole('textbox', { name: 'Buscar alumno' }), { target: { value: '' } });
+  expect(dialog.getByRole('textbox', { name: 'Nota de Perez, Ana' })).toHaveValue('Llega mas tarde');
 });
 
 test('desktop identifica los cuatro estados por color y actualiza la fila al cambiar el selector', async () => {

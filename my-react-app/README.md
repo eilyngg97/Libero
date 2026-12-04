@@ -133,6 +133,30 @@ actual. La mensualidad inicial se crea solo para el mes de inicio indicado,
 sin generar meses anteriores. La sede se selecciona antes de importar.
 Este cambio requiere actualizar el backend.
 
+## Control de asistencias
+
+La vista de sesiones organiza las tarjetas junto al resumen del dia en
+escritorio y las apila en pantallas pequenas, usando el azul marino del portal
+en la hora, el borde y la accion principal. La cabecera, las pestanas y la barra
+de fecha usan fondos blancos y bordes neutros; el naranja queda en iconos,
+texto e indicador de pestana, con tonos oscuros para mantener el contraste.
+Se conservan el calendario, las flechas y Hoy.
+
+El resumen suma convocatorias por sesion, no deportistas unicos. Los registros
+pendientes incluyen las listas sin tomar y los alumnos sin marcar de listas
+parciales; las ausencias y justificaciones ya registradas no son pendientes.
+Si una lista guardada llega sin conteo ni registros, se indica "No disponible"
+en lugar de asumir que esta completa.
+
+En escritorio, el modal de pasar lista mantiene visibles el resumen, la busqueda
+y las acciones de guardado mientras se desplazan las tarjetas de atletas. Los
+conteos corresponden al grupo completo, incluso al buscar. Cada tarjeta permite
+cambiar el estado y agregar una nota; el pie indica si hay cambios sin guardar.
+
+La vista movil conserva la cuadricula por categoria, el cambio de estado al
+tocar cada avatar y las observaciones al pulsar el nombre. Se mantienen los
+permisos de edicion y la confirmacion antes de descartar cambios.
+
 ## Available Scripts
 
 In the project directory, you can run:

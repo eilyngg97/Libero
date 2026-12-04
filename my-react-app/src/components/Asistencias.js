@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Autocomplete, Avatar, Box, Button, ButtonBase, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, MenuItem, Snackbar, Stack, Switch, Tab, TablePagination, Tabs, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material';
+import { Alert, Autocomplete, Avatar, Box, Button, ButtonBase, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, InputAdornment, MenuItem, Snackbar, Stack, Switch, Tab, TablePagination, Tabs, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import { useTheme } from '@mui/material/styles';
 import AddIcon from '@mui/icons-material/Add';
@@ -14,6 +14,12 @@ import TodayOutlinedIcon from '@mui/icons-material/TodayOutlined';
 import HistoryRoundedIcon from '@mui/icons-material/HistoryRounded';
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
+import GroupsOutlinedIcon from '@mui/icons-material/GroupsOutlined';
+import AccessTimeOutlinedIcon from '@mui/icons-material/AccessTimeOutlined';
+import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
+import LocationOnOutlinedIcon from '@mui/icons-material/LocationOnOutlined';
+import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
+import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import { useNavigate } from 'react-router-dom';
 import { useSede } from '../context/SedeContext';
 import { hasPermission } from '../utils/permissions';
@@ -22,8 +28,9 @@ import HistorialAsistencias from './HistorialAsistencias';
 
 const DIAS = ['Domingo', 'Lunes', 'Martes', 'Miercoles', 'Jueves', 'Viernes', 'Sabado'];
 const ESTADOS = { presente: 'Presente', ausente: 'Ausente', justificado: 'Justificado' };
-const ESTILO_PESTANA = { color: '#6b7280', '&.Mui-selected': { color: '#374151', fontWeight: 700 }, '&:hover': { bgcolor: '#f3f4f6' }, '&.Mui-focusVisible': { outline: '2px solid #6b7280', outlineOffset: -2 } };
-const ESTILO_BOTON_CABECERA = { minHeight: 36, borderRadius: 2, fontWeight: 700, color: '#475569', borderColor: '#94a3b8', bgcolor: '#fff', '&:hover': { color: '#475569', borderColor: '#64748b', bgcolor: '#fdfdfd' }, '&.Mui-focusVisible': { outline: '2px solid #6b7280', outlineOffset: 2 } };
+const ESTILO_PESTANA = { minHeight: 46, minWidth: 'auto', px: 1.5, fontSize: 11, fontWeight: 700, letterSpacing: 0.3, borderRadius: '8px 8px 0 0', color: '#64748b', '&.Mui-selected': { color: '#9a3412', bgcolor: '#fff' }, '&:hover': { bgcolor: '#f8fafc' }, '&.Mui-focusVisible': { outline: '2px solid #0B0F2A', outlineOffset: -2 } };
+const ESTILO_BOTON_CABECERA = { minHeight: 40, px: 1.75, borderRadius: 2, fontSize: 12, fontWeight: 700, color: '#0B0F2A', borderColor: '#e2e8f0', bgcolor: '#fff', boxShadow: '0 2px 3px rgba(15,23,42,.04)', '& .MuiButton-startIcon': { color: '#c2410c' }, '&:hover': { borderColor: '#cbd5e1', bgcolor: '#f8fafc' }, '&.Mui-focusVisible': { outline: '2px solid #0B0F2A', outlineOffset: 2 } };
+const ESTILO_FLECHA_FECHA = { width: 40, height: 40, color: '#9a3412', border: '1px solid #e2e8f0', bgcolor: '#fff', flexShrink: 0, '&:hover': { bgcolor: '#f8fafc' }, '&.Mui-focusVisible': { outline: '2px solid #0B0F2A', outlineOffset: 2 } };
 const COLORES_ESTADOS = {
   presente: { fondo: '#f0faf4', texto: '#17603b', borde: '#25834c', indicador: '#ddf7e9' },
   ausente: { fondo: '#fff3f4', texto: '#a32942', borde: '#cf435d', indicador: '#ffe7e7' },
@@ -327,18 +334,24 @@ function AsistenciasSede({ sede }) {
   const editable = canManage && lista?.fecha <= hoy;
   const pendientes = lista?.registros.filter(item => !item.estado).length || 0;
   const registrosVisibles = lista?.registros.filter(item => `${item.nombre} ${item.categoria}`.toLocaleLowerCase().includes(busqueda.toLocaleLowerCase())) || [];
+  const totalConvocados = sesiones.reduce((total, sesion) => total + sesion.total, 0);
+  const pendientesPorSesion = sesiones.map(sesion => sesion.tomada ? (sesion.sin_marcar ?? sesion.registros?.filter(item => !item.estado).length) : sesion.total);
+  const totalPendientes = pendientesPorSesion.every(Number.isFinite) ? pendientesPorSesion.reduce((total, cantidad) => total + cantidad, 0) : null;
 
   return (
     <Box sx={{ maxWidth: 1200, mx: 'auto', color: '#171a2b', '& button': { letterSpacing: 0 }, '& .MuiButton-root': { textTransform: 'none' } }}>
-      <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', md: 'center' }} gap={2} mb={2}>
-        <Box><Typography component="h1" sx={{ fontSize: 26, fontWeight: 800, lineHeight: 1.3 }}>Asistencias</Typography><Typography sx={{ color: '#747984', fontSize: 14 }}>{tab === 'sesiones' ? fechaTexto(fecha) : sede.nombre}</Typography></Box>
+      <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', md: 'center' }} gap={2.5} mb={3}>
+        <Box sx={{ minWidth: 0 }}>
+          <Typography sx={{ color: '#9a3412', fontSize: 12, fontWeight: 700, mb: 0.75, overflowWrap: 'anywhere' }}>{tab === 'sesiones' ? fechaTexto(fecha) : sede.nombre}</Typography>
+          <Typography component="h1" sx={{ color: '#0B0F2A', fontSize: { xs: 28, sm: 32 }, fontWeight: 800, lineHeight: 1.2 }}>Asistencias</Typography>
+          <Typography sx={{ color: '#64748b', fontSize: 13, mt: 1, lineHeight: 1.6 }}>Gestiona las sesiones y el registro diario de tus deportistas.</Typography>
+        </Box>
         <Stack direction="row" gap={1} flexWrap="wrap">
-          {tab === 'sesiones' && <Button variant="outlined" startIcon={<TodayOutlinedIcon />} onClick={() => setFecha(fechaHoy())} sx={ESTILO_BOTON_CABECERA}>Hoy</Button>}
-          {canManage && <Button variant="outlined" startIcon={<EventAvailableIcon />} onClick={() => setTab('grupos')} sx={ESTILO_BOTON_CABECERA}>Configurar grupos</Button>}
+          {canManage && <Button variant="outlined" startIcon={<SettingsOutlinedIcon />} onClick={() => setTab('grupos')} sx={ESTILO_BOTON_CABECERA}>Configurar grupos</Button>}
           <Button variant="outlined" startIcon={tab === 'historial' ? <EventAvailableIcon /> : <HistoryRoundedIcon />} onClick={() => setTab(tab === 'historial' ? 'sesiones' : 'historial')} sx={ESTILO_BOTON_CABECERA}>{tab === 'historial' ? 'Sesiones' : 'Historial'}</Button>
         </Stack>
       </Stack>
-      <Tabs value={tab} onChange={(_, value) => { setTab(value); setMensaje(''); }} variant="scrollable" sx={{ borderBottom: '1px solid #e8e8ee', mb: 2, '& .MuiTabs-indicator': { bgcolor: '#6b7280' } }}>
+      <Tabs value={tab} onChange={(_, value) => { setTab(value); setMensaje(''); }} variant="scrollable" allowScrollButtonsMobile sx={{ minHeight: 46, borderBottom: '1px solid #e2e8f0', mb: 3, '& .MuiTabs-indicator': { bgcolor: '#FF7A18', height: 3, borderRadius: '3px 3px 0 0' }, '& .MuiTabs-scrollButtons': { color: '#9a3412', width: 28 } }}>
         <Tab value="sesiones" label="Sesiones" sx={ESTILO_PESTANA} /><Tab value="grupos" label="Grupos de entrenamiento" sx={ESTILO_PESTANA} /><Tab value="historial" label="Historial" sx={ESTILO_PESTANA} />
       </Tabs>
       <Snackbar open={Boolean(mensaje)} autoHideDuration={5000} anchorOrigin={{ vertical: 'top', horizontal: esMovil ? 'center' : 'right' }} onClose={(_, reason) => { if (reason !== 'clickaway') setMensaje(''); }} sx={{ top: { xs: 'calc(env(safe-area-inset-top, 0px) + 16px)', sm: 24 }, left: { xs: 16, sm: 'auto' }, right: { xs: 16, sm: 24 }, width: { xs: 'auto', sm: 360 }, maxWidth: 'calc(100% - 32px)' }}>
@@ -348,10 +361,16 @@ function AsistenciasSede({ sede }) {
         </Alert>
       </Snackbar>
       {error && <Alert severity="error" sx={{ mb: 2 }} action={<Button color="inherit" onClick={() => setRevision(value => value + 1)}>Reintentar</Button>}>{error}</Alert>}
-      {tab === 'sesiones' && <Stack direction="row" gap={0.5} alignItems="center" mb={2}>
-        <Tooltip title="Dia anterior"><IconButton onClick={() => moverDia(-1)} aria-label="Dia anterior"><ChevronLeftIcon /></IconButton></Tooltip>
-        <TextField type="date" label="Fecha" size="small" value={fecha} onChange={event => { if (event.target.value) setFecha(event.target.value); }} InputLabelProps={{ shrink: true }} sx={{ width: 175 }} />
-        <Tooltip title="Dia siguiente"><IconButton onClick={() => moverDia(1)} aria-label="Dia siguiente"><ChevronRightIcon /></IconButton></Tooltip>
+      {tab === 'sesiones' && <Stack direction={{ xs: 'column', sm: 'row' }} gap={1.5} alignItems={{ xs: 'stretch', sm: 'center' }} justifyContent="space-between" sx={{ border: '1px solid #e2e8f0', borderRadius: 3, px: { xs: 1.5, sm: 2 }, py: 1.5, mb: 3, bgcolor: '#fff', boxShadow: '0 2px 4px rgba(15,23,42,.05)' }}>
+        <Stack direction="row" gap={0.75} alignItems="center" sx={{ minWidth: 0 }}>
+          <Tooltip title="Dia anterior"><IconButton onClick={() => moverDia(-1)} aria-label="Dia anterior" sx={ESTILO_FLECHA_FECHA}><ChevronLeftIcon /></IconButton></Tooltip>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, minWidth: 0, flex: { xs: 1, sm: 'none' }, bgcolor: '#fff', border: '1px solid #e2e8f0', borderRadius: 2.5, px: 1.5, py: 1 }}>
+            <Box sx={{ display: { xs: 'none', sm: 'grid' }, placeItems: 'center', width: 36, height: 36, flexShrink: 0, bgcolor: '#fff', borderRadius: 1.5, color: '#c2410c', boxShadow: '0 1px 3px rgba(15,23,42,.06)' }}><TodayOutlinedIcon sx={{ fontSize: 19 }} /></Box>
+            <TextField type="date" variant="standard" label="Fecha" size="small" value={fecha} onChange={event => { if (event.target.value) setFecha(event.target.value); }} InputLabelProps={{ shrink: true }} InputProps={{ disableUnderline: true }} sx={{ width: { sm: 165 }, flex: { xs: 1, sm: 'none' }, minWidth: 0, '& .MuiInputLabel-root': { color: '#9a3412', fontSize: 12, fontWeight: 700, letterSpacing: 0.7, textTransform: 'uppercase' }, '& .MuiInputLabel-root.Mui-focused': { color: '#9a3412' }, '& .MuiInputBase-root': { color: '#0B0F2A', fontSize: 14, fontWeight: 700 }, '& input': { minWidth: 0, py: 0.25 }, '&:focus-within': { outline: '2px solid #0B0F2A', outlineOffset: 4, borderRadius: 0.5 } }} />
+          </Box>
+          <Tooltip title="Dia siguiente"><IconButton onClick={() => moverDia(1)} aria-label="Dia siguiente" sx={ESTILO_FLECHA_FECHA}><ChevronRightIcon /></IconButton></Tooltip>
+        </Stack>
+        <Button variant="outlined" startIcon={<TodayOutlinedIcon />} onClick={() => setFecha(fechaHoy())} sx={{ ...ESTILO_BOTON_CABECERA, color: '#9a3412', boxShadow: 'none', alignSelf: { xs: 'flex-end', sm: 'center' } }}>Hoy</Button>
       </Stack>}
       {tab === 'grupos' && canManage && <Button variant="contained" startIcon={<AddIcon />} onClick={() => editarGrupo(nuevoGrupo())} sx={{ ...primary, mb: 2 }}>Nuevo grupo</Button>}
       {loading ? <Box role="status" sx={{ py: 6, textAlign: 'center' }}><CircularProgress size={28} /><Typography>Cargando...</Typography></Box> : !error && <>
@@ -368,29 +387,57 @@ function AsistenciasSede({ sede }) {
             </Box>)}
           </Box>
         </> : <>
-          {!sesiones.length && <Alert severity="info">No hay sesiones programadas para esta fecha.</Alert>}
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(3, minmax(0, 1fr))' }, gap: 2 }}>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 2fr) minmax(260px, 1fr)' }, alignItems: 'start', gap: 2.5 }}>
+          <Stack gap={2.5} sx={{ minWidth: 0 }}>
+            {!sesiones.length && <Alert severity="info">No hay sesiones programadas para esta fecha.</Alert>}
             {sesiones.map(sesion => {
               const estado = estadoSesion(sesion, hoy);
+              const [hora, periodo] = horaTexto(sesion.hora_inicio).split(' ');
               const motivoBloqueo = abriendo ? 'Se esta abriendo una lista. Espera un momento.'
                 : !sesion.tomada && !canManage ? 'No tienes permiso para registrar asistencias.'
                 : !sesion.tomada && sesion.fecha > hoy ? 'No puedes pasar lista en una fecha futura.'
                 : !sesion.tomada && !sesion.total ? 'No hay alumnos activos en las categorias de este grupo.' : '';
-              return <Box key={`${sesion.grupo}-${sesion.fecha}`} sx={{ border: '1px solid #e7e7ed', borderRadius: 2, p: 2, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1.2 }}>
-                <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1}><Typography sx={{ fontSize: 23, fontWeight: 800, lineHeight: 1.3 }}>{horaTexto(sesion.hora_inicio)}</Typography><Chip label={estado.texto} size="small" sx={{ fontSize: 11, fontWeight: 700, height: 22, bgcolor: estado.fondo, color: estado.color }} /></Stack>
-                <Typography component="h2" sx={{ fontSize: 16, fontWeight: 700, overflowWrap: 'anywhere' }}>{sesion.nombre}</Typography>
+              return <Box component="article" aria-label={`Sesion de ${sesion.nombre}`} key={`${sesion.grupo}-${sesion.fecha}`} sx={{ border: '1px solid #e2e8f0', borderTop: `4px solid ${sesion.tomada ? estado.color : '#0B0F2A'}`, borderRadius: 3, p: { xs: 2, sm: 3 }, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2.25, boxShadow: '0 2px 4px rgba(15,23,42,.04)' }}>
+                <Stack direction="row" alignItems="flex-start" gap={1.75}>
+                  <Box component="time" dateTime={sesion.hora_inicio} aria-label={`Hora de inicio: ${horaTexto(sesion.hora_inicio)}`} sx={{ minWidth: 64, flexShrink: 0, py: 1, px: 0.75, borderRadius: 2.5, bgcolor: '#0B0F2A', color: '#fff', textAlign: 'center' }}>
+                    <Typography component="span" sx={{ display: 'block', fontSize: 21, fontWeight: 800, lineHeight: 1.3 }}>{hora}</Typography>
+                    <Typography component="span" sx={{ display: 'block', fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, mt: 0.4, color: '#e2e8f0' }}>{periodo}</Typography>
+                  </Box>
+                  <Box sx={{ minWidth: 0, flex: 1, pt: 0.25 }}>
+                    <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap">
+                      <Typography component="h2" sx={{ fontSize: 17, fontWeight: 800, overflowWrap: 'anywhere', minWidth: 0 }}>{sesion.nombre}</Typography>
+                      <Chip label={estado.texto} size="small" sx={{ fontSize: 10, fontWeight: 700, height: 23, bgcolor: estado.fondo, color: estado.color }} />
+                    </Stack>
+                    <Typography sx={{ fontSize: 12, color: '#64748b', mt: 0.75 }}>Sesion de entrenamiento</Typography>
+                  </Box>
+                </Stack>
                 <Categorias categorias={sesion.categorias} />
-                <Typography sx={{ fontSize: 12, color: '#747984', overflowWrap: 'anywhere' }}>{[entrenadoresDelGrupo(sesion).join(', '), sesion.cancha, `${sesion.total} alumnos`].filter(Boolean).join(' · ')}</Typography>
-                <Stack gap={1.25} sx={{ borderTop: '1px solid #f0f0f3', pt: 1.5, mt: 'auto' }}>
+                <Stack gap={2} sx={{ borderTop: '1px solid #edf0f5', pt: 1.75, mt: 'auto' }}>
+                  <Stack direction="row" gap={2} flexWrap="wrap" sx={{ color: '#64748b' }}>
+                    <Stack direction="row" alignItems="center" gap={0.75}><GroupsOutlinedIcon sx={{ fontSize: 16 }} /><Typography sx={{ fontSize: 12 }}>{sesion.total} alumnos</Typography></Stack>
+                    {sesion.cancha && <Stack direction="row" alignItems="center" gap={0.75} sx={{ minWidth: 0 }}><LocationOnOutlinedIcon sx={{ fontSize: 16, flexShrink: 0 }} /><Typography sx={{ fontSize: 12, overflowWrap: 'anywhere', minWidth: 0 }}>{sesion.cancha}</Typography></Stack>}
+                    {entrenadoresDelGrupo(sesion).length > 0 && <Stack direction="row" alignItems="center" gap={0.75} sx={{ minWidth: 0 }}><PersonOutlineIcon sx={{ fontSize: 16, flexShrink: 0 }} /><Typography sx={{ fontSize: 12, overflowWrap: 'anywhere', minWidth: 0 }}>{entrenadoresDelGrupo(sesion).join(', ')}</Typography></Stack>}
+                  </Stack>
                   {sesion.tomada && <Typography sx={{ fontSize: 12, color: '#6b7280' }}>{sesion.presentes}/{sesion.total} presentes</Typography>}
                   <Tooltip title={motivoBloqueo} describeChild arrow enterTouchDelay={0} leaveTouchDelay={3000}>
                     <Box component="span" tabIndex={motivoBloqueo ? 0 : undefined} aria-label={motivoBloqueo ? `Motivo del bloqueo: ${motivoBloqueo}` : undefined} sx={{ display: 'block', width: '100%', borderRadius: 1.5, '&:focus-visible': { outline: '2px solid #6b7280', outlineOffset: 2 } }}>
-                      <Button variant="contained" disableElevation fullWidth startIcon={<EventAvailableIcon />} disabled={Boolean(motivoBloqueo)} onClick={() => abrirLista(sesion)} sx={{ minHeight: 44, px: 2, py: 1, borderRadius: 1.5, fontSize: 14, fontWeight: 700, textTransform: 'none', bgcolor: sesion.tomada ? '#f3f4f6' : '#374151', color: sesion.tomada ? '#374151' : '#fff', '&:hover': { bgcolor: sesion.tomada ? '#e5e7eb' : '#1f2937' }, '&.Mui-focusVisible': { outline: '2px solid #6b7280', outlineOffset: 2 }, '&.Mui-disabled': { bgcolor: '#e5e7eb', color: '#6b7280' } }}>{sesion.tomada ? (canManage ? 'Ver / editar' : 'Ver lista') : 'Pasar lista'}</Button>
+                      <Button variant="contained" disableElevation fullWidth startIcon={<EventAvailableIcon />} disabled={Boolean(motivoBloqueo)} onClick={() => abrirLista(sesion)} sx={{ minHeight: 44, px: 2, py: 1, borderRadius: 1.5, fontSize: 14, fontWeight: 700, textTransform: 'none', bgcolor: sesion.tomada ? '#eef0fa' : '#0B0F2A', color: sesion.tomada ? '#0B0F2A' : '#fff', '&:hover': { bgcolor: sesion.tomada ? '#e1e6f4' : '#131A47' }, '&.Mui-focusVisible': { outline: '2px solid #1E3A8A', outlineOffset: 2 }, '&.Mui-disabled': { bgcolor: '#e5e7eb', color: '#6b7280' } }}>{sesion.tomada ? (canManage ? 'Ver / editar' : 'Ver lista') : 'Pasar lista'}</Button>
                     </Box>
                   </Tooltip>
                 </Stack>
               </Box>;
             })}
+          </Stack>
+          <Box component="aside" aria-labelledby="asistencia-resumen-titulo" sx={{ minWidth: 0, border: '1px solid #e2e8f0', borderRadius: 3, p: { xs: 2, sm: 3 }, bgcolor: '#f8fafc' }}>
+            <Typography component="h2" id="asistencia-resumen-titulo" sx={{ fontSize: 11, fontWeight: 800, letterSpacing: 1.2, textTransform: 'uppercase', color: '#64748b', mb: 1 }}>Resumen del día</Typography>
+            <Typography sx={{ fontSize: 28, fontWeight: 800, lineHeight: 1.3, mb: 2.5 }}>{sesiones.length} {sesiones.length === 1 ? 'sesión' : 'sesiones'}</Typography>
+            <Box component="dl" sx={{ m: 0, display: 'grid', gap: 1.25 }}>
+              <Stack component="div" direction="row" justifyContent="space-between" alignItems="center" gap={1} sx={{ px: 1.75, py: 1.5, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#fff' }}><Typography component="dt" sx={{ fontSize: 12, color: '#64748b', fontWeight: 600 }}>Convocatorias</Typography><Typography component="dd" sx={{ m: 0, fontSize: 18, fontWeight: 800, color: '#374151' }}>{totalConvocados}</Typography></Stack>
+              <Stack component="div" direction="row" justifyContent="space-between" alignItems="center" gap={1} sx={{ px: 1.75, py: 1.5, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#fff' }}><Typography component="dt" sx={{ fontSize: 12, color: '#64748b', fontWeight: 600 }}>Por registrar</Typography><Typography component="dd" sx={{ m: 0, fontSize: totalPendientes === null ? 12 : 18, fontWeight: 800, color: '#374151' }}>{totalPendientes ?? 'No disponible'}</Typography></Stack>
+            </Box>
+            <Typography sx={{ fontSize: 12, color: '#64748b', lineHeight: 1.7, mt: 2 }}>Completa las listas para mantener actualizado el seguimiento de tus deportistas.</Typography>
+            {sesiones.length > 1 && <Typography sx={{ fontSize: 11, color: '#64748b', lineHeight: 1.6, mt: 1 }}>Un deportista puede estar convocado a más de una sesión.</Typography>}
+          </Box>
           </Box>
         </>}
       </>}
@@ -425,39 +472,61 @@ function AsistenciasSede({ sede }) {
         </Box>
       </Dialog>
 
-      <Dialog open={Boolean(lista)} onClose={cerrarDialogo} fullScreen={esMovil} fullWidth maxWidth="md" aria-labelledby="asistencia-lista-titulo" PaperProps={{ sx: esMovil ? { m: 0, width: '100%', height: '100dvh', maxHeight: '100dvh', borderRadius: 0 } : { borderRadius: 2 } }}>
+      <Dialog open={Boolean(lista)} onClose={cerrarDialogo} fullScreen={esMovil} fullWidth maxWidth="md" aria-labelledby="asistencia-lista-titulo" PaperProps={{ sx: esMovil ? { m: 0, width: '100%', height: '100dvh', maxHeight: '100dvh', borderRadius: 0 } : { m: 3, width: 'calc(100% - 48px)', maxWidth: 760, maxHeight: 'calc(100dvh - 48px)', borderRadius: 3, overflow: 'hidden', boxShadow: '0 24px 80px rgba(15,23,42,.24)' } }}>
         {esMovil ? <DialogTitle component="div" sx={{ px: 2, pt: 'max(12px, env(safe-area-inset-top))', pb: 1.5, borderBottom: '1px solid #efeff4' }}>
           <Stack direction="row" alignItems="center" gap={0.5} mb={0.5}><Tooltip title="Volver"><IconButton size="small" aria-label="Cerrar lista" disabled={saving} onClick={cerrarDialogo}><ChevronLeftIcon /></IconButton></Tooltip><Typography sx={{ fontSize: 12, color: '#777b87', overflowWrap: 'anywhere' }}>{lista?.nombre}{lista && ` · ${horaTexto(lista.hora_inicio)}`}</Typography></Stack>
           <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1}><Typography component="h2" id="asistencia-lista-titulo" sx={{ fontSize: 23, fontWeight: 800 }}>¿Quién faltó?</Typography><Typography aria-label={`${lista?.registros.filter(item => item.estado === 'presente').length || 0} de ${lista?.registros.length || 0} presentes`} sx={{ color: '#18796d', fontSize: 17, fontWeight: 800 }}>{lista?.registros.filter(item => item.estado === 'presente').length || 0}/{lista?.registros.length || 0}</Typography></Stack>
-        </DialogTitle> : <DialogTitle id="asistencia-lista-titulo" sx={{ pr: 6, bgcolor: '#201d58', color: '#fff', fontSize: 20, fontWeight: 700, overflowWrap: 'anywhere' }}>{lista?.nombre}<Typography component="span" display="block" sx={{ fontSize: 13, fontWeight: 400, mt: 0.5 }}>{lista && `${fechaTexto(lista.fecha)} · ${horaTexto(lista.hora_inicio)}`}</Typography><IconButton aria-label="Cerrar lista" disabled={saving} onClick={cerrarDialogo} sx={{ position: 'absolute', right: 8, top: 8, color: '#fff' }}><CloseIcon /></IconButton></DialogTitle>}
-        <DialogContent dividers={!esMovil} sx={{ px: { xs: 2, sm: 3 }, py: 2 }}>
-          {dialogError && <Alert severity="error" sx={{ mb: 2 }}>{dialogError}</Alert>}
-          {esMovil ? <ListaMovil registros={lista?.registros || []} categorias={lista?.categorias || []} editable={editable} saving={saving} cambiarRegistro={cambiarRegistro} /> : <>
-          <Stack direction="row" gap={1} flexWrap="wrap" mb={2}>{Object.entries(ESTADOS).map(([estado, label]) => <Chip key={estado} size="small" label={`${lista?.registros.filter(item => item.estado === estado).length || 0} ${label.toLowerCase()}s`} sx={{ bgcolor: COLORES_ESTADOS[estado].indicador, color: COLORES_ESTADOS[estado].texto, fontWeight: 700 }} />)}<Chip size="small" label={`${pendientes} sin marcar`} sx={{ bgcolor: COLORES_ESTADOS[''].indicador, color: COLORES_ESTADOS[''].texto, fontWeight: 700 }} /></Stack>
-          <Stack direction={{ xs: 'column', md: 'row' }} gap={1} mb={2}>
-            <TextField size="small" label="Buscar alumno" value={busqueda} onChange={event => setBusqueda(event.target.value)} sx={{ flex: 1 }} />
-            {editable && <Stack direction="row" alignItems="center" gap={0.5} flexWrap="wrap">
-              <Button disabled={saving} startIcon={<CheckIcon />} onClick={() => marcarTodos('presente')} sx={{ color: COLORES_ESTADOS.presente.texto, whiteSpace: 'nowrap' }}>Todos presentes</Button>
-              <Tooltip title="Desmarcar todos"><span><IconButton disabled={saving} aria-label="Desmarcar todos" onClick={() => marcarTodos('')} sx={{ color: COLORES_ESTADOS[''].texto }}><RestartAltIcon /></IconButton></span></Tooltip>
+        </DialogTitle> : <DialogTitle component="div" id="asistencia-lista-cabecera" sx={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 1.5, flexShrink: 0, px: 3, py: 2.5, pr: 8, bgcolor: '#202c50', color: '#fff', overflow: 'hidden', '&::after': { content: '""', position: 'absolute', width: 140, height: 140, right: -40, top: -70, border: '24px solid rgba(255,255,255,.035)', borderRadius: '50%', pointerEvents: 'none' } }}>
+          <Box sx={{ display: 'grid', placeItems: 'center', width: 44, height: 44, flexShrink: 0, borderRadius: 2, bgcolor: 'rgba(255,255,255,.1)' }}><GroupsOutlinedIcon aria-hidden="true" /></Box>
+          <Box sx={{ minWidth: 0 }}>
+            <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap">
+              <Typography component="h2" id="asistencia-lista-titulo" sx={{ fontSize: 20, fontWeight: 800, lineHeight: 1.3, overflowWrap: 'anywhere' }}>{lista?.nombre}</Typography>
+              <Chip size="small" label="Entrenamiento" sx={{ height: 22, bgcolor: 'rgba(255,255,255,.1)', color: '#dce4f6', fontSize: 10, fontWeight: 700, textTransform: 'uppercase' }} />
+            </Stack>
+            <Stack direction="row" alignItems="flex-start" gap={0.75} sx={{ mt: 0.75, color: '#c4cee4' }}><AccessTimeOutlinedIcon aria-hidden="true" sx={{ fontSize: 14, mt: 0.25, flexShrink: 0 }} /><Typography sx={{ fontSize: 12, lineHeight: 1.5 }}>{lista && `${fechaTexto(lista.fecha)} · ${horaTexto(lista.hora_inicio)}`}</Typography></Stack>
+          </Box>
+          <IconButton aria-label="Cerrar lista" disabled={saving} onClick={cerrarDialogo} sx={{ position: 'absolute', right: 12, top: 14, width: 44, height: 44, color: '#dce4f6', zIndex: 1, '&:hover': { bgcolor: 'rgba(255,255,255,.1)' } }}><CloseIcon sx={{ fontSize: 20 }} /></IconButton>
+        </DialogTitle>}
+        {!esMovil && <Box component="section" aria-label="Resumen y busqueda de asistencia" sx={{ flexShrink: 0, px: 3, py: 2, bgcolor: '#fff', borderBottom: '1px solid #e8edf5' }}>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1} flexWrap="wrap" mb={1.5}>
+            <Stack direction="row" gap={0.75} flexWrap="wrap">
+              {Object.entries(ESTADOS).map(([estado, label]) => {
+                const cantidad = lista?.registros.filter(item => item.estado === estado).length || 0;
+                return <Chip key={estado} size="small" label={`${cantidad} ${label.toLowerCase()}${cantidad === 1 ? '' : 's'}`} sx={{ height: 25, border: `1px solid ${COLORES_ESTADOS[estado].indicador}`, bgcolor: COLORES_ESTADOS[estado].fondo, color: COLORES_ESTADOS[estado].texto, fontSize: 11, fontWeight: 700 }} />;
+              })}
+              <Chip size="small" label={`${pendientes} sin marcar`} sx={{ height: 25, bgcolor: COLORES_ESTADOS[''].indicador, color: COLORES_ESTADOS[''].texto, fontSize: 11, fontWeight: 700 }} />
+            </Stack>
+            <Typography sx={{ fontSize: 12, color: '#64748b' }}>{lista?.registros.length || 0} convocados</Typography>
+          </Stack>
+          <Stack direction={{ xs: 'column', sm: 'row' }} gap={1} alignItems={{ sm: 'center' }}>
+            <TextField size="small" placeholder="Buscar deportista..." value={busqueda} onChange={event => setBusqueda(event.target.value)} inputProps={{ 'aria-label': 'Buscar alumno' }} InputProps={{ startAdornment: <InputAdornment position="start"><SearchOutlinedIcon sx={{ fontSize: 18, color: '#94a3b8' }} /></InputAdornment> }} sx={{ flex: 1, minWidth: 0, '& .MuiOutlinedInput-root': { bgcolor: '#f7f9fc', borderRadius: 2, fontSize: 13, '& fieldset': { borderColor: '#e1e7f0' } } }} />
+            {editable && <Stack direction="row" alignItems="center" gap={0.5}>
+              <Button disabled={saving} startIcon={<CheckIcon sx={{ fontSize: 17 }} />} onClick={() => marcarTodos('presente')} sx={{ minHeight: 40, px: 1.5, border: '1px solid #b8e4ce', borderRadius: 2, bgcolor: '#effbf5', color: COLORES_ESTADOS.presente.texto, fontSize: 12, fontWeight: 700, whiteSpace: 'nowrap', textTransform: 'none', '&:hover': { bgcolor: '#ddf7e9' } }}>Todos presentes</Button>
+              <Tooltip title="Desmarcar todos"><span><IconButton disabled={saving} aria-label="Desmarcar todos" onClick={() => marcarTodos('')} sx={{ width: 40, height: 40, color: COLORES_ESTADOS[''].texto }}><RestartAltIcon sx={{ fontSize: 20 }} /></IconButton></span></Tooltip>
             </Stack>}
           </Stack>
+        </Box>}
+        <DialogContent sx={{ minHeight: 0, px: 2, py: 2, bgcolor: esMovil ? '#fff' : '#f7f9fc', scrollbarGutter: 'stable', '&:first-of-type': { pt: 2 } }}>
+          {dialogError && <Alert severity="error" sx={{ mb: 2 }}>{dialogError}</Alert>}
+          {esMovil ? <ListaMovil registros={lista?.registros || []} categorias={lista?.categorias || []} editable={editable} saving={saving} cambiarRegistro={cambiarRegistro} /> : <>
           {registrosVisibles.map(item => {
             const colores = COLORES_ESTADOS[item.estado] || COLORES_ESTADOS[''];
-            return <Box key={item.alumno} role="group" aria-label={`${item.nombre}: ${ESTADOS[item.estado] || 'Sin marcar'}`} sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(0, 1fr) 150px' }, gap: 1, p: 1.5, mb: 1, bgcolor: colores.fondo, borderLeft: `3px solid ${colores.borde}`, borderBottom: '1px solid #ededf1' }}>
+            return <Box key={item.alumno} role="group" aria-label={`${item.nombre}: ${ESTADOS[item.estado] || 'Sin marcar'}`} sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(0, 1fr) 150px' }, alignItems: 'center', gap: 1.25, p: 1.5, mb: 1.25, bgcolor: colores.fondo, border: '1px solid #e0e6f0', borderLeft: `3px solid ${colores.borde}`, borderRadius: 2, boxShadow: '0 1px 2px rgba(15,23,42,.025)' }}>
             <Stack direction="row" alignItems="center" gap={1.5} sx={{ minWidth: 0 }}>
               <Avatar src={mediaUrl(item.foto) || undefined} alt={`Foto de ${item.nombre}`} sx={{ width: 44, height: 44, flexShrink: 0, bgcolor: '#ededff', color: '#4643bd', fontSize: 16, fontWeight: 800 }}>{nombreMovil(item.nombre).split(/\s+/).filter(Boolean).map(value => value[0]).slice(0, 2).join('').toUpperCase()}</Avatar>
               <Box sx={{ minWidth: 0 }}><Typography sx={{ fontWeight: 700, fontSize: 14, overflowWrap: 'anywhere' }}>{item.nombre}</Typography><Typography sx={{ fontSize: 12, color: '#747984' }}>{item.categoria}</Typography></Box>
             </Stack>
-            <TextField select size="small" label={`Estado de ${item.nombre}`} value={item.estado} disabled={!editable || saving} onChange={event => cambiarRegistro(item.alumno, { estado: event.target.value })} SelectProps={{ displayEmpty: true }} InputLabelProps={{ shrink: true }} sx={{ '& .MuiOutlinedInput-root': { bgcolor: '#fff', color: colores.texto, fontWeight: 700, '& fieldset': { borderColor: colores.borde }, '&:hover fieldset': { borderColor: colores.borde }, '&.Mui-focused fieldset': { borderColor: colores.borde }, '&.Mui-disabled fieldset': { borderColor: colores.borde } }, '& .MuiInputLabel-root, & .MuiSelect-icon': { color: colores.texto }, '& .MuiSelect-select.Mui-disabled': { WebkitTextFillColor: colores.texto } }}>{[['', 'Sin marcar'], ...Object.entries(ESTADOS)].map(([value, label]) => <MenuItem key={value} value={value}><Box component="span" aria-hidden="true" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: COLORES_ESTADOS[value].borde, mr: 1, flexShrink: 0 }} />{label}</MenuItem>)}</TextField>
-            <TextField size="small" label={`Nota de ${item.nombre}`} placeholder="Observacion (opcional)" value={item.observacion} disabled={!editable || saving} onChange={event => cambiarRegistro(item.alumno, { observacion: event.target.value })} inputProps={{ maxLength: 300 }} sx={{ gridColumn: '1 / -1', '& .MuiOutlinedInput-root': { bgcolor: '#fff' } }} />
+            <TextField select size="small" value={item.estado} disabled={!editable || saving} onChange={event => cambiarRegistro(item.alumno, { estado: event.target.value })} SelectProps={{ displayEmpty: true, SelectDisplayProps: { 'aria-label': `Estado de ${item.nombre}` } }} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5, bgcolor: '#fff', color: colores.texto, fontSize: 12, fontWeight: 700, '& fieldset': { borderColor: colores.borde }, '&:hover fieldset': { borderColor: colores.borde }, '&.Mui-focused fieldset': { borderColor: colores.borde }, '&.Mui-disabled fieldset': { borderColor: colores.borde } }, '& .MuiSelect-icon': { color: colores.texto }, '& .MuiSelect-select.Mui-disabled': { WebkitTextFillColor: colores.texto } }}>{[['', 'Sin marcar'], ...Object.entries(ESTADOS)].map(([value, label]) => <MenuItem key={value} value={value}><Box component="span" aria-hidden="true" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: COLORES_ESTADOS[value].borde, mr: 1, flexShrink: 0 }} />{label}</MenuItem>)}</TextField>
+            <TextField size="small" placeholder="Añadir una nota opcional" value={item.observacion} disabled={!editable || saving} onChange={event => cambiarRegistro(item.alumno, { observacion: event.target.value })} inputProps={{ maxLength: 300, 'aria-label': `Nota de ${item.nombre}` }} sx={{ gridColumn: '1 / -1', '& .MuiOutlinedInput-root': { borderRadius: 1.5, bgcolor: '#f0f3f8', fontSize: 12, '& fieldset': { borderColor: 'transparent' }, '&:hover fieldset': { borderColor: '#cbd5e1' }, '&.Mui-focused fieldset': { borderColor: '#9298a5' } } }} />
           </Box>;
           })}
           {!registrosVisibles.length && <Typography sx={{ color: '#747984', py: 2 }}>No hay alumnos para mostrar.</Typography>}
           </>}
         </DialogContent>
-        <DialogActions sx={{ px: { xs: 2, sm: 3 }, pt: esMovil ? 1.5 : 2, pb: esMovil ? 'max(16px, env(safe-area-inset-bottom))' : 2, flexWrap: 'wrap', gap: 1.25, bgcolor: esMovil ? '#fff' : '#fafafe', borderTop: esMovil ? '1px solid #efeff4' : undefined, '& > :not(style) ~ :not(style)': { ml: 0 } }}>
+        <DialogActions sx={{ flexShrink: 0, px: { xs: 2, sm: 3 }, pt: esMovil ? 1.5 : 2, pb: esMovil ? 'max(16px, env(safe-area-inset-bottom))' : 2, flexWrap: 'wrap', gap: 1.25, bgcolor: '#fff', borderTop: '1px solid #e8edf5', '& > :not(style) ~ :not(style)': { ml: 0 } }}>
+          {!esMovil && <Typography aria-live="polite" sx={{ mr: 'auto', fontSize: 12, color: '#64748b', width: { xs: '100%', sm: 'auto' } }}>{editable ? saving ? 'Guardando asistencia...' : dirty ? 'Tienes cambios sin guardar.' : 'Sin cambios pendientes.' : 'Vista de solo lectura.'}</Typography>}
           {(!esMovil || !editable) && <Button variant="outlined" startIcon={<CloseIcon />} disabled={saving} onClick={cerrarDialogo} sx={{ minHeight: 42, minWidth: 112, px: 2.5, borderRadius: 1.5, fontSize: 14, fontWeight: 700, textTransform: 'none', color: '#4b4d60', borderColor: '#d8dae4', bgcolor: '#fff', '&:hover': { bgcolor: '#f4f4f8', borderColor: '#a6a7ba' } }}>{editable ? 'Cancelar' : 'Cerrar'}</Button>}
-          {editable && <Button variant={esMovil ? 'text' : 'contained'} disableElevation fullWidth={esMovil} startIcon={esMovil ? undefined : saving ? <CircularProgress size={16} color="inherit" /> : <SaveOutlinedIcon />} disabled={saving || !lista?.registros.length || !dirty} onClick={guardarLista} sx={esMovil ? { minHeight: 48, borderRadius: 8, background: 'linear-gradient(100deg, #ed3885 0%, #ff7914 100%)', color: '#fff', fontSize: 15, fontWeight: 700, textTransform: 'none', '&:hover': { background: 'linear-gradient(100deg, #dc2774 0%, #ef6904 100%)' }, '&.Mui-disabled': { background: '#ededf2', color: '#8a8b97' } } : { ...primary, minHeight: 42, minWidth: 184, px: 2.5, borderRadius: 1.5, fontSize: 14, fontWeight: 700, textTransform: 'none', '&.Mui-disabled': { bgcolor: '#e8e8f0', color: '#7b7c8e' } }}>{saving ? 'Guardando...' : 'Guardar asistencia'}</Button>}
+          {editable && <Button variant={esMovil ? 'text' : 'contained'} disableElevation fullWidth={esMovil} startIcon={esMovil ? undefined : saving ? <CircularProgress size={16} color="inherit" /> : <SaveOutlinedIcon />} disabled={saving || !lista?.registros.length || !dirty} onClick={guardarLista} sx={esMovil ? { minHeight: 48, borderRadius: 8, background: 'linear-gradient(100deg, #ed3885 0%, #ff7914 100%)', color: '#fff', fontSize: 15, fontWeight: 700, textTransform: 'none', '&:hover': { background: 'linear-gradient(100deg, #dc2774 0%, #ef6904 100%)' }, '&.Mui-disabled': { background: '#ededf2', color: '#8a8b97' } } : { bgcolor: '#e85724', color: '#fff', '&:hover': { bgcolor: '#cc4516' }, minHeight: 42, minWidth: 184, px: 2.5, borderRadius: 1.5, fontSize: 14, fontWeight: 700, textTransform: 'none', '&.Mui-disabled': { bgcolor: '#e8e8f0', color: '#7b7c8e' } }}>{saving ? 'Guardando...' : 'Guardar asistencia'}</Button>}
         </DialogActions>
       </Dialog>
       <Dialog open={confirmarSalida} onClose={() => setConfirmarSalida(false)} fullWidth maxWidth="xs" aria-labelledby="asistencia-salida-titulo" aria-describedby="asistencia-salida-descripcion" PaperProps={{ role: 'alertdialog', sx: { borderRadius: 2, m: 2, width: 'calc(100% - 32px)' } }}>
