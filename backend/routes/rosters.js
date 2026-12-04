@@ -53,6 +53,7 @@ router.patch('/template', authMiddleware, permisoMiddleware('rosters.manage'), r
 router.post('/template/logos', authMiddleware, permisoMiddleware('rosters.manage'), uploadRosterLogo.single('logo'), rosterController.subirLogoPlantillaRoster);
 router.get('/:id/documento', authMiddleware, permisoMiddleware('rosters.view'), rosterController.obtenerDocumentoRoster);
 router.patch('/:id/documento', authMiddleware, permisoMiddleware('rosters.manage'), rosterController.actualizarDocumentoRoster);
+router.patch('/:id/columnas-torneo', authMiddleware, permisoMiddleware('rosters.manage'), rosterController.actualizarColumnasTorneo);
 router.post('/:id/documento/logos', authMiddleware, permisoMiddleware('rosters.manage'), uploadRosterLogo.single('logo'), rosterController.subirLogoDocumentoRoster);
 router.get('/:id/pdf', authMiddleware, permisoMiddleware('rosters.view'), rosterController.exportarRosterPdf);
 router.get('/:id/doc', authMiddleware, permisoMiddleware('rosters.view'), rosterController.exportarRosterDoc);

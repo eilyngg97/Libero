@@ -1,8 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Rnd } from 'react-rnd';
+import { DndContext, KeyboardSensor, MouseSensor, TouchSensor, closestCenter, useSensor, useSensors } from '@dnd-kit/core';
+import { SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import {
   Alert,
   Autocomplete,
+  Checkbox,
+  FormControlLabel,
   Box,
   Button,
   Chip,
@@ -26,6 +31,7 @@ import AccordionDetails from '@mui/material/AccordionDetails';
 import AccordionSummary from '@mui/material/AccordionSummary';
 import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
+import DragIndicatorIcon from '@mui/icons-material/DragIndicator';
 import ArrowForwardRoundedIcon from '@mui/icons-material/ArrowForwardRounded';
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
@@ -38,6 +44,7 @@ import PictureAsPdfOutlinedIcon from '@mui/icons-material/PictureAsPdfOutlined';
 import SaveOutlinedIcon from '@mui/icons-material/SaveOutlined';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { mediaUrl } from '../utils/mediaUrl';
+import { hasPermission } from '../utils/permissions';
 import useTenantCategorias, { combinarCategoriasTenant } from '../hooks/useTenantCategorias';
 import RosterBeachNumbers from './RosterBeachNumbers';
 
@@ -54,6 +61,18 @@ const EMPTY_FIELDS = {
 };
 
 const DOCUMENT_FOOTER = 'Documento generado por Apex - sistema deportivo 2026';
+
+const COLUMN_DRAG_ACCESSIBILITY = {
+  screenReaderInstructions: {
+    draggable: 'Pulsa Espacio para seleccionar una columna, las flechas para moverla, Espacio para soltarla o Escape para cancelar.'
+  },
+  announcements: {
+    onDragStart: ({ active }) => `Has seleccionado ${active.data.current.label}.`,
+    onDragOver: ({ over }) => over ? `Nueva posición: ${over.data.current.sortable.index + 1}.` : 'Fuera de la lista.',
+    onDragEnd: ({ active, over }) => over ? `${active.data.current.label} en la posición ${over.data.current.sortable.index + 1}.` : 'Movimiento cancelado.',
+    onDragCancel: () => 'Movimiento cancelado.'
+  }
+};
 
 const EMPTY_LOAN = {
   nombres: '',
@@ -77,6 +96,14 @@ function normalizeDocumentFields(fields = {}) {
     .map((value) => String(value || '').trim())
     .filter(Boolean);
   return { ...EMPTY_FIELDS, ...fields, asistente: asistentes[0] || '', asistentes };
+}
+
+function readTournamentColumns(config) {
+  if (!config || !Array.isArray(config.disponibles) || !Array.isArray(config.visibles) || !Number.isSafeInteger(config.version)) {
+    throw new Error('No se pudo cargar el formato de columnas. Actualiza el backend y recarga el editor.');
+  }
+  const keys = [...config.visibles, ...config.disponibles.map(column => column.key).filter(key => !config.visibles.includes(key))];
+  return keys.map(key => ({ ...config.disponibles.find(column => column.key === key), visible: config.visibles.includes(key) }));
 }
 
 function formatRosterDate(value) {
@@ -113,12 +140,48 @@ function getRosterPlayers(roster) {
   return [...alumnos, ...prestamos].sort(compareRosterJerseyNumbers);
 }
 
+function SortableRosterColumn({ column, disabled, children }) {
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: column.key, disabled, data: { label: column.label.replace(/\n/g, ' ') } });
+
+  return (
+    <Stack component="li" ref={setNodeRef} direction="row" alignItems="center" gap={0.5} sx={{
+      border: '1px solid', borderColor: isDragging ? '#0B0F2A' : '#e2e8f0',
+      borderRadius: 1.5, px: 1, py: 0.5, bgcolor: '#fff',
+      position: 'relative', zIndex: isDragging ? 2 : 'auto',
+      boxShadow: isDragging ? '0 8px 24px rgba(15, 23, 42, 0.14)' : 'none',
+      transform: CSS.Transform.toString(transform), transition
+    }}>
+      {children}
+      <Tooltip title="Arrastra para cambiar el orden">
+        <span>
+          <IconButton
+            ref={setActivatorNodeRef}
+            {...attributes}
+            {...listeners}
+            size="small"
+            disabled={disabled}
+            aria-label={`Arrastrar ${column.label.replace(/\n/g, ' ')}`}
+            sx={{ color: '#667085', cursor: isDragging ? 'grabbing' : 'grab', touchAction: 'none' }}
+          >
+            <DragIndicatorIcon sx={{ fontSize: 20 }} />
+          </IconButton>
+        </span>
+      </Tooltip>
+    </Stack>
+  );
+}
+
 function RosterDocumentEditor() {
   const { torneoId, rosterId } = useParams();
   const navigate = useNavigate();
   const { categorias: categoriasTenant } = useTenantCategorias();
   const paperRef = useRef(null);
   const previewRef = useRef(null);
+  const columnDragSensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+  );
   const token = localStorage.getItem('token');
   const [roster, setRoster] = useState(null);
   const [template, setTemplate] = useState(null);
@@ -127,6 +190,12 @@ function RosterDocumentEditor() {
   const [selectedLogo, setSelectedLogo] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [columnas, setColumnas] = useState([]);
+  const [columnasPredeterminadas, setColumnasPredeterminadas] = useState([]);
+  const [columnasGuardadas, setColumnasGuardadas] = useState([]);
+  const [columnasVersion, setColumnasVersion] = useState(0);
+  const [savingColumns, setSavingColumns] = useState(false);
+  const canManageColumns = hasPermission('rosters.manage');
   const [uploading, setUploading] = useState(false);
   const [savingLoan, setSavingLoan] = useState(false);
   const [deletingLoan, setDeletingLoan] = useState('');
@@ -153,6 +222,10 @@ function RosterDocumentEditor() {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data?.error || 'No se pudo cargar el documento');
+      setColumnas(readTournamentColumns(data.columnas_torneo));
+      setColumnasPredeterminadas(data.columnas_torneo.disponibles);
+      setColumnasGuardadas(data.columnas_torneo.visibles);
+      setColumnasVersion(data.columnas_torneo.version);
       setRoster(data.roster);
       setTemplate(data.template);
       setDocumento({
@@ -237,9 +310,47 @@ function RosterDocumentEditor() {
     }));
   };
 
+  const columnasVisibles = columnas.filter(column => column.visible);
+  const columnasDirty = columnasVisibles.map(column => column.key).join('|') !== columnasGuardadas.join('|');
+
+  const saveColumns = async () => {
+    if (!columnasDirty) return true;
+    if (!canManageColumns) {
+      setNotice({ open: true, severity: 'error', message: 'No tienes permiso para modificar las columnas del torneo.' });
+      return false;
+    }
+    setSavingColumns(true);
+    try {
+      const response = await fetch(`${process.env.REACT_APP_API_URL}/api/rosters/${rosterId}/columnas-torneo`, {
+        method: 'PATCH',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ visibles: columnasVisibles.map(column => column.key), version: columnasVersion })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data?.error || 'No se pudieron guardar las columnas del torneo');
+      const next = readTournamentColumns(data.columnas_torneo);
+      setColumnas(next);
+      setColumnasGuardadas(data.columnas_torneo.visibles);
+      setColumnasVersion(data.columnas_torneo.version);
+      setNotice({ open: true, severity: 'success', message: 'Columnas guardadas para todos los rosters del torneo.' });
+      return true;
+    } catch (error) {
+      setNotice({ open: true, severity: 'error', message: error.message });
+      return false;
+    } finally {
+      setSavingColumns(false);
+    }
+  };
+
+  const moveColumn = ({ active, over }) => {
+    if (!over || active.id === over.id || !canManageColumns || saving || savingColumns) return;
+    setColumnas(current => arrayMove(current, current.findIndex(column => column.key === active.id), current.findIndex(column => column.key === over.id)));
+  };
+
   const saveDocument = async () => {
     setSaving(true);
     try {
+      if (!(await saveColumns())) return false;
       const response = await fetch(`${process.env.REACT_APP_API_URL}/api/rosters/${rosterId}/documento`, {
         method: 'PATCH',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -459,6 +570,9 @@ function RosterDocumentEditor() {
   if (loading) {
     return <Box sx={{ display: 'grid', placeItems: 'center', minHeight: 360 }}><CircularProgress size={30} /></Box>;
   }
+  if (!roster) {
+    return <Alert severity="error" action={<Button color="inherit" onClick={loadDocument}>Reintentar</Button>}>{notice.message || 'No se pudo cargar el documento del roster.'}</Alert>;
+  }
 
   const rosterPlayers = getRosterPlayers(roster);
   const inactivePlayers = rosterPlayers.filter((player) => (
@@ -517,33 +631,34 @@ function RosterDocumentEditor() {
     </Box>
   );
 
+  const pesoColumnas = columnasVisibles.reduce((sum, column) => sum + column.weight, 0);
   const renderRosterTable = (players, startIndex = 0, marginTop = 1.5) => (
     <Box component="table" sx={{ width: '100%', mt: marginTop, borderCollapse: 'collapse', tableLayout: 'fixed', fontFamily: 'Arial, sans-serif', fontSize: 9, '& th, & td': { border: '1px solid #252525', p: '4px', verticalAlign: 'middle' }, '& th': { bgcolor: '#5b9be6', color: '#111', fontWeight: 700, textAlign: 'center', lineHeight: 1.15 }, '& td': { height: 68 } }}>
-      <thead><tr><th style={{ width: 28 }}>N°</th><th>Nombres y Apellidos de la Atleta</th><th style={{ width: 72 }}>Cédula</th><th style={{ width: 82 }}>Fecha de<br />nacimiento</th><th style={{ width: 46 }}>Número<br />franela</th><th style={{ width: 68 }}>Foto</th><th style={{ width: 108 }}>Representante y teléfono</th><th style={{ width: 110 }}>Club de procedencia y fecha de cambio o préstamo</th></tr></thead>
+      <colgroup>{columnasVisibles.map(column => <col key={column.key} style={{ width: `${column.weight * 100 / pesoColumnas}%` }} />)}</colgroup>
+      <thead><tr>{columnasVisibles.map(column => <th key={column.key} style={{ whiteSpace: 'pre-line' }}>{column.label}</th>)}</tr></thead>
       <tbody>
-        {players.map((player, index) => (
-          <tr key={`${player.rowType}-${player._id}`}>
-            <td style={{ textAlign: 'center', fontWeight: 700 }}>{startIndex + index + 1}</td>
-            <td style={{ textAlign: 'center', fontWeight: 700 }}>{`${player.nombres || ''} ${player.apellidos || ''}`.trim()}</td>
-            <td style={{ textAlign: 'center' }}>{player.cedula || ''}</td>
-            <td style={{ textAlign: 'center' }}>{formatRosterDate(player.fecha_nacimiento)}</td>
-            <td style={{ textAlign: 'center' }}>{player.numero_franela || ''}</td>
-            <td style={{ padding: 0, textAlign: 'center' }}>
-              {player.foto ? <Box component="img" src={mediaUrl(player.foto)} alt={`${player.nombres || ''} ${player.apellidos || ''}`} sx={{ width: 64, height: 68, mx: 'auto', objectFit: 'contain', objectPosition: 'center', display: 'block' }} /> : null}
-            </td>
-            <td>{[
+        {players.map((player, index) => {
+          const values = {
+            nro: startIndex + index + 1,
+            nombres: `${player.nombres || ''} ${player.apellidos || ''}`.trim(),
+            cedula: player.cedula || '',
+            fecha: formatRosterDate(player.fecha_nacimiento),
+            franela: player.numero_franela || '',
+            foto: player.foto ? <Box component="img" src={mediaUrl(player.foto)} alt={`${player.nombres || ''} ${player.apellidos || ''}`} sx={{ width: 64, maxWidth: '100%', height: 68, mx: 'auto', objectFit: 'contain', objectPosition: 'center', display: 'block' }} /> : null,
+            representante: [
               player.rowType === 'prestamo'
                 ? player.representante
                 : `${player.representante?.nombres || ''} ${player.representante?.apellidos || ''}`.trim(),
               player.rowType === 'prestamo'
                 ? player.telefono
                 : player.representante?.telefono || player.telefono || ''
-            ].filter(Boolean).join(' / ')}</td>
-            <td>{player.rowType === 'prestamo'
+            ].filter(Boolean).join(' / '),
+            procedencia: player.rowType === 'prestamo'
               ? [player.club_procedencia, formatRosterDate(player.fecha_prestamo)].filter(Boolean).join(' / ')
-              : [player.jugadorDato?.club_procedencia, formatRosterDate(player.jugadorDato?.fecha_cambio_prestamo)].filter(Boolean).join(' / ')}</td>
-          </tr>
-        ))}
+              : [player.jugadorDato?.club_procedencia, formatRosterDate(player.jugadorDato?.fecha_cambio_prestamo)].filter(Boolean).join(' / ')
+          };
+          return <tr key={`${player.rowType}-${player._id}`}>{columnasVisibles.map(column => <td key={column.key} style={{ textAlign: ['representante', 'procedencia'].includes(column.key) ? 'left' : 'center', fontWeight: ['nro', 'nombres'].includes(column.key) ? 700 : 400, ...(column.key === 'foto' ? { padding: 0 } : {}) }}>{values[column.key]}</td>)}</tr>;
+        })}
       </tbody>
     </Box>
   );
@@ -582,9 +697,9 @@ function RosterDocumentEditor() {
           </Box>
         </Box>
         <Stack direction="row" spacing={0.8}>
-          <Button size="small" variant="outlined" startIcon={<DownloadOutlinedIcon />} onClick={() => download('doc')} sx={{ bgcolor: '#fff', borderColor: '#dfe5ec', color: '#344054', textTransform: 'none', fontWeight: 700 }}>DOC</Button>
-          <Button size="small" variant="outlined" startIcon={<PictureAsPdfOutlinedIcon />} onClick={() => download('pdf')} sx={{ bgcolor: '#fff', borderColor: '#dfe5ec', color: '#344054', textTransform: 'none', fontWeight: 700 }}>PDF</Button>
-          <Button size="small" variant="contained" startIcon={saving ? <CircularProgress size={14} color="inherit" /> : <SaveOutlinedIcon />} disabled={saving} onClick={saveDocument} sx={{ px: 2, bgcolor: '#dc5f16', boxShadow: '0 5px 12px rgba(220, 95, 22, .24)', textTransform: 'none', fontWeight: 800, '&:hover': { bgcolor: '#bd4d0d' } }}>
+          <Button size="small" variant="outlined" disabled={saving || savingColumns} startIcon={<DownloadOutlinedIcon />} onClick={() => download('doc')} sx={{ bgcolor: '#fff', borderColor: '#dfe5ec', color: '#344054', textTransform: 'none', fontWeight: 700 }}>DOC</Button>
+          <Button size="small" variant="outlined" disabled={saving || savingColumns} startIcon={<PictureAsPdfOutlinedIcon />} onClick={() => download('pdf')} sx={{ bgcolor: '#fff', borderColor: '#dfe5ec', color: '#344054', textTransform: 'none', fontWeight: 700 }}>PDF</Button>
+          <Button size="small" variant="contained" startIcon={saving ? <CircularProgress size={14} color="inherit" /> : <SaveOutlinedIcon />} disabled={saving || savingColumns} onClick={saveDocument} sx={{ px: 2, bgcolor: '#dc5f16', boxShadow: '0 5px 12px rgba(220, 95, 22, .24)', textTransform: 'none', fontWeight: 800, '&:hover': { bgcolor: '#bd4d0d' } }}>
             {saving ? 'Guardando...' : 'Guardar cambios'}
           </Button>
         </Stack>
@@ -772,6 +887,26 @@ function RosterDocumentEditor() {
         </Paper>
 
         <Stack component="aside" spacing={1.25} sx={{ position: { lg: 'sticky' }, top: 16 }}>
+          <Accordion defaultExpanded disableGutters sx={sectionSx}>
+            <AccordionSummary expandIcon={<ExpandMoreRoundedIcon />}><Box><Typography sx={{ fontWeight: 800, fontSize: 14, color: '#253047' }}>Columnas del torneo</Typography><Typography sx={{ fontSize: 11, color: '#667085' }}>Formato compartido por todos sus equipos</Typography></Box></AccordionSummary>
+            <AccordionDetails sx={{ px: 2 }}>
+              <Typography sx={{ fontSize: 12, color: '#667085', mb: 1.5 }}>Muestra u oculta columnas y arrastra el icono de puntos para ordenarlas. Al guardar se aplica a todos los rosters de este torneo, incluidos DOC y PDF. Ocultar no elimina datos.</Typography>
+              <DndContext sensors={columnDragSensors} collisionDetection={closestCenter} onDragEnd={moveColumn} accessibility={COLUMN_DRAG_ACCESSIBILITY}>
+                <SortableContext items={columnas.map(column => column.key)} strategy={verticalListSortingStrategy}>
+                  <Stack component="ul" aria-label="Columnas del torneo" sx={{ listStyle: 'none', m: 0, p: 0 }} gap={0.75}>
+                    {columnas.map(column => <SortableRosterColumn key={column.key} column={column} disabled={!canManageColumns || saving || savingColumns}>
+                      <FormControlLabel sx={{ m: 0, minWidth: 0, flex: 1, '& .MuiFormControlLabel-label': { fontSize: 12, overflowWrap: 'anywhere' } }} label={column.label} control={<Checkbox size="small" checked={column.visible} disabled={!canManageColumns || saving || savingColumns || (column.visible && columnasVisibles.length === 1)} onChange={(_, checked) => setColumnas(current => current.map(item => item.key === column.key ? { ...item, visible: checked } : item))} sx={{ color: '#98a2b3', '&.Mui-checked': { color: '#dc5f16' } }} />} />
+                    </SortableRosterColumn>)}
+                  </Stack>
+                </SortableContext>
+              </DndContext>
+              <Stack direction="row" flexWrap="wrap" gap={1} mt={1.5}>
+                <Button size="small" disabled={!canManageColumns || saving || savingColumns} onClick={() => setColumnas(columnasPredeterminadas.map(column => ({ ...column, visible: true })))} sx={{ color: '#475467' }}>Restablecer formato original</Button>
+                <Button size="small" variant="contained" disableElevation disabled={!canManageColumns || saving || savingColumns || !columnasDirty} onClick={saveColumns} sx={{ bgcolor: '#0B0F2A', '&:hover': { bgcolor: '#131A47' } }}>{savingColumns ? 'Guardando...' : 'Guardar columnas del torneo'}</Button>
+              </Stack>
+              {columnasDirty && <Typography sx={{ color: '#9a3412', fontSize: 12, mt: 1 }}>Hay cambios de columnas sin guardar.</Typography>}
+            </AccordionDetails>
+          </Accordion>
           {roster?.modalidad === 'playa' && <RosterBeachNumbers roster={roster} onSaved={(actualizado) => setRoster((prev) => ({
             ...prev, jugadores_datos: actualizado.jugadores_datos, prestamos: actualizado.prestamos, __v: actualizado.__v
           }))} />}

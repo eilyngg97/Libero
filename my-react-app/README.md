@@ -49,6 +49,28 @@ automatico. El rediseno solo requiere actualizar el frontend.
 - Los guardados concurrentes del roster se verifican por versión y notifican
   el conflicto, para evitar que dos ediciones sobrescriban datos o excedan el cupo.
 
+## Columnas de roster por torneo
+
+En el editor de cualquier roster, **Columnas del torneo** permite mostrar,
+ocultar y ordenar las ocho columnas existentes arrastrando el icono de puntos
+con el raton o el dedo. Con teclado, enfoca ese icono, pulsa Espacio para
+seleccionar, usa las flechas para mover y pulsa Espacio para soltar o Escape
+para cancelar.
+La vista previa se actualiza al instante y redistribuye el ancho disponible.
+Debe quedar al menos una columna visible; ocultar una columna no elimina datos.
+
+**Guardar columnas del torneo** aplica el formato a todos los equipos actuales
+y futuros de ese torneo, sin modificar otros torneos. **Guardar cambios** y las
+descargas DOC/PDF tambien guardan primero los cambios pendientes de columnas.
+**Restablecer formato original** recupera las ocho columnas en su orden inicial
+y requiere guardar para aplicarlo.
+
+El formato se almacena en el torneo, no en cada roster. Los torneos antiguos
+mantienen las columnas originales hasta que se configure otro formato.
+Los cambios requieren `rosters.manage`; una version desactualizada se rechaza
+sin sobrescribir ni descartar el borrador. Recarga el editor para ver cambios
+realizados desde otro equipo. Esta funcion requiere actualizar el backend.
+
 ## Recordatorio de cumpleaños
 
 Al entrar al portal como admin o super_admin, un diálogo centrado recuerda los

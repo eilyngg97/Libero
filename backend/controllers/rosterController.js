@@ -8,6 +8,7 @@ const { getTenantModel } = require('../services/tenantModelService');
 const { resolveRequestTenantId } = require('../services/tenantFallbackService');
 const { registrarOperacion } = require('../services/operacionService');
 const { beachPlayers, validateBeachRoster, assignBeachNumbers } = require('../services/rosterBeachService');
+const { validRosterColumns, tournamentRosterColumns, resolveRosterColumns } = require('../services/rosterColumns');
 
 function rosterWriteError(res, err, message) {
   if (err instanceof mongoose.Error.VersionError) {
@@ -197,7 +198,7 @@ async function populateTenantTournaments(Torneo, rosters = []) {
   if (torneoIds.length === 0) return source;
 
   const torneos = await Torneo.find({ _id: { $in: torneoIds } })
-    .select('nombre fecha_limite modalidad')
+    .select('nombre fecha_limite modalidad columnas_roster version_columnas_roster')
     .lean();
   const torneoMap = new Map(torneos.map((torneo) => [String(torneo._id), torneo]));
 
@@ -1007,9 +1008,37 @@ exports.obtenerDocumentoRoster = async (req, res) => {
     const configDoc = await TenantConfig.findOne({ key: 'default' }).select('rosters').lean();
     const template = normalizeRosterTemplate(configDoc?.rosters?.template || {});
     const documento = normalizeRosterDocument(roster.documento, roster, template);
-    return res.json({ roster: { ...roster, documento }, template });
+    return res.json({ roster: { ...roster, documento }, template, columnas_torneo: tournamentRosterColumns(roster.torneo) });
   } catch (err) {
     return res.status(500).json({ error: 'No se pudo cargar el documento del roster', detalle: err.message });
+  }
+};
+
+exports.actualizarColumnasTorneo = async (req, res) => {
+  try {
+    const { visibles, version } = req.body || {};
+    if (!validRosterColumns(visibles) || !Number.isSafeInteger(version) || version < 0) {
+      return res.status(400).json({ error: 'Indica al menos una columna valida, sin repetir, y la version del formato.' });
+    }
+    const rosterId = cleanValue(req.params?.id);
+    if (!mongoose.Types.ObjectId.isValid(rosterId)) return res.status(400).json({ error: 'Id de roster invalido' });
+    const { Roster, Torneo } = await getTenantRosterModels(req);
+    const roster = await Roster.findById(rosterId).select('torneo').lean();
+    if (!roster) return res.status(404).json({ error: 'Roster no encontrado' });
+    const torneo = await Torneo.findById(roster.torneo).select('columnas_roster version_columnas_roster').lean();
+    if (!torneo) return res.status(404).json({ error: 'Torneo no encontrado' });
+    const versionFilter = version === 0
+      ? { $or: [{ version_columnas_roster: 0 }, { version_columnas_roster: { $exists: false } }] }
+      : { version_columnas_roster: version };
+    const actualizado = await Torneo.findOneAndUpdate(
+      { _id: torneo._id, ...versionFilter },
+      { $set: { columnas_roster: visibles }, $inc: { version_columnas_roster: 1 } },
+      { new: true, runValidators: true }
+    );
+    if (!actualizado) return res.status(409).json({ error: 'Otro usuario cambio las columnas del torneo. Recarga el editor antes de guardar. Tu seleccion se conserva.' });
+    return res.json({ columnas_torneo: tournamentRosterColumns(actualizado) });
+  } catch (err) {
+    return rosterWriteError(res, err, 'No se pudieron guardar las columnas del torneo');
   }
 };
 
@@ -1299,20 +1328,11 @@ async function registrarDescargaRoster(req, roster, formato, cantidadAtletas) {
   });
 }
 
-function writeRosterTable(doc, jugadores = [], startY = 172) {
+function writeRosterTable(doc, jugadores, startY, rosterColumns) {
   const left = doc.page.margins.left;
   const width = doc.page.width - doc.page.margins.left - doc.page.margins.right;
 
-  const columns = [
-    { key: 'nro', label: 'N°', width: 24 },
-    { key: 'nombres', label: 'Nombres y Apellidos de la Atleta', width: 112 },
-    { key: 'cedula', label: 'Cédula', width: 56 },
-    { key: 'fecha', label: 'Fecha de\nnacimiento', width: 62 },
-    { key: 'franela', label: 'Número\nfranela', width: 38 },
-    { key: 'foto', label: 'Foto', width: 64 },
-    { key: 'representante', label: 'Representante y teléfono', width: 86 },
-    { key: 'procedencia', label: 'Club de procedencia y fecha de cambio o préstamo', width: 82 }
-  ];
+  const columns = rosterColumns.map(column => ({ ...column, width: width * column.width / 100 }));
 
   const headerHeight = 38;
   const rowHeight = 68;
@@ -1531,7 +1551,7 @@ exports.exportarRosterPdf = async (req, res) => {
 
     const jugadores = buildRosterPlayers(roster);
 
-    const tableBottomY = writeRosterTable(doc, jugadores, 142 + Math.max(12, personalTecnicoHeight));
+    const tableBottomY = writeRosterTable(doc, jugadores, 142 + Math.max(12, personalTecnicoHeight), resolveRosterColumns(roster.torneo));
 
     let contentBottomY = tableBottomY;
     if (documento.incluir_fotos_cedula) {
@@ -1600,20 +1620,20 @@ exports.exportarRosterDoc = async (req, res) => {
       documento.campos.texto_institucional
     );
     const rosterPlayers = buildRosterPlayers(roster);
+    const columns = resolveRosterColumns(roster.torneo);
     const jugadores = (await Promise.all(rosterPlayers.map(async (item, index) => {
-      const foto = await buildContainedImageDataUri(item?.foto, 144, 136);
-
-      return `
-        <tr>
-          <td class="center">${index + 1}</td>
-          <td class="name">${escapeHtml(item?.nombre)}</td>
-          <td class="center">${escapeHtml(cleanValue(item?.cedula))}</td>
-          <td class="center">${escapeHtml(item?.fecha_nacimiento)}</td>
-          <td class="center">${escapeHtml(item?.numero_franela || '')}</td>
-          <td class="photo-cell">${foto ? `<img class="player-photo" src="${foto}" width="72" height="68" />` : ''}</td>
-          <td>${escapeHtml(item?.representante)}</td>
-          <td>${escapeHtml(item?.procedencia)}</td>
-        </tr>`;
+      const foto = columns.some(column => column.key === 'foto')
+        ? await buildContainedImageDataUri(item?.foto, 144, 136) : '';
+      const values = {
+        nro: index + 1, nombres: item.nombre, cedula: cleanValue(item.cedula),
+        fecha: item.fecha_nacimiento, franela: item.numero_franela || '',
+        representante: item.representante, procedencia: item.procedencia
+      };
+      return `<tr>${columns.map(column => {
+        if (column.key === 'foto') return `<td class="photo-cell">${foto ? `<img class="player-photo" src="${foto}" width="72" height="68" />` : ''}</td>`;
+        const className = column.key === 'nombres' ? 'name' : ['nro', 'cedula', 'fecha', 'franela'].includes(column.key) ? 'center' : '';
+        return `<td class="${className}">${escapeHtml(values[column.key])}</td>`;
+      }).join('')}</tr>`;
     }))).join('');
 
     const cedulas = documento.incluir_fotos_cedula
@@ -1677,18 +1697,10 @@ exports.exportarRosterDoc = async (req, res) => {
           .players th, .players td { border: 1px solid #000; padding: 2px; vertical-align: middle; }
           .players th { background-color: #5b9be6; mso-shading: #5b9be6; color: #111; font-size: 7pt; text-align: center; line-height: 1; }
           .players td { height: 68px; font-size: 7.5pt; }
-          .players th:nth-child(1) { width: 4%; }
-          .players th:nth-child(2) { width: 21%; }
-          .players th:nth-child(3) { width: 10%; }
-          .players th:nth-child(4) { width: 13%; }
-          .players th:nth-child(5) { width: 8%; }
-          .players th:nth-child(6) { width: 11%; }
-          .players th:nth-child(7) { width: 17%; }
-          .players th:nth-child(8) { width: 16%; }
           .center { text-align: center; }
           .name { text-align: center; font-weight: bold; }
-          .photo-cell { width: 8%; text-align: center; padding: 0 !important; }
-          .player-photo { display: block; width: 72px; height: 68px; margin: 0 auto; object-fit: contain; mso-width-source: userset; mso-height-source: userset; }
+          .photo-cell { text-align: center; padding: 0 !important; }
+          .player-photo { display: block; width: 72px; max-width: 100%; height: 68px; margin: 0 auto; object-fit: contain; mso-width-source: userset; mso-height-source: userset; }
           .ids { table-layout: fixed; }
           .ids td { border: 1px solid #000; width: 50%; padding: 0; vertical-align: top; }
           .id-title { font-family: Arial, sans-serif; text-align: center; font-weight: bold; border-bottom: 1px solid #000; padding: 2px; }
@@ -1714,14 +1726,7 @@ exports.exportarRosterDoc = async (req, res) => {
         <table class="players" width="718">
           <thead>
             <tr bgcolor="#5b9be6" style="background-color:#5b9be6">
-              <th style="width:22px">N°</th>
-              <th>Nombres y Apellidos de la Atleta</th>
-              <th style="width:58px">Cédula</th>
-              <th style="width:70px">Fecha de<br />nacimiento</th>
-              <th style="width:38px">Número<br />franela</th>
-              <th style="width:76px">Foto</th>
-              <th>Representante y teléfono</th>
-              <th>Club de procedencia y fecha de cambio o préstamo</th>
+              ${columns.map(column => `<th style="width:${column.width.toFixed(5)}%">${escapeHtml(column.label).replace(/\n/g, '<br />')}</th>`).join('')}
             </tr>
           </thead>
           <tbody>
