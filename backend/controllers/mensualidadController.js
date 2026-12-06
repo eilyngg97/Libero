@@ -18,6 +18,8 @@ const { cotizarCreditosAlumno, proyectarCreditoMensualidades, obtenerTrazabilida
   actualizarRevisionCredito, sincronizarCreditoAlumno } = require('../services/monthlyCredit');
 const { aplicarSession, ejecutarConTransaccion } = require('../services/financeTransaction');
 const { guardarMensualidadConRecibo } = require('../services/paymentReceipt');
+const { serializarConfirmacion, verificarConfirmacionManual } = require('../services/conciliacionHistorial');
+const { respuestaConflictoManual } = require('../services/conciliacionConflictos');
 const SALDO_A_FAVOR_CONSUMIDO_ERROR = 'El saldo a favor de esta mensualidad ya fue consumido en meses posteriores.';
 
 function esErrorSaldoAFavorConsumido(err) {
@@ -2903,11 +2905,20 @@ exports.getInscripciones = async (req, res) => {
 
 // Confirmar mensualidad en revisión
 exports.confirmarMensualidad = async (req, res) => {
+  let models;
   try {
-    const models = await getTenantMensualidadModels(req);
+    models = await getTenantMensualidadModels(req);
+    models.UniformePedido = getTenantModel(models.connection, 'UniformePedido');
     const mensualidad = await ejecutarConTransaccion(models.Mensualidad, async (session) => {
+      await serializarConfirmacion(models.connection, session);
       const actual = await aplicarSession(models.Mensualidad.findById(req.params.id), session);
       if (!actual) throw Object.assign(new Error('Mensualidad no encontrada'), { status: 404 });
+      const pagos = await aplicarSession(models.PagoDetalle.find({ id_mensualidad: actual._id })
+        .select('_id id_mensualidad id_pago_agrupado metodo_pago referencia fecha_pago'), session).lean();
+      const grupos = await aplicarSession(models.PagoAgrupado.find({
+        _id: { $in: pagos.map((pago) => pago.id_pago_agrupado).filter(Boolean) }
+      }).select('_id metodo_pago referencia fecha_pago'), session).lean();
+      await verificarConfirmacionManual(models, [...pagos.filter((pago) => !pago.id_pago_agrupado), ...grupos], session);
       await actualizarRevisionCredito(actual, models, { session });
       if (actual.credito_en_revision > 0) {
         throw Object.assign(new Error('El credito aplicado depende de un pago que sigue en revision. Confirma primero el pago de origen.'), { status: 409 });
@@ -2920,7 +2931,16 @@ exports.confirmarMensualidad = async (req, res) => {
     }, { obligatoria: true });
     res.json({ message: 'Mensualidad confirmada', mensualidad });
   } catch (err) {
-    res.status(err.status || 500).json({ error: err.message });
+    if (err.conflictos) {
+      try {
+        const conflictos = await respuestaConflictoManual(req, models, err.conflictos, err.movimientos);
+        return res.status(err.status).json({ error: err.message, conflictos });
+      } catch (detalleError) {
+        console.error('Error al consultar el detalle del conflicto de confirmacion:', detalleError);
+        return res.status(500).json({ error: 'No se pudo consultar el detalle del conflicto. No se confirmó el pago.' });
+      }
+    }
+    return res.status(err.status || 500).json({ error: err.message });
   }
 };
 

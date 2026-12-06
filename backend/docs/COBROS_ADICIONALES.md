@@ -298,7 +298,7 @@
 - Incluye pagos en revision de campanas publicadas abiertas con importe real positivo en Bs.
     Los pagos en divisa sin monto en Bs no se convierten artificialmente para compararlos
     contra un estado de cuenta bancario. Cada fila conserva la moneda original del cargo.
-- Reutiliza archivos TXT/XLS/XLSX y las reglas de coincidencia existentes, incluida la
+- Reutiliza archivos TXT/XLSX y las reglas de coincidencia existentes, incluida la
     tolerancia de Bs 100. Confirmar Todo confirma solo coincidencias totales; los parciales
     requieren seleccion y confirmacion explicitas. No confirma pagos sin coincidencia.
 - Previsualizar y confirmar requieren administracion/superadministracion y el permiso
@@ -310,6 +310,32 @@
     actor y fecha. Un reintento o confirmacion manual concurrente no descuenta dos veces.
 - Durante consultas y confirmaciones se bloquean cambios de archivo, banco y tipo, asi como
     confirmaciones simultaneas. Al terminar se reprocesa el archivo para refrescar pendientes.
+- El banco receptor es obligatorio. Las confirmaciones bancarias registran la identidad del
+    movimiento para impedir su reutilizacion en conciliaciones posteriores, dentro de la misma
+    academia. Provincial se compara por cedula o telefono, monto y fecha; referencias reportadas
+    o movimientos ambiguos se bloquean. Los pagos confirmados, incluso manualmente antes de
+    activar esta proteccion, se comparan con el historial disponible: referencia y fecha con
+    diferencia maxima de un dia, tanto respecto al banco como a la fecha reportada para el pago
+    pendiente; en Provincial tambien cedula o telefono, fecha bancaria y monto.
+    Se muestran como posibles conflictos, no como movimientos bancarios verificados. Pagos sin
+    datos suficientes no permiten esta comparacion y no se reconstruyen huellas bancarias antiguas.
+    Los detalles antiguos de una mensualidad con otro pago en revision no se consideran confirmados:
+    el estado de revision pertenece a la mensualidad y no identifica el estado de cada detalle.
+- La confirmacion manual individual o agrupada de mensualidades comprueba referencias de otros
+    pagos confirmados y movimientos conciliados. La confirmacion bancaria vuelve a consultar el
+    historial dentro de la transaccion; ambas rutas de mensualidades se serializan para evitar
+    que una confirmacion manual concurrente invalide la vista previa. Ante un conflicto, la
+    confirmacion manual muestra los pagos involucrados y sus atletas cuando hay permiso para
+    consultar el concepto; de otro modo indica que los detalles estan restringidos. Las confirmaciones manuales
+    y registros directamente confirmados de uniformes y campanas aun no comparten este bloqueo:
+    si ya terminaron, la conciliacion consulta su historial, pero no se garantiza la deteccion
+    cuando esas operaciones ocurren simultaneamente con la confirmacion bancaria.
+- Si varios pagos en revision pueden corresponder al mismo movimiento, cada reporte del
+    concepto seleccionado aparece bloqueado. La opcion "Ver conflicto" muestra los otros
+    involucrados y su contexto sin alargar la fila de la tabla. El
+    contador corresponde a pagos bloqueados, no a movimientos bancarios distintos. Los detalles
+    de otros conceptos solo se muestran con permiso; de lo contrario se indica el conflicto sin
+    identificar el pago. Los repartos agrupados siguen representando una sola transferencia.
 - Verificacion: 396 pruebas backend de campanas y pagos agrupados aprobadas (12 nuevas de
     conciliacion), 13 de compatibilidad bancaria y 9 frontend de conciliacion. ESLint y
     diagnosticos limpios. Navegador aislado con API simulada: totales y parciales en dos

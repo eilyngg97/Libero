@@ -50,7 +50,7 @@ afterEach(() => {
 });
 
 const cargoResumen = (_id, alumno, saldo_pendiente, cambios = {}) => ({
-  _id, alumno, saldo_pendiente, disponible: saldo_pendiente, pago_en_revision: false, moneda: 'USD', estado: 'pendiente',
+  _id, alumno, saldo_pendiente, disponible: saldo_pendiente, pago_en_revision: false, permitir_abonos: true, moneda: 'USD', estado: 'pendiente',
   campania: { _id: 'camp1', moneda: 'USD', estado: 'abierta' }, ...cambios
 });
 
@@ -197,16 +197,57 @@ test('concuerda el dashboard con el pago agrupado cuando treinta de sesenta dola
   expect(global.fetch.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
 });
 
-test('un abono parcial en revision no se vuelve a ofrecer como cargo agrupable completo', async () => {
-  prepararCobrosAdicionales({
-    a1: [cargoResumen('parcial', 'a1', 30, { pago_en_revision: true, disponible: 20 })],
-    a2: [cargoResumen('libre', 'a2', 12.5)]
+test('un abono parcial en revision permite agrupar solo el saldo disponible', async () => {
+  Object.defineProperty(window, 'crypto', { configurable: true, value: { randomUUID: () => '22000000-0000-4000-8000-000000000001' } });
+  const parcial = { ...cargoResumen('parcial', 'a1', 45, { pago_en_revision: true, disponible: 15 }),
+    nombres: 'Ana', apellidos: 'QA', __v: 1, campania: { _id: 'camp1', nombre: 'Brazaletes', moneda: 'USD', estado: 'abierta' } };
+  const libre = { ...cargoResumen('libre', 'a2', 15), nombres: 'Eva', apellidos: 'QA', __v: 0,
+    campania: { _id: 'camp1', nombre: 'Brazaletes', moneda: 'USD', estado: 'abierta' } };
+  const otro = { ...libre, _id: 'otro', alumno: 'a3', nombres: 'Luis' };
+  const cargos = [parcial, libre, otro];
+  prepararCobrosAdicionales({ a1: [parcial], a2: [libre], a3: [otro] });
+  const previo = global.fetch.getMockImplementation();
+  global.fetch = jest.fn(async (url, options = {}) => {
+    if (url.includes('/api/alumnos/por-representante/r1')) return { ok: true, json: async () => [
+      { _id: 'a1', nombres: 'Ana' }, { _id: 'a2', nombres: 'Eva' }, { _id: 'a3', nombres: 'Luis' }
+    ] };
+    if (url.includes('/cargos-agrupables')) return { ok: true, json: async () => ({ cargos }) };
+    if (url.includes('/pagos-agrupados') && options.method === 'POST') return { ok: true, json: async () => ({
+      repetida: false, pagos: cargos.map((cargo) => ({ _id: `pago-${cargo._id}`, cargo: cargo._id,
+        campania: cargo.campania._id, moneda: 'USD', estado: 'en_revision', monto_pagado: cargo.disponible,
+        monto_pagado_bs: null, agrupacion: { id: options.body.get('solicitud_id'), monto_total: 45 } }))
+    }) };
+    return previo(url, options);
   });
   render(<MemoryRouter><DashboardUsuario /></MemoryRouter>);
   const franja = within(await screen.findByRole('region', { name: 'Cobros adicionales' }));
-  expect(await franja.findByText('$12.50')).toBeInTheDocument();
-  expect(franja.getByText('En revisión: $10.00 USD')).toBeInTheDocument();
-  expect(franja.getByText('Otros saldos: $20.00 USD')).toBeInTheDocument();
+  expect(await franja.findByText('$45.00')).toBeInTheDocument();
+  expect(franja.getByText('En revisión: $30.00 USD')).toBeInTheDocument();
+  expect(franja.queryByText(/^Otros saldos:/)).not.toBeInTheDocument();
+  fireEvent.click(franja.getByRole('button', { name: 'Pagar todo junto · 3 atletas' }));
+  expect(await screen.findByText('3 de 3 seleccionados')).toBeInTheDocument();
+  expect(screen.getByRole('checkbox', { name: 'Seleccionar Ana QA - Brazaletes' })).toBeChecked();
+  const resumen = within(screen.getByRole('complementary', { name: 'Resumen del pago adicional' }));
+  expect(resumen.getAllByText(/USD\s*45,00/)).toHaveLength(2);
+  fireEvent.click(screen.getByRole('button', { name: 'Continuar con el pago' }));
+  expect(await screen.findByText('Transferir 45.00')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Confirmar' }));
+  expect(await screen.findByRole('alertdialog', { name: 'Pago agrupado reportado' })).toBeInTheDocument();
+  const [, solicitud] = global.fetch.mock.calls.find(([url, options]) => url.includes('/pagos-agrupados') && options?.method === 'POST');
+  expect(solicitud.body.get('monto_pagado')).toBe('45.00');
+  expect(JSON.parse(solicitud.body.get('cargos'))).toEqual([
+    { cargo: 'parcial', version: 1 }, { cargo: 'libre', version: 0 }, { cargo: 'otro', version: 0 }
+  ]);
+});
+
+test('no ofrece el saldo reservado de un cargo que no permite abonos', async () => {
+  prepararCobrosAdicionales({ a1: [cargoResumen('parcial', 'a1', 45,
+    { pago_en_revision: true, disponible: 15, permitir_abonos: false })] });
+  render(<MemoryRouter><DashboardUsuario /></MemoryRouter>);
+  const franja = within(await screen.findByRole('region', { name: 'Cobros adicionales' }));
+  expect(await franja.findByText('Otros saldos: $15.00 USD')).toBeInTheDocument();
+  expect(franja.getByText('En revisión: $30.00 USD')).toBeInTheDocument();
+  expect(franja.queryByRole('button', { name: /Pagar todo junto/ })).not.toBeInTheDocument();
 });
 
 test('muestra cero por pagar si todos los cargos adicionales ya tienen transferencia en revision', async () => {
@@ -354,9 +395,9 @@ test('el dashboard abre cobros adicionales de los hermanos aunque no deban mensu
     if (url.includes('/api/mensualidades')) return { ok: true, json: async () => [{ _id: 'mes-pagado', mes: 10, anio: 2026,
       estatus: 'Pagado', monto_esperado: 10, saldo_pendiente: 0 }] };
     if (url.includes('/cargos-agrupables')) return { ok: true, json: async () => ({ representante: 'r1', cargos: [
-      { _id: 'cargo1', alumno: 'a1', nombres: 'Ana', apellidos: 'QA', moneda: 'USD', saldo_pendiente: 30, __v: 0,
+      { _id: 'cargo1', alumno: 'a1', nombres: 'Ana', apellidos: 'QA', moneda: 'USD', saldo_pendiente: 30, disponible: 30, __v: 0,
         campania: { _id: 'camp1', nombre: 'Viaje QA' } },
-      { _id: 'cargo2', alumno: 'a2', nombres: 'Eva', apellidos: 'QA', moneda: 'USD', saldo_pendiente: 30, __v: 0,
+      { _id: 'cargo2', alumno: 'a2', nombres: 'Eva', apellidos: 'QA', moneda: 'USD', saldo_pendiente: 30, disponible: 30, __v: 0,
         campania: { _id: 'camp1', nombre: 'Viaje QA' } }
     ] }) };
     return fetchPrevio(url, options);
@@ -377,8 +418,8 @@ test('el dashboard abre cobros adicionales de los hermanos aunque no deban mensu
 test.each(['Entendido', 'Cerrar aviso de pago agrupado'])('muestra la tarjeta de pago reportado y permite cerrarla con %s sin reenviar', async (cierre) => {
   Object.defineProperty(window, 'crypto', { configurable: true, value: { randomUUID: () => '22000000-0000-4000-8000-000000000001' } });
   const cargos = [
-    { _id: 'cargo1', alumno: 'a1', nombres: 'Ana', apellidos: 'QA', moneda: 'USD', saldo_pendiente: 30, __v: 0, campania: { _id: 'camp1', nombre: 'Viaje QA' } },
-    { _id: 'cargo2', alumno: 'a2', nombres: 'Eva', apellidos: 'QA', moneda: 'USD', saldo_pendiente: 12.5, __v: 0, campania: { _id: 'camp2', nombre: 'Torneo QA' } }
+    { _id: 'cargo1', alumno: 'a1', nombres: 'Ana', apellidos: 'QA', moneda: 'USD', saldo_pendiente: 30, disponible: 30, __v: 0, campania: { _id: 'camp1', nombre: 'Viaje QA' } },
+    { _id: 'cargo2', alumno: 'a2', nombres: 'Eva', apellidos: 'QA', moneda: 'USD', saldo_pendiente: 12.5, disponible: 12.5, __v: 0, campania: { _id: 'camp2', nombre: 'Torneo QA' } }
   ];
   const fetchPrevio = global.fetch.getMockImplementation();
   let reportado = false;
@@ -388,7 +429,7 @@ test.each(['Entendido', 'Cerrar aviso de pago agrupado'])('muestra la tarjeta de
       const alumno = new URL(url, window.location.origin).searchParams.get('alumnoId');
       return { ok: true, json: async () => ({ cargos: cargos.filter((cargo) => cargo.alumno === alumno).map((cargo) => ({ ...cargo,
         estado: 'pendiente', campania: { ...cargo.campania, estado: 'abierta', moneda: 'USD' },
-        pago_en_revision: reportado, disponible: reportado ? 0 : cargo.saldo_pendiente })) }) };
+        pago_en_revision: reportado, permitir_abonos: true, disponible: reportado ? 0 : cargo.saldo_pendiente })) }) };
     }
     if (url.includes('/campanias-cobro/pagos-agrupados') && options?.method === 'POST') {
       reportado = true;

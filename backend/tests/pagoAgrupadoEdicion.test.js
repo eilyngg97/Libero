@@ -1,4 +1,10 @@
+process.env.JWT_SECRET_CURRENT = 'qa-grupos-conciliacion-secret';
 jest.mock('../config/tenantBusinessConnection', () => ({ getTenantBusinessConnection: jest.fn().mockResolvedValue({}) }));
+jest.mock('../services/conciliacionHistorial', () => ({
+  pagosConfirmados: jest.fn().mockResolvedValue([]),
+  serializarConfirmacion: jest.fn().mockResolvedValue(undefined),
+  verificarConfirmacionManual: jest.fn().mockResolvedValue(undefined)
+}));
 jest.mock('../services/tenantModelService', () => ({ getTenantModel: jest.fn() }));
 jest.mock('../models/PagoDetalle', () => ({}));
 jest.mock('../models/Mensualidad', () => ({}));
@@ -22,6 +28,7 @@ const conciliacion = require('../controllers/conciliacionController');
 const { ejecutarConTransaccion } = require('../services/financeTransaction');
 const { obtenerTasaPagoPorFecha } = require('../services/paymentExchangeRate');
 const ownership = require('../middleware/ownership');
+const { identificarMovimiento, revisionRegistro, crearPrueba } = require('../services/conciliacionMovimiento');
 
 const copiar = (value) => JSON.parse(JSON.stringify(value));
 const fechaOriginal = '2026-10-06T12:00:00.000Z';
@@ -80,7 +87,7 @@ beforeEach(() => {
       m2: { _id: 'm2', id_alumno: alumno('a2'), monto_esperado: 14, estatus: 'En revision', saldo_a_favor_generado: 0, updatedAt: fechaOriginal }
     },
     Alumno: { a1: alumno('a1'), a2: alumno('a2') },
-    Representante: {}, TenantConfig: {}, UniformePedido: {}
+    Representante: {}, TenantConfig: {}, UniformePedido: {}, PagoCampania: {}
   };
   models = Object.fromEntries(Object.keys(datos).map((nombre) => [nombre, {
     findById: jest.fn((id) => consulta(nombre, (store) => store[id])),
@@ -115,6 +122,11 @@ beforeEach(() => {
     };
     return session;
   }), db: { admin: () => ({ command: jest.fn().mockResolvedValue({ setName: 'test' }) }) } };
+  models.MovimientoConciliado = {
+    init: jest.fn().mockResolvedValue(undefined),
+    find: jest.fn(() => ({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]) })),
+    create: jest.fn().mockResolvedValue([])
+  };
   getTenantModel.mockImplementation((connection, nombre) => models[nombre]);
 });
 
@@ -201,7 +213,8 @@ test.each([
       populate: jest.fn().mockResolvedValue(detalles)
     }) }));
   const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-  await conciliacion.previsualizarConciliacion({ tenantId: 'test', query: { tipo_conciliacion: 'mensualidades' },
+  await conciliacion.previsualizarConciliacion({ tenantId: 'test', user: { id: 'admin', rol: 'admin' },
+    query: { tipo_conciliacion: 'mensualidades', banco: '0102' },
     file: { originalname: 'estado.txt', buffer: Buffer.from(`Referencia;Monto;Fecha\n${referencia};${monto};${categoria === 'sin_coincidencia_sistema' ? '01/01/2025' : '06/10/2026'}`) }
   }, res);
   expect(res.status).not.toHaveBeenCalled();
@@ -235,7 +248,8 @@ test.each([
       populate: jest.fn().mockResolvedValue(opcion.incompleto ? detalles.slice(0, 1) : detalles)
     }) }));
   const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-  await conciliacion.previsualizarConciliacion({ tenantId: 'test', query: { tipo_conciliacion: 'mensualidades' },
+  await conciliacion.previsualizarConciliacion({ tenantId: 'test', user: { id: 'admin', rol: 'admin' },
+    query: { tipo_conciliacion: 'mensualidades', banco: '0102' },
     file: { originalname: 'estado.txt', buffer: Buffer.from('Referencia;Monto;Fecha\n111111;17897.75;06/10/2026') }
   }, res);
   expect(res.status).not.toHaveBeenCalled();
@@ -1027,7 +1041,21 @@ test('una segunda edicion con la version anterior no sobrescribe la primera', as
 
 async function confirmar(pagoIds = ['g1']) {
   const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-  await conciliacion.confirmarMatchTotal({ ...solicitud(), body: { pago_ids: pagoIds, tipo_conciliacion: 'mensualidades' } }, res);
+  const pruebas = pagoIds.map((id, index) => {
+    const grupo = datos.PagoAgrupado[id];
+    const pago = grupo || datos.PagoDetalle[id];
+    const fechaSistema = pago.fecha_pago ? new Date(pago.fecha_pago).toISOString().slice(0, 10) : null;
+    const monto = grupo ? pago.monto_total_bs : (pago.monto_pagado_bs ?? null);
+    const movimiento = { referencia: String(111111 + index), fecha: '2026-10-06', monto_bs: monto > 0 ? monto : 1 };
+    const prueba = crearPrueba({ tenant: 'test', actor: 'admin', tipo: 'mensualidades', pagoId: id,
+      banco: '0102', movimiento, huella: identificarMovimiento(movimiento), fechaSistema,
+      revision: revisionRegistro({ id, referencia: pago.referencia, fecha: fechaSistema, monto,
+        telefono: pago.telefono_pago, cedula: pago.cedula_titular, actualizado: pago.updatedAt }) });
+    return { pago_id: id, prueba };
+  });
+  await conciliacion.confirmarMatchTotal({ ...solicitud(), body: {
+    pago_ids: pagoIds, tipo_conciliacion: 'mensualidades', pruebas
+  } }, res);
   return res;
 }
 

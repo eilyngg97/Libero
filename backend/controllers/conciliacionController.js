@@ -13,11 +13,47 @@ const { guardarMensualidadConRecibo } = require('../services/paymentReceipt');
 const { MONTO_TOLERANCIA_BS, obtenerCoberturaMensualidad } = require('../services/monthlyPaymentCoverage');
 const { actualizarRevisionCredito, sincronizarCreditoAlumno, liberarCreditoOrigen } = require('../services/monthlyCredit');
 const { confirmarPagoCampania, agruparPagosCampania } = require('../services/campaniaPaymentConfirmation');
+const { resolveRequestTenantId } = require('../services/tenantFallbackService');
+const { identificarMovimiento, revisionRegistro, crearPrueba, verificarPrueba, errorConciliacion } = require('../services/conciliacionMovimiento');
+const { pagosConfirmados, serializarConfirmacion, verificarConfirmacionManual } = require('../services/conciliacionHistorial');
+const { detallesConflictosExternos, respuestaConflictoManual } = require('../services/conciliacionConflictos');
 
 function grupoModificado() {
   const error = new Error('El pago agrupado cambio. Actualiza la vista antes de continuar.');
   error.status = 409;
   return error;
+}
+
+function revisionDocumento(documento, monto) {
+  return revisionRegistro({ id: documento._id, referencia: documento.referencia,
+    fecha: parseFecha(documento.fecha_pago), monto: parseMonto(monto),
+    telefono: documento.telefono_pago, cedula: documento.cedula_titular, actualizado: documento.updatedAt });
+}
+
+async function registrarMovimientos(Model, pruebas, session, actor, tipo) {
+  const huellas = pruebas.map((item) => item.huella);
+  const claves = pruebas.map((item) => item.claveReferencia).filter(Boolean);
+  const referenciasBanco = pruebas.map((item) => identificarMovimiento({ ...item.movimiento, formato: undefined })).filter(Boolean);
+  const identidades = [...new Set([...huellas, ...claves, ...referenciasBanco])];
+  const existentes = await aplicarSession(Model.find({ $or: [
+    { _id: { $in: identidades } }, { identidades: { $in: identidades } }
+  ] }), session).lean();
+  if (existentes.length) {
+    if (existentes.length === pruebas.length && pruebas.every((prueba) => existentes.some((item) =>
+      item._id === prueba.huella && item.tipo_conciliacion === tipo && item.pago_id === prueba.pagoId))) return true;
+    throw errorConciliacion('Un movimiento bancario ya fue conciliado. Procesa nuevamente el archivo.');
+  }
+  try {
+    await Model.create(pruebas.map((prueba) => ({ _id: prueba.huella, banco: prueba.banco,
+      referencia: prueba.movimiento.referencia, fecha: prueba.movimiento.fecha, monto_bs: prueba.movimiento.monto_bs,
+      identidades: [...new Set([prueba.huella, prueba.claveReferencia,
+        identificarMovimiento({ ...prueba.movimiento, formato: undefined })].filter(Boolean))],
+      tipo_conciliacion: tipo, pago_id: prueba.pagoId, confirmado_por: actor, confirmado_en: new Date() })), { session, ordered: true });
+  } catch (error) {
+    if (error.code === 11000) throw errorConciliacion('Un movimiento bancario ya fue conciliado. Procesa nuevamente el archivo.');
+    throw error;
+  }
+  return false;
 }
 
 const TIPO_CONCILIACION = {
@@ -60,6 +96,55 @@ function resolveTipoConciliacion(rawTipo) {
     return tipo;
   }
   return null;
+}
+
+async function pagosOtrosConceptos(models, tipo) {
+  const pagosExternos = [];
+  if (tipo !== TIPO_CONCILIACION.MENSUALIDADES) {
+    const mensualidades = await models.Mensualidad.find({ estatus: 'En revision' }).select('_id').lean();
+    const [pagos, grupos] = await Promise.all([
+      models.PagoDetalle.find({ id_mensualidad: { $in: mensualidades.map((item) => item._id) },
+        id_pago_agrupado: null }).select('referencia telefono_pago cedula_titular fecha_pago monto_pagado_bs').lean(),
+      models.PagoAgrupado.find({ estado: 'En revision' })
+        .select('referencia telefono_pago cedula_titular fecha_pago monto_total_bs').lean()
+    ]);
+    pagosExternos.push(...pagos.map((pago) => ({ ...pago, registro_tipo: TIPO_CONCILIACION.MENSUALIDADES })),
+      ...grupos.map((grupo) => ({ ...grupo, registro_tipo: TIPO_CONCILIACION.MENSUALIDADES,
+        agrupado_mensualidad: true, monto_pagado_bs: grupo.monto_total_bs })));
+  }
+  if (tipo !== TIPO_CONCILIACION.UNIFORMES) {
+    const pedidos = await models.UniformePedido.find({ estado: 'pago_en_revision' })
+      .select('referencia telefono_pago cedula_titular fecha_pago monto_ultimo_pago_bs').lean();
+    pagosExternos.push(...pedidos.map((pedido) => ({ ...pedido, registro_tipo: TIPO_CONCILIACION.UNIFORMES,
+      monto_pagado_bs: pedido.monto_ultimo_pago_bs })));
+  }
+  if (tipo !== TIPO_CONCILIACION.CAMPANIAS) {
+    const PagoCampania = getTenantModel(models.connection, 'PagoCampania');
+    const pagos = await PagoCampania.find({ estado: 'en_revision' })
+      .select('referencia telefono_pago cedula_titular fecha_pago monto_pagado_bs agrupacion').lean();
+    const grupos = new Set();
+    for (const pago of pagos) {
+      if (pago.agrupacion?.id) {
+        if (grupos.has(pago.agrupacion.id)) continue;
+        grupos.add(pago.agrupacion.id);
+      }
+      pagosExternos.push({ ...pago, registro_tipo: TIPO_CONCILIACION.CAMPANIAS,
+        monto_pagado_bs: pago.agrupacion?.monto_total_bs ?? pago.monto_pagado_bs });
+    }
+  }
+  return pagosExternos;
+}
+
+function coincidePagoConfirmado(pago, banco, referencia, provincial, fechaSistema) {
+  const fechaPago = parseFecha(pago.fecha_pago);
+  if (!fechaPago) return false;
+  const coincideFechaBanco = banco.fecha && areDatesWithinDays(fechaPago, banco.fecha, 1);
+  const coincideFechaSistema = fechaSistema && areDatesWithinDays(fechaPago, fechaSistema, 1);
+  const referenciaValida = normalizarReferencia(pago.referencia).length >= 6
+    && normalizarReferencia(referencia).length >= 6 && referenciasCoinciden(pago.referencia, referencia);
+  return (referenciaValida && (coincideFechaBanco || coincideFechaSistema))
+    || (coincideFechaBanco && provincial && identificarPagador(banco, pago).matchPor
+    && areAmountsEqual(pago.monto_pagado_bs, banco.monto_bs));
 }
 
 function resolveBancoConciliacion(rawBanco) {
@@ -175,6 +260,18 @@ function extraerCedulasCandidatasDesdeDescripcion(descripcion) {
 function extraerCedulaDesdeDescripcion(descripcion) {
   const candidatos = extraerCedulasCandidatasDesdeDescripcion(descripcion);
   return candidatos[0] || '';
+}
+
+function identificarPagador(banco, sistema) {
+  const telefonos = [banco.telefono_movimiento, ...((String(banco.descripcion || '').match(/\d+/g) || [])
+    .flatMap((token) => token.match(/(?:58)?0?4\d{9}/g) || []))].filter(Boolean);
+  const telefono = telefonos.find((item) => telefonoComparable(item)
+    && telefonoComparable(item) === telefonoComparable(sistema.telefono_pago));
+  if (telefono) return { matchPor: 'telefono', identificadorBanco: telefono, identificadorSistema: sistema.telefono_pago || '' };
+  const cedula = extraerCedulasCandidatasDesdeDescripcion(banco.descripcion || '').find((item) => cedulaComparable(item)
+    && cedulaComparable(item) === cedulaComparable(sistema.cedula_titular));
+  return cedula ? { matchPor: 'cedula', identificadorBanco: cedula, identificadorSistema: sistema.cedula_titular || '' }
+    : { matchPor: '', identificadorBanco: '', identificadorSistema: '' };
 }
 
 function referenciasCoinciden(valueBanco, valueSistema) {
@@ -646,6 +743,9 @@ exports.previsualizarConciliacion = async (req, res) => {
     if (tipoConciliacion === TIPO_CONCILIACION.CAMPANIAS && !['admin', 'super_admin'].includes(req.user?.rol)) {
       return res.status(403).json({ error: 'Solo administracion puede conciliar cobros adicionales.' });
     }
+    if (!bancoConciliacion || !req.user?.id) {
+      return res.status(400).json({ error: 'Selecciona el banco receptor e inicia sesion para conciliar.' });
+    }
     const extension = path.extname(String(req.file.originalname || '')).toLowerCase();
 
     const bancoRows = extension === '.txt'
@@ -669,7 +769,7 @@ exports.previsualizarConciliacion = async (req, res) => {
           { id_pago_agrupado: null },
           { id_pago_agrupado: { $exists: false } }
         ]
-      }).select('_id id_mensualidad referencia telefono_pago cedula_titular monto_pagado monto_pagado_bs monto_original_usd monto_original_bs monto_esperado_bs monto_esperado_usd fecha_pago');
+      }).select('_id id_mensualidad referencia telefono_pago cedula_titular monto_pagado monto_pagado_bs monto_original_usd monto_original_bs monto_esperado_bs monto_esperado_usd fecha_pago updatedAt');
 
       sistemaRows = pagosSistema.map((pago) => {
         const mensualidad = mensualidadMap.get(String(pago.id_mensualidad));
@@ -691,13 +791,14 @@ exports.previsualizarConciliacion = async (req, res) => {
           monto_esperado_bs: esperado.bs,
           monto_esperado_usd: esperado.usd,
           fecha_pago: parseFecha(pago.fecha_pago),
+          actualizado: pago.updatedAt,
           alumno: alumnoNombre,
           contexto: ''
         };
       });
 
       const pagosAgrupados = await TenantPagoAgrupado.find({ estado: 'En revision' })
-        .select('_id codigo referencia telefono_pago cedula_titular monto_total monto_total_bs fecha_pago cantidad_atletas');
+        .select('_id codigo referencia telefono_pago cedula_titular monto_total monto_total_bs fecha_pago cantidad_atletas updatedAt');
 
       const detallesAgrupados = pagosAgrupados.length > 0
         ? await TenantPagoDetalle.find({ id_pago_agrupado: { $in: pagosAgrupados.map(pago => pago._id) } })
@@ -741,6 +842,7 @@ exports.previsualizarConciliacion = async (req, res) => {
         monto_esperado_bs: sumarEsperadoGrupo(pago, 'monto_esperado_bs'),
         monto_esperado_usd: sumarEsperadoGrupo(pago, 'monto_esperado_usd'),
         fecha_pago: parseFecha(pago.fecha_pago),
+        actualizado: pago.updatedAt,
         alumno: [...(atletasPorGrupo.get(String(pago._id))?.values() || [])].join(' / ')
           || `${Number(pago.cantidad_atletas) || 2} atletas`,
         contexto: `Pago agrupado ${pago.codigo || ''}`.trim()
@@ -770,7 +872,7 @@ exports.previsualizarConciliacion = async (req, res) => {
     } else {
       const pedidosEnRevision = await TenantUniformePedido.find({ estado: 'pago_en_revision' })
         .populate('alumno', 'nombres apellidos')
-        .select('_id alumno prenda referencia telefono_pago cedula_titular monto_ultimo_pago monto_ultimo_pago_bs fecha_pago');
+        .select('_id alumno prenda referencia telefono_pago cedula_titular monto_ultimo_pago monto_ultimo_pago_bs fecha_pago updatedAt');
 
       sistemaRows = pedidosEnRevision.map((pedido) => {
         const alumnoNombre = pedido?.alumno
@@ -792,12 +894,17 @@ exports.previsualizarConciliacion = async (req, res) => {
             ? null
             : Number(pedido.monto_ultimo_pago),
           fecha_pago: parseFecha(pedido.fecha_pago),
+          actualizado: pedido.updatedAt,
           alumno: alumnoNombre,
           contexto: pedido.prenda ? `Prenda: ${pedido.prenda}` : ''
         };
       });
     }
 
+    sistemaRows = sistemaRows.map((row) => ({ ...row, revision_pago: row.revision_pago || revisionRegistro({
+      id: row._id, referencia: row.referencia, fecha: row.fecha_pago, monto: row.monto_pagado_bs,
+      telefono: row.telefono_pago, cedula: row.cedula_titular, actualizado: row.actualizado
+    }) }));
     const bancoDisponibles = new Set(bancoRows.map((_, idx) => idx));
     const sistemaDisponibles = new Set(sistemaRows.map((_, idx) => idx));
     const matchTotal = [];
@@ -844,40 +951,7 @@ exports.previsualizarConciliacion = async (req, res) => {
 
       const candidatos = [...bancoDisponibles]
         .map((idx) => ({ idx, row: bancoRows[idx] }))
-        .map(({ idx, row }) => {
-          const telefonosCandidatos = [row.telefono_movimiento, ...((String(row.descripcion || '').match(/\d+/g) || [])
-            .flatMap((token) => token.match(/(?:58)?0?4\d{9}/g) || []))]
-            .filter(Boolean);
-          const cedulasCandidatas = extraerCedulasCandidatasDesdeDescripcion(row.descripcion || '');
-
-          const telefonoMatchRaw = telefonosCandidatos.find((telefono) => (
-            telefonoComparable(telefono)
-            && sistema.telefono_pago_cmp
-            && telefonoComparable(telefono) === sistema.telefono_pago_cmp
-          ));
-
-          const cedulaMatchRaw = cedulasCandidatas.find((cedula) => (
-            cedulaComparable(cedula)
-            && sistema.cedula_titular_cmp
-            && cedulaComparable(cedula) === sistema.cedula_titular_cmp
-          ));
-
-          const matchTelefono = Boolean(
-            telefonoMatchRaw
-          );
-          const matchCedula = Boolean(
-            cedulaMatchRaw
-          );
-
-          return {
-            idx,
-            row,
-            fecha: row.fecha,
-            matchPor: matchTelefono ? 'telefono' : (matchCedula ? 'cedula' : ''),
-            identificadorBanco: matchTelefono ? telefonoMatchRaw : (matchCedula ? cedulaMatchRaw : ''),
-            identificadorSistema: matchTelefono ? (sistema.telefono_pago || '') : (matchCedula ? (sistema.cedula_titular || '') : '')
-          };
-        })
+        .map(({ idx, row }) => ({ idx, row, fecha: row.fecha, ...identificarPagador(row, sistema) }))
         .filter(({ row, matchPor }) => (
           (row.es_formato_provincial === true || priorizarDescripcionProvincial)
           && areAmountsEqual(row.monto_bs, sistema.monto_pagado_bs)
@@ -1031,6 +1105,137 @@ exports.previsualizarConciliacion = async (req, res) => {
       };
     });
 
+    const MovimientoConciliado = getTenantModel(tenantModels.connection, 'MovimientoConciliado');
+    const movimientoDeFila = (row) => priorizarDescripcionProvincial
+      ? { formato: 'provincial', referencia: row.referencia, descripcion: row.descripcion, fecha: row.fecha, monto_bs: row.monto_bs }
+      : { referencia: row.referencia, fecha: row.fecha, monto_bs: row.monto_bs };
+    const claveDeReferencia = (fila) => identificarMovimiento({ referencia: fila.sistema.referencia,
+      fecha: fila.excel.fecha, monto_bs: fila.excel.monto_bs });
+    const huellasArchivo = bancoRows.map((row) => identificarMovimiento(movimientoDeFila(row)));
+    const referenciasBanco = bancoRows.map((row) => identificarMovimiento({ ...movimientoDeFila(row), formato: undefined }));
+    const huellas = [...new Set(huellasArchivo.filter(Boolean))];
+    const claves = [...new Set([...matchTotal, ...matchParcial].map(claveDeReferencia).filter(Boolean))];
+    const identidades = [...new Set([...huellas, ...claves, ...referenciasBanco.filter(Boolean)])];
+    const usados = identidades.length
+      ? await MovimientoConciliado.find({ $or: [{ _id: { $in: identidades } },
+        { identidades: { $in: identidades } }] }).select('_id identidades').lean() : [];
+    const usadas = new Set(usados.flatMap((movimiento) => [movimiento._id, ...(movimiento.identidades || [])]));
+    const pagosExternos = matchTotal.length || matchParcial.length
+      ? await pagosOtrosConceptos(tenantModels, tipoConciliacion) : [];
+    const pagosPrevios = matchTotal.length || matchParcial.length
+      ? await pagosConfirmados(tenantModels, [...matchTotal, ...matchParcial]
+        .flatMap((fila) => [fila.excel.fecha, parseFecha(fila.sistema.fecha)]).filter(Boolean)) : [];
+    const bloqueados = [];
+    const gruposConflicto = [];
+    for (const coincidencias of [matchTotal, matchParcial]) {
+      for (let indice = coincidencias.length - 1; indice >= 0; indice -= 1) {
+        const fila = coincidencias[indice];
+        const filaBanco = bancoRows.find((row) => row.excelRow === fila.excel.fila);
+        const movimiento = movimientoDeFila(filaBanco);
+        const huella = identificarMovimiento(movimiento);
+        const referenciaBanco = identificarMovimiento({ ...movimiento, formato: undefined });
+        const claveReferencia = claveDeReferencia(fila);
+        const referenciaComparada = priorizarDescripcionProvincial ? fila.sistema.referencia : movimiento.referencia;
+        const competidores = sistemaRows.filter((row) => referenciasCoinciden(row.referencia, referenciaComparada));
+        const pagoActual = sistemaRows.find((row) => String(row._id) === fila.sistema.pago_id);
+        const fechaSistemaVerificable = identificarMovimiento({ referencia: fila.sistema.referencia,
+          fecha: parseFecha(pagoActual.fecha_pago), monto_bs: movimiento.monto_bs });
+        const candidatosProvincial = priorizarDescripcionProvincial ? bancoRows.filter((row) =>
+          identificarPagador(row, pagoActual).matchPor && areAmountsEqual(row.monto_bs, pagoActual.monto_pagado_bs)
+          && areDatesWithinDays(row.fecha, pagoActual.fecha_pago, 1)) : [];
+        const pagosProvincial = priorizarDescripcionProvincial ? [...sistemaRows, ...pagosExternos].filter((row) =>
+          identificarPagador(filaBanco, row).matchPor && areAmountsEqual(row.monto_pagado_bs, movimiento.monto_bs)
+          && areDatesWithinDays(parseFecha(row.fecha_pago), movimiento.fecha, 1)) : [];
+        const confirmadosRelacionados = pagosPrevios.filter((pago) =>
+          coincidePagoConfirmado(pago, movimiento, referenciaComparada, priorizarDescripcionProvincial,
+            parseFecha(pagoActual.fecha_pago)));
+        const motivo = !priorizarDescripcionProvincial && filaBanco?.es_formato_provincial
+          ? 'Este formato no identifica el movimiento bancario con una referencia verificable.'
+          : !huella ? 'El movimiento necesita referencia, fecha y monto validos.'
+          : priorizarDescripcionProvincial && !claveReferencia ? 'El pago reportado necesita una referencia de al menos seis digitos.'
+          : priorizarDescripcionProvincial && !fechaSistemaVerificable ? 'El pago reportado necesita una fecha valida.'
+          : priorizarDescripcionProvincial && coincidencias === matchParcial
+            ? 'La coincidencia necesita cedula o telefono, monto y fecha verificables.'
+          : usadas.has(huella) || (claveReferencia && usadas.has(claveReferencia))
+            || (referenciaBanco && usadas.has(referenciaBanco))
+            ? 'Este movimiento bancario o referencia ya fue conciliado.'
+            : confirmadosRelacionados.length
+              ? 'Un pago confirmado previamente puede corresponder al mismo movimiento.'
+            : huellasArchivo.filter((item) => item === huella).length > 1 ? 'Hay movimientos bancarios indistinguibles.'
+              : referenciaBanco && referenciasBanco.filter((item) => item === referenciaBanco).length > 1
+                ? 'Hay referencias bancarias indistinguibles.'
+              : candidatosProvincial.length > 1 ? 'Hay varios movimientos bancarios que pueden corresponder al pago.'
+              : competidores.length > 1 || pagosExternos.some((pago) => referenciasCoinciden(pago.referencia, referenciaComparada))
+                || pagosProvincial.length > 1
+                ? 'Varios pagos reportados pueden corresponder al mismo movimiento.' : '';
+        if (motivo) {
+          bloqueados.push({ ...fila, motivo });
+          const pagosRelacionados = sistemaRows.filter((row) =>
+            row === pagoActual || competidores.includes(row) || pagosProvincial.includes(row));
+          const externosRelacionados = [...pagosExternos.filter((row) =>
+            referenciasCoinciden(row.referencia, referenciaComparada) || pagosProvincial.includes(row)), ...confirmadosRelacionados];
+          if (pagosRelacionados.length > 1 || externosRelacionados.length) {
+            gruposConflicto.push({ filaBanco, pagos: pagosRelacionados, externos: externosRelacionados });
+          }
+          coincidencias.splice(indice, 1);
+          continue;
+        }
+        fila.prueba = crearPrueba({ tenant: resolveRequestTenantId(req), actor: String(req.user.id), tipo: tipoConciliacion,
+          pagoId: fila.sistema.pago_id, revision: fila.sistema.revision_pago, banco: bancoConciliacion, huella, movimiento,
+          fechaSistema: parseFecha(pagoActual.fecha_pago),
+          ...(claveReferencia ? { claveReferencia, referenciaSistema: fila.sistema.referencia } : {}) });
+      }
+    }
+    const externosEnConflicto = [...new Map(gruposConflicto.flatMap((grupo) => grupo.externos)
+      .map((pago) => [`${pago.registro_tipo}:${pago._id}`, pago])).values()];
+    const detallesExternos = externosEnConflicto.length
+      ? await detallesConflictosExternos(req, tenantModels, externosEnConflicto, tipoConciliacion) : new Map();
+    for (const grupo of gruposConflicto) {
+      for (const pago of grupo.pagos) {
+        const pagoId = String(pago._id);
+        let fila = bloqueados.find((item) => item.sistema.pago_id === pagoId);
+        if (!fila) {
+          for (const coincidencias of [matchTotal, matchParcial]) {
+            const indice = coincidencias.findIndex((item) => item.sistema.pago_id === pagoId);
+            if (indice >= 0) {
+              [fila] = coincidencias.splice(indice, 1);
+              delete fila.prueba;
+              break;
+            }
+          }
+          if (!fila) {
+            const identificador = priorizarDescripcionProvincial ? identificarPagador(grupo.filaBanco, pago) : {
+              matchPor: 'referencia', identificadorBanco: grupo.filaBanco.referencia || '',
+              identificadorSistema: pago.referencia || ''
+            };
+            fila = buildMatchRecord({ banco: grupo.filaBanco, sistema: pago, tipo: 'bloqueado', ...identificador });
+          }
+          fila.motivo = 'Varios pagos reportados pueden corresponder al mismo movimiento.';
+          bloqueados.push(fila);
+        }
+        fila.tipo = 'bloqueado';
+        const relacionados = fila.conflicto_con || [];
+        for (const otro of grupo.pagos) {
+          const otroId = String(otro._id);
+          if (otroId !== pagoId && !relacionados.some((item) => item.pago_id === otroId)) {
+            relacionados.push({ pago_id: otroId, alumno: otro.alumno, contexto: otro.contexto,
+              referencia: otro.referencia, monto_bs: otro.monto_pagado_bs, fecha: otro.fecha_pago });
+          }
+        }
+        for (const externo of grupo.externos) {
+          const detalle = detallesExternos.get(`${externo.registro_tipo}:${externo._id}`);
+          if (detalle && !relacionados.some((item) =>
+            item.registro_tipo === detalle.registro_tipo && item.pago_id === detalle.pago_id)) {
+            relacionados.push(detalle);
+          } else if (!detalle && !relacionados.some((item) => item.restringido)) {
+            relacionados.push({ restringido: true, alumno: 'Pago de otro concepto (sin acceso a sus detalles)' });
+          }
+        }
+        fila.conflicto_con = relacionados;
+      }
+    }
+    const idsBloqueados = new Set(bloqueados.map((fila) => fila.sistema.pago_id));
+    const sinCoincidenciaSistemaFinal = sinCoincidenciaSistema.filter((fila) => !idsBloqueados.has(fila.sistema.pago_id));
     const pagoIdsConfirmables = matchTotal.map((m) => m.sistema.pago_id);
 
     return res.json({
@@ -1041,13 +1246,15 @@ exports.previsualizarConciliacion = async (req, res) => {
         total_sistema_en_revision: sistemaRows.length,
         match_total: matchTotal.length,
         match_parcial: matchParcial.length,
+        movimientos_bloqueados: bloqueados.length,
         sin_coincidencia_excel: sinCoincidenciaExcel.length,
-        sin_coincidencia_sistema: sinCoincidenciaSistema.length
+        sin_coincidencia_sistema: sinCoincidenciaSistemaFinal.length
       },
       match_total: matchTotal,
       match_parcial: matchParcial,
+      movimientos_bloqueados: bloqueados,
       sin_coincidencia_excel: sinCoincidenciaExcel,
-      sin_coincidencia_sistema: sinCoincidenciaSistema,
+      sin_coincidencia_sistema: sinCoincidenciaSistemaFinal,
       pago_ids_confirmables: pagoIdsConfirmables
     });
   } catch (err) {
@@ -1056,8 +1263,9 @@ exports.previsualizarConciliacion = async (req, res) => {
 };
 
 exports.confirmarMatchTotal = async (req, res) => {
+  let tenantModels;
   try {
-    const tenantModels = await getTenantConciliacionModels(req);
+    tenantModels = await getTenantConciliacionModels(req);
     const {
       Mensualidad: TenantMensualidad,
       PagoDetalle: TenantPagoDetalle,
@@ -1077,26 +1285,72 @@ exports.confirmarMatchTotal = async (req, res) => {
     ) {
       return res.status(403).json({ error: 'No tienes permiso para confirmar pagos de uniformes.' });
     }
+    if (tipoConciliacion === TIPO_CONCILIACION.CAMPANIAS
+      && (!req.user?.id || !['admin', 'super_admin'].includes(req.user.rol))) {
+      return res.status(403).json({ error: 'Solo administracion puede confirmar cobros adicionales.' });
+    }
 
     const pagoIds = Array.isArray(req.body?.pago_ids) ? req.body.pago_ids : [];
     if (!pagoIds.length) {
       return res.status(400).json({ error: 'Debes enviar al menos un pago para confirmar' });
     }
+    let pruebas = [];
+    let MovimientoConciliado;
+    if (!req.confirmacionManualAgrupada) {
+      const entrada = req.body?.pruebas;
+      if (!req.user?.id || pagoIds.length > 1000 || pagoIds.some((id) => typeof id !== 'string')
+        || new Set(pagoIds).size !== pagoIds.length || !Array.isArray(entrada) || entrada.length !== pagoIds.length
+        || entrada.some((item) => !item || !pagoIds.includes(item.pago_id) || typeof item.prueba !== 'string')
+        || new Set(entrada.map((item) => item.pago_id)).size !== pagoIds.length) {
+        return res.status(400).json({ error: 'Procesa nuevamente el archivo antes de confirmar.' });
+      }
+      pruebas = entrada.map((item) => verificarPrueba(item.prueba, { tenant: resolveRequestTenantId(req),
+        actor: String(req.user.id), tipo: tipoConciliacion, pagoId: item.pago_id }));
+      if (new Set(pruebas.map((item) => item.huella)).size !== pruebas.length) {
+        throw errorConciliacion('Un movimiento bancario no puede confirmar varios pagos.');
+      }
+      const clavesReferencia = pruebas.map((item) => item.claveReferencia).filter(Boolean);
+      if (new Set(clavesReferencia).size !== clavesReferencia.length) {
+        throw errorConciliacion('Una referencia reportada no puede confirmar varios pagos.');
+      }
+      MovimientoConciliado = getTenantModel(tenantModels.connection, 'MovimientoConciliado');
+      await MovimientoConciliado.init();
+    }
+    const revisionEsperada = (id) => pruebas.find((item) => item.pagoId === String(id))?.revision;
+    const reservar = async (session) => {
+      await serializarConfirmacion(tenantModels.connection, session);
+      if (!MovimientoConciliado) {
+        const grupos = await aplicarSession(TenantPagoAgrupado.find({ _id: { $in: pagoIds } })
+          .select('_id metodo_pago referencia fecha_pago'), session).lean();
+        await verificarConfirmacionManual(tenantModels, grupos, session);
+        return false;
+      }
+      if (await registrarMovimientos(MovimientoConciliado, pruebas, session, String(req.user.id), tipoConciliacion)) return true;
+      const anteriores = await pagosConfirmados(tenantModels, pruebas
+        .flatMap((prueba) => [prueba.movimiento.fecha, prueba.fechaSistema]).filter(Boolean), session);
+      if (pruebas.some((prueba) => anteriores.some((pago) =>
+        !(pago.registro_tipo === tipoConciliacion && String(pago._id) === prueba.pagoId)
+        && coincidePagoConfirmado(pago, prueba.movimiento,
+          prueba.movimiento.formato === 'provincial' ? prueba.referenciaSistema : prueba.movimiento.referencia,
+          prueba.movimiento.formato === 'provincial', prueba.fechaSistema)))) {
+        throw errorConciliacion('Un pago confirmado previamente puede corresponder al mismo movimiento. Procesa nuevamente el archivo.');
+      }
+      return false;
+    };
 
     if (tipoConciliacion === TIPO_CONCILIACION.CAMPANIAS) {
-      if (!req.user?.id || !['admin', 'super_admin'].includes(req.user.rol)) {
-        return res.status(403).json({ error: 'Solo administracion puede confirmar cobros adicionales.' });
-      }
       const revisiones = req.body.revisiones;
       if (pagoIds.length > 1000 || pagoIds.some((id) => typeof id !== 'string' || !/^[a-f\d]{24}$/i.test(id))
         || new Set(pagoIds).size !== pagoIds.length || !Array.isArray(revisiones) || revisiones.length !== pagoIds.length
         || revisiones.some((item) => !item || !pagoIds.includes(item.pago_id) || typeof item.revision !== 'string'
-          || !/^[a-f\d]{64}$/.test(item.revision)) || new Set(revisiones.map((item) => item.pago_id)).size !== pagoIds.length) {
+          || !/^[a-f\d]{64}$/.test(item.revision) || item.revision !== revisionEsperada(item.pago_id))
+        || new Set(revisiones.map((item) => item.pago_id)).size !== pagoIds.length) {
         return res.status(400).json({ error: 'Revisa la seleccion y vuelve a procesar el archivo de conciliacion.' });
       }
       const models = Object.fromEntries(['CampaniaCobro', 'CargoCampania', 'PagoCampania']
         .map((nombre) => [nombre, getTenantModel(tenantModels.connection, nombre)]));
       const actualizadas = await ejecutarConTransaccion(models.CargoCampania, async (session) => {
+        if (await reservar(session)) return 0;
         const pagos = await aplicarSession(models.PagoCampania.find({ _id: { $in: pagoIds } }).sort({ _id: 1 }), session).lean();
         if (pagos.length !== pagoIds.length) throw Object.assign(new Error('Un pago no existe en esta academia.'), { status: 404 });
         let cantidad = 0;
@@ -1115,65 +1369,64 @@ exports.confirmarMatchTotal = async (req, res) => {
     }
 
     if (tipoConciliacion === TIPO_CONCILIACION.UNIFORMES) {
-      const pedidos = await TenantUniformePedido.find({
-        _id: { $in: pagoIds },
-        estado: 'pago_en_revision'
-      });
+      const actualizadas = await ejecutarConTransaccion(TenantUniformePedido, async (session) => {
+        if (await reservar(session)) return 0;
+        const pedidos = await aplicarSession(TenantUniformePedido.find({ _id: { $in: pagoIds }, estado: 'pago_en_revision' }), session);
+        if (pedidos.length !== pagoIds.length) throw errorConciliacion('Un pedido cambio. Procesa nuevamente el archivo.');
+        let cantidad = 0;
+        for (const pedido of pedidos) {
+          if (revisionDocumento(pedido, pedido.monto_ultimo_pago_bs) !== revisionEsperada(pedido._id)) {
+            throw errorConciliacion('Un pedido cambio. Procesa nuevamente el archivo.');
+          }
+          const totalPedido = Number(pedido.precio) || 0;
+          const montoPrevioPagado = Number(pedido.monto_pagado) || 0;
+          const montoPrevioPagadoBs = Number(pedido.monto_pagado_bs) || 0;
+          const montoUltimoPagoRaw = Number(pedido.monto_ultimo_pago);
+          const montoUltimoPagoBsRaw = Number(pedido.monto_ultimo_pago_bs);
+          const saldoPendienteActual = Math.max(totalPedido - montoPrevioPagado, 0);
+          const montoUltimoPago = Number.isFinite(montoUltimoPagoRaw) && montoUltimoPagoRaw > 0
+            ? Math.min(montoUltimoPagoRaw, saldoPendienteActual)
+            : saldoPendienteActual;
+          const factorAjusteUltimoPago = Number.isFinite(montoUltimoPagoRaw) && montoUltimoPagoRaw > 0
+            ? (montoUltimoPago / montoUltimoPagoRaw)
+            : 1;
+          const montoUltimoPagoBs = Number.isFinite(montoUltimoPagoBsRaw) && montoUltimoPagoBsRaw > 0
+            ? (montoUltimoPagoBsRaw * factorAjusteUltimoPago)
+            : 0;
 
-      if (!pedidos.length) {
-        return res.status(404).json({ error: 'No se encontraron pedidos en pago_en_revision para confirmar' });
-      }
+          const totalPagado = Math.min(totalPedido, montoPrevioPagado + montoUltimoPago);
+          const totalPagadoBs = montoPrevioPagadoBs + montoUltimoPagoBs;
+          const saldoPendiente = Math.max(totalPedido - totalPagado, 0);
 
-      let actualizadas = 0;
+          pedido.pagos_historial = Array.isArray(pedido.pagos_historial) ? pedido.pagos_historial : [];
+          pedido.pagos_historial.push({
+            monto_pagado: montoUltimoPago,
+            monto_pagado_bs: montoUltimoPagoBs,
+            metodo_pago: pedido.metodo_pago,
+            referencia: pedido.referencia,
+            telefono_pago: pedido.telefono_pago,
+            cedula_titular: pedido.cedula_titular,
+            comprobante_url: pedido.comprobante_url,
+            fecha_pago: pedido.fecha_pago
+          });
 
-      for (const pedido of pedidos) {
-        const totalPedido = Number(pedido.precio) || 0;
-        const montoPrevioPagado = Number(pedido.monto_pagado) || 0;
-        const montoPrevioPagadoBs = Number(pedido.monto_pagado_bs) || 0;
-        const montoUltimoPagoRaw = Number(pedido.monto_ultimo_pago);
-        const montoUltimoPagoBsRaw = Number(pedido.monto_ultimo_pago_bs);
-        const saldoPendienteActual = Math.max(totalPedido - montoPrevioPagado, 0);
-        const montoUltimoPago = Number.isFinite(montoUltimoPagoRaw) && montoUltimoPagoRaw > 0
-          ? Math.min(montoUltimoPagoRaw, saldoPendienteActual)
-          : saldoPendienteActual;
-        const factorAjusteUltimoPago = Number.isFinite(montoUltimoPagoRaw) && montoUltimoPagoRaw > 0
-          ? (montoUltimoPago / montoUltimoPagoRaw)
-          : 1;
-        const montoUltimoPagoBs = Number.isFinite(montoUltimoPagoBsRaw) && montoUltimoPagoBsRaw > 0
-          ? (montoUltimoPagoBsRaw * factorAjusteUltimoPago)
-          : 0;
-
-        const totalPagado = Math.min(totalPedido, montoPrevioPagado + montoUltimoPago);
-        const totalPagadoBs = montoPrevioPagadoBs + montoUltimoPagoBs;
-        const saldoPendiente = Math.max(totalPedido - totalPagado, 0);
-
-        pedido.pagos_historial = Array.isArray(pedido.pagos_historial) ? pedido.pagos_historial : [];
-        pedido.pagos_historial.push({
-          monto_pagado: montoUltimoPago,
-          monto_pagado_bs: montoUltimoPagoBs,
-          metodo_pago: pedido.metodo_pago,
-          referencia: pedido.referencia,
-          telefono_pago: pedido.telefono_pago,
-          cedula_titular: pedido.cedula_titular,
-          comprobante_url: pedido.comprobante_url,
-          fecha_pago: pedido.fecha_pago
-        });
-
-        pedido.monto_pagado = totalPagado;
-        pedido.monto_pagado_bs = totalPagadoBs;
-        pedido.saldo_pendiente = saldoPendiente;
-        pedido.estado = saldoPendiente > 0 ? 'abono' : 'verificado';
-        pedido.metodo_pago = undefined;
-        pedido.referencia = undefined;
-        pedido.telefono_pago = undefined;
-        pedido.cedula_titular = undefined;
-        pedido.comprobante_url = undefined;
-        pedido.fecha_pago = undefined;
-        pedido.monto_ultimo_pago = 0;
-        pedido.monto_ultimo_pago_bs = 0;
-        await pedido.save();
-        actualizadas += 1;
-      }
+          pedido.monto_pagado = totalPagado;
+          pedido.monto_pagado_bs = totalPagadoBs;
+          pedido.saldo_pendiente = saldoPendiente;
+          pedido.estado = saldoPendiente > 0 ? 'abono' : 'verificado';
+          pedido.metodo_pago = undefined;
+          pedido.referencia = undefined;
+          pedido.telefono_pago = undefined;
+          pedido.cedula_titular = undefined;
+          pedido.comprobante_url = undefined;
+          pedido.fecha_pago = undefined;
+          pedido.monto_ultimo_pago = 0;
+          pedido.monto_ultimo_pago_bs = 0;
+          await pedido.save({ session });
+          cantidad += 1;
+        }
+        return cantidad;
+      }, { obligatoria: true });
 
       await registrarOperacion(req, {
         tipo: 'conciliacion_bancaria',
@@ -1199,10 +1452,12 @@ exports.confirmarMatchTotal = async (req, res) => {
     const idsAgrupados = new Set(pagosAgrupados.map((pago) => String(pago._id)));
     const idsIndividuales = pagoIds.filter((id) => !idsAgrupados.has(String(id)));
     const confirmar = async (session) => {
+      if (await reservar(session)) return 0;
       for (const original of pagosAgrupados) {
         const grupo = await aplicarSession(TenantPagoAgrupado.findById(original._id), session);
         if (!grupo || grupo.estado !== 'En revision'
-          || String(grupo.updatedAt) !== String(original.updatedAt) || grupo.__v !== original.__v) {
+          || String(grupo.updatedAt) !== String(original.updatedAt) || grupo.__v !== original.__v
+          || (MovimientoConciliado && revisionDocumento(grupo, grupo.monto_total_bs) !== revisionEsperada(grupo._id))) {
           throw grupoModificado();
         }
         grupo.estado = 'Conciliado';
@@ -1213,7 +1468,11 @@ exports.confirmarMatchTotal = async (req, res) => {
       }
       const pagosIndividuales = await aplicarSession(TenantPagoDetalle.find({
         _id: { $in: idsIndividuales }, id_pago_agrupado: null
-      }).select('_id id_mensualidad'), session);
+      }), session);
+      if (pagosIndividuales.length !== idsIndividuales.length || (MovimientoConciliado
+        && pagosIndividuales.some((pago) => revisionDocumento(pago, pago.monto_pagado_bs) !== revisionEsperada(pago._id)))) {
+        throw errorConciliacion('Un pago cambio. Procesa nuevamente el archivo.');
+      }
       const detallesAgrupados = pagosAgrupados.length
         ? await aplicarSession(TenantPagoDetalle.find({ id_pago_agrupado: { $in: pagosAgrupados.map((pago) => pago._id) } })
           .select('_id id_mensualidad id_pago_agrupado'), session)
@@ -1235,10 +1494,25 @@ exports.confirmarMatchTotal = async (req, res) => {
           if (session) throw grupoModificado();
           continue;
         }
+        if (MovimientoConciliado && mensualidad.estatus !== 'En revision') {
+          throw errorConciliacion('Una mensualidad cambio. Procesa nuevamente el archivo.');
+        }
         const tieneCredito = mensualidad.credito_aplicado > 0 || mensualidad.saldo_a_favor_generado > 0;
         if (tieneCredito && !session) throw Object.assign(new Error('Confirmar saldo a favor requiere una transaccion.'), { status: 503 });
         const pagosMensualidad = await aplicarSession(TenantPagoDetalle.find({ id_mensualidad: mensualidad._id })
-          .select('monto_pagado monto_pagado_bs fecha_pago createdAt'), session);
+          .select('id_pago_agrupado monto_pagado monto_pagado_bs fecha_pago createdAt'), session);
+        if (MovimientoConciliado) {
+          const otros = [...new Set(pagosMensualidad.map((pago) => String(pago.id_pago_agrupado || pago._id))
+            .filter((id) => !pagoIds.includes(id)))];
+          if (otros.length) {
+            const conciliados = await aplicarSession(MovimientoConciliado.find({
+              tipo_conciliacion: tipoConciliacion, pago_id: { $in: otros }
+            }).select('pago_id'), session).lean();
+            if (otros.some((id) => !conciliados.some((movimiento) => movimiento.pago_id === id))) {
+              throw errorConciliacion('La mensualidad tiene otros pagos sin conciliacion comprobable. Revisalos antes de continuar.');
+            }
+          }
+        }
         const { totalPagado, cubreEsperadoConTolerancia } = obtenerCoberturaMensualidad(mensualidad.monto_esperado, pagosMensualidad);
         mensualidad.pago_en_revision = false;
         mensualidad.estatus = totalPagado <= 0 ? 'Pendiente' : (cubreEsperadoConTolerancia ? 'Pagado' : 'Abono');
@@ -1273,6 +1547,15 @@ exports.confirmarMatchTotal = async (req, res) => {
       pagos_recibidos: pagoIds.length
     });
   } catch (err) {
+    if (err.conflictos && req.confirmacionManualAgrupada) {
+      try {
+        const conflictos = await respuestaConflictoManual(req, tenantModels, err.conflictos, err.movimientos);
+        return res.status(err.status).json({ error: err.message, conflictos });
+      } catch (detalleError) {
+        console.error('Error al consultar el detalle del conflicto de confirmacion:', detalleError);
+        return res.status(500).json({ error: 'No se pudo consultar el detalle del conflicto. No se confirmó el pago.' });
+      }
+    }
     return res.status(err.status || 500).json({ error: err.message || 'Error al confirmar pagos' });
   }
 };

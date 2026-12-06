@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
-  Box,
   Button,
   Checkbox,
   Chip,
@@ -132,6 +131,9 @@ function estadoChip(tipo) {
   if (tipo === 'match_parcial') {
     return <Chip icon={<WarningAmberIcon />} label="Match parcial" sx={{ ...sharedSx, bgcolor: '#fef3c7', color: '#92400e' }} />;
   }
+  if (tipo === 'bloqueado') {
+    return <Chip icon={<ErrorOutlineIcon />} label="Bloqueado" sx={{ ...sharedSx, bgcolor: '#fee2e2', color: '#991b1b' }} />;
+  }
   return <Chip icon={<ErrorOutlineIcon />} label="Sin coincidencia" sx={{ ...sharedSx, bgcolor: '#fee2e2', color: '#991b1b' }} />;
 }
 
@@ -150,6 +152,7 @@ export default function ConciliacionBancaria() {
   const [bancoConciliacion, setBancoConciliacion] = useState('');
   const [parcialesSeleccionados, setParcialesSeleccionados] = useState([]);
   const [dialogConfirmParcialesOpen, setDialogConfirmParcialesOpen] = useState(false);
+  const [conflictoActivo, setConflictoActivo] = useState(null);
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(10);
   const theme = useTheme();
@@ -207,6 +210,10 @@ export default function ConciliacionBancaria() {
       setError('Formato no permitido. Usa .xlsx o .txt');
       return;
     }
+    if (!bancoConciliacion) {
+      setError('Selecciona el banco receptor antes de procesar el archivo.');
+      return;
+    }
 
     setLoading(true);
     setError('');
@@ -228,6 +235,11 @@ export default function ConciliacionBancaria() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Error al previsualizar conciliacion');
+      if (!Array.isArray(data.match_total) || !Array.isArray(data.match_parcial)
+        || !Array.isArray(data.movimientos_bloqueados) || !Array.isArray(data.pago_ids_confirmables)
+        || [...data.match_total, ...data.match_parcial].some((fila) => !fila.sistema?.pago_id || typeof fila.prueba !== 'string')) {
+        throw new Error('No se pudo verificar la conciliacion. Procesa nuevamente el archivo.');
+      }
       if (tipoConciliacion === TIPO_CONCILIACION.CAMPANIAS && (data.tipo_conciliacion !== tipoConciliacion
         || !Array.isArray(data.match_total) || !Array.isArray(data.match_parcial) || !Array.isArray(data.pago_ids_confirmables)
         || [...data.match_total, ...data.match_parcial].some((fila) => fila.sistema?.registro_tipo !== TIPO_CONCILIACION.CAMPANIAS
@@ -250,6 +262,11 @@ export default function ConciliacionBancaria() {
       .filter((fila) => ids.includes(fila.sistema.pago_id))
       .map((fila) => ({ pago_id: fila.sistema.pago_id, revision: fila.sistema.revision_pago }))
   } : {};
+  const pruebasMovimientos = (ids) => ({
+    pruebas: [...(resultado?.match_total || []), ...(resultado?.match_parcial || [])]
+      .filter((fila) => ids.includes(fila.sistema.pago_id))
+      .map((fila) => ({ pago_id: fila.sistema.pago_id, prueba: fila.prueba }))
+  });
   const etiquetaRegistros = tipoConciliacion === TIPO_CONCILIACION.CAMPANIAS ? 'pagos de cobros adicionales'
     : tipoConciliacion === TIPO_CONCILIACION.UNIFORMES ? 'pedidos de uniforme' : 'mensualidades';
 
@@ -273,6 +290,7 @@ export default function ConciliacionBancaria() {
         body: JSON.stringify({
           pago_ids: ids,
           tipo_conciliacion: tipoConciliacion,
+          ...pruebasMovimientos(ids),
           ...revisionesCampanias(ids)
         })
       });
@@ -349,6 +367,7 @@ export default function ConciliacionBancaria() {
         body: JSON.stringify({
           pago_ids: parcialesSeleccionados,
           tipo_conciliacion: tipoConciliacion,
+          ...pruebasMovimientos(parcialesSeleccionados),
           ...revisionesCampanias(parcialesSeleccionados)
         })
       });
@@ -411,10 +430,14 @@ export default function ConciliacionBancaria() {
       motivo: (row.motivo || []).join(', ') || '-'
     }));
 
-    const parcial = (resultado.match_parcial || []).map((row) => ({
-      tipo: 'match_parcial',
+    const parcial = [
+      ...(resultado.match_parcial || []).map((row) => ({ ...row, tipoVisible: 'match_parcial' })),
+      ...(resultado.movimientos_bloqueados || []).map((row) => ({ ...row, tipoVisible: 'bloqueado' }))
+    ].map((row) => ({
+      tipo: row.tipoVisible,
       pagoId: row.sistema?.pago_id || '',
       pagoAgrupadoId: row.sistema?.pago_agrupado_id || '',
+      conflictoCon: Array.isArray(row.conflicto_con) ? row.conflicto_con : [],
       alumno: row.sistema?.alumno || '-',
       contextoSistema: row.sistema?.contexto || '',
       monedaSistema: row.sistema?.moneda || monedaActiva,
@@ -433,7 +456,7 @@ export default function ConciliacionBancaria() {
       montoExcel: row.excel?.monto_bs,
       fechaSistema: row.sistema?.fecha || '-',
       fechaExcel: row.excel?.fecha || '-',
-      motivo: (row.motivo || []).join(', ') || '-'
+      motivo: Array.isArray(row.motivo) ? row.motivo.join(', ') : row.motivo || '-'
     }));
 
     const noSistema = (resultado.sin_coincidencia_sistema || []).map((row) => ({
@@ -458,7 +481,7 @@ export default function ConciliacionBancaria() {
       montoExcel: null,
       fechaSistema: row.sistema?.fecha || '-',
       fechaExcel: '-',
-      motivo: 'Existe en sistema pero no aparece en banco'
+      motivo: row.motivo || 'Existe en sistema pero no aparece en banco'
     }));
 
     const noExcel = (resultado.sin_coincidencia_excel || []).map((row) => ({
@@ -517,6 +540,7 @@ export default function ConciliacionBancaria() {
   const totalRevision = summary.total_sistema_en_revision || 0;
   const totalMatch = summary.match_total || 0;
   const totalParcial = summary.match_parcial || 0;
+  const totalBloqueados = summary.movimientos_bloqueados || 0;
   const totalSinMatch = (summary.sin_coincidencia_excel || 0) + (summary.sin_coincidencia_sistema || 0);
 
   return (
@@ -696,6 +720,7 @@ export default function ConciliacionBancaria() {
           <div className="conciliacionStatusChips">
             <Chip size="small" label={`TOTAL: ${totalMatch}`} className="chipTotal" />
             <Chip size="small" label={`PARCIAL: ${totalParcial}`} className="chipParcial" />
+            <Chip size="small" label={`PAGOS BLOQUEADOS: ${totalBloqueados}`} className="chipSin" />
             <Chip size="small" label={`SIN MATCH: ${totalSinMatch}`} className="chipSin" />
           </div>
         </Paper>
@@ -703,6 +728,18 @@ export default function ConciliacionBancaria() {
 
       {resultado && (
         <div className="conciliacionTableSection">
+          {totalBloqueados > 0 && <Alert severity="warning" sx={{ mb: 2 }}>
+            Hay pagos bloqueados porque el movimiento ya fue conciliado o no se puede identificar con seguridad.
+            Varios pagos pueden estar vinculados al mismo movimiento; revisa el conflicto y el motivo de cada fila.
+          </Alert>}
+          <Alert severity="info" sx={{ mb: 2 }}>
+            La conciliación registra los movimientos bancarios confirmados desde su activación.
+            También compara pagos confirmados anteriormente, incluso manualmente; esos pagos no prueban por sí solos el movimiento bancario.
+            Las referencias de pagos confirmados se comparan con la fecha del banco y la fecha reportada, con hasta un día de diferencia.
+            Se bloquean reportes en revisión que compartan los últimos seis dígitos de la referencia, incluso entre bancos.
+            En Provincial se comparan cédula o teléfono, fecha y monto; los movimientos o reportes ambiguos se bloquean.
+            La protección no utiliza el saldo para distinguir movimientos que tienen los mismos datos.
+          </Alert>
           <Typography variant="body2" sx={{ color: '#475569', mb: 1.5, fontWeight: 600 }}>
             Criterio actual: se compara el monto pagado registrado en el sistema con el monto del banco, no con el monto esperado. Si la diferencia es menor o igual a Bs {MONTO_TOLERANCIA_BS.toFixed(2)}, el monto se considera coincidente.
           </Typography>
@@ -730,6 +767,17 @@ export default function ConciliacionBancaria() {
                     <span className="label">Alumno</span>
                     <span className="value">{fila.alumno}</span>
                   </div>
+                  {!!fila.conflictoCon?.length && (
+                    <div className="conciliacionMobileRow">
+                      <span className="label">Conflicto</span>
+                      <span className="value">
+                        <Button className="conciliacionConflictButton" size="small"
+                          aria-label={`Ver conflicto de ${fila.alumno}`} onClick={() => setConflictoActivo(fila)}>
+                          Ver conflicto
+                        </Button>
+                      </span>
+                    </div>
+                  )}
                   {!!fila.contextoSistema && (
                     <div className="conciliacionMobileRow">
                       <span className="label">Contexto</span>
@@ -837,7 +885,7 @@ export default function ConciliacionBancaria() {
                   <TableRow sx={{ bgcolor: '#fdfdfd' }}>
                     <TableCell>Sel.</TableCell>
                     <TableCell>Estado</TableCell>
-                    <TableCell>Alumno</TableCell>
+                    <TableCell className="conciliacionAlumnoColumn">Alumno</TableCell>
                     <TableCell>Ref. Sistema</TableCell>
                     <TableCell>Ref. Excel</TableCell>
                     <TableCell>Tel. Sistema</TableCell>
@@ -870,11 +918,17 @@ export default function ConciliacionBancaria() {
                         ) : '-'}
                       </TableCell>
                       <TableCell>{estadoChip(fila.tipo)}</TableCell>
-                      <TableCell>
+                      <TableCell className="conciliacionAlumnoColumn">
                         <div className="conciliacionAlumnoCell">
-                          <Box component="span" sx={{ maxWidth: 300, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{fila.alumno}</Box>
+                          <span className="conciliacionAlumnoNombre">{fila.alumno}</span>
                           {!!fila.contextoSistema && (
                             <Chip size="small" label={fila.contextoSistema} className="conciliacionContextChip" />
+                          )}
+                          {!!fila.conflictoCon?.length && (
+                            <Button className="conciliacionConflictButton" size="small"
+                              aria-label={`Ver conflicto de ${fila.alumno}`} onClick={() => setConflictoActivo(fila)}>
+                              Ver conflicto
+                            </Button>
                           )}
                         </div>
                       </TableCell>
@@ -939,6 +993,56 @@ export default function ConciliacionBancaria() {
       <Snackbar open={!!success} autoHideDuration={2800} onClose={() => setSuccess('')} anchorOrigin={{ vertical: 'top', horizontal: 'center' }}>
         <Alert severity="success" onClose={() => setSuccess('')} sx={{ width: '100%' }}>{success}</Alert>
       </Snackbar>
+
+      <Dialog
+        open={Boolean(conflictoActivo)}
+        onClose={() => setConflictoActivo(null)}
+        aria-labelledby="conciliacion-conflicto-title"
+        fullWidth
+        maxWidth="sm"
+      >
+        <DialogTitle id="conciliacion-conflicto-title" sx={{ fontWeight: 800, color: '#0f172a' }}>
+          Detalle del conflicto
+        </DialogTitle>
+        <DialogContent>
+          <Alert severity="warning" sx={{ mb: 2 }}>
+            Estos pagos podrían corresponder al mismo movimiento bancario. Revisa los datos antes de actuar.
+          </Alert>
+          {conflictoActivo && (
+            <>
+              <Typography variant="overline" sx={{ fontWeight: 700, color: '#64748b' }}>Pago seleccionado</Typography>
+              <div className="conciliacionConflictCard">
+                <strong>{conflictoActivo.alumno}</strong>
+                {conflictoActivo.contextoSistema && <span>{conflictoActivo.contextoSistema}</span>}
+                <div className="conciliacionConflictDetails">
+                  <span>Ref. {conflictoActivo.referenciaSistema}</span>
+                  {conflictoActivo.montoSistema != null && <span>Bs {formatMoney(conflictoActivo.montoSistema)}</span>}
+                  {conflictoActivo.fechaSistema !== '-' && <span>{conflictoActivo.fechaSistema}</span>}
+                </div>
+              </div>
+              <Typography variant="overline" sx={{ fontWeight: 700, color: '#64748b', display: 'block', mt: 2 }}>
+                Pagos relacionados
+              </Typography>
+              {conflictoActivo.conflictoCon.map((pago, index) => (
+                <div className="conciliacionConflictCard" key={`${pago.registro_tipo || ''}-${pago.pago_id || index}`}>
+                  <strong>{pago.alumno || 'Pago sin nombre disponible'}</strong>
+                  {pago.contexto && <span>{pago.contexto}</span>}
+                  {(pago.referencia || pago.monto_bs != null || pago.fecha) && (
+                    <div className="conciliacionConflictDetails">
+                      {pago.referencia && <span>Ref. {pago.referencia}</span>}
+                      {pago.monto_bs != null && <span>Bs {formatMoney(pago.monto_bs)}</span>}
+                      {pago.fecha && <span>{pago.fecha}</span>}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={() => setConflictoActivo(null)}>Cerrar</Button>
+        </DialogActions>
+      </Dialog>
 
       <Dialog
         open={dialogConfirmParcialesOpen}

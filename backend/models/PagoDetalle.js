@@ -37,5 +37,6 @@ const PagoDetalleSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 PagoDetalleSchema.index({ id_pago_agrupado: 1 });
+PagoDetalleSchema.index({ fecha_pago: 1 });
 
 module.exports = mongoose.model('PagoDetalle', PagoDetalleSchema);

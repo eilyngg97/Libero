@@ -2,7 +2,8 @@ const express = require('express');
 const request = require('supertest');
 const jwt = require('jsonwebtoken');
 
-jest.mock('../config/secrets', () => ({ getJwtVerificationSecrets: () => ['qa-campanias-secret'] }));
+jest.mock('../config/secrets', () => ({ getJwtVerificationSecrets: () => ['qa-campanias-secret'],
+  getJwtSigningSecret: () => 'qa-campanias-secret' }));
 jest.mock('../config/tenantBusinessConnection', () => ({
   getTenantBusinessConnection: jest.fn(async (tenant) => ({ tenantId: tenant.tenantId }))
 }));
@@ -139,6 +140,27 @@ describe('portal representante campanas', () => {
     models.Alumno.findById.mockImplementation(() => query({ usuario: 'otro' }));
     expect((await get(`/campanias/mis-cargos?alumnoId=${alumnoId}`)).status).toBe(404);
     expect((await get('/campanias/mis-cargos?alumnoId=invalido')).status).toBe(400);
+  });
+  test('lista solo el saldo disponible para agrupar, respetando la opcion de abonos', async () => {
+    const representante = '110000000000000000000004';
+    models.Alumno.findById.mockReturnValue(query({ usuario: 'admin-qa', representante }));
+    models.Alumno.find = jest.fn(() => query([{ _id: alumnoId }]));
+    models.Representante.findById = jest.fn(() => query({ _id: representante }));
+    const campania = { _id: id, nombre: 'Brazaletes', estado: 'abierta', publicacion: {} };
+    models.CargoCampania.find.mockReturnValue(query([
+      { _id: cargoId, alumno: alumnoId, campania, saldo_pendiente: 45, permitir_abonos: true },
+      { _id: '110000000000000000000005', alumno: alumnoId, campania, saldo_pendiente: 45, permitir_abonos: false },
+      { _id: '110000000000000000000006', alumno: alumnoId, campania, saldo_pendiente: 30, permitir_abonos: true }
+    ]));
+    models.PagoCampania.find = jest.fn(() => query([
+      { cargo: cargoId, monto_pagado: 30 },
+      { cargo: '110000000000000000000005', monto_pagado: 30 },
+      { cargo: '110000000000000000000006', monto_pagado: 30 }
+    ]));
+    const respuesta = await get(`/campanias/cargos-agrupables?alumnoId=${alumnoId}`);
+    expect(respuesta.status).toBe(200);
+    expect(respuesta.body.cargos).toHaveLength(1);
+    expect(respuesta.body.cargos[0]).toMatchObject({ _id: cargoId, saldo_pendiente: 45, disponible: 15 });
   });
   test('no admite confirmar o reportar como confirmado y valida las correcciones', async () => {
     const auth = `Bearer ${tokenPublicacion('usuario')}`;
@@ -846,6 +868,8 @@ suiteMongo('borradores en Mongo temporal aislado', () => {
     getTenantBusinessConnection.mockImplementation(async (tenant) => conexiones[tenant.tenantId]);
     getTenantModel.mockImplementation(modeloReal);
     await Promise.all(Object.values(modelosMongo).map((models) => models.CampaniaCobro.deleteMany({})));
+    await Promise.all(Object.values(conexiones).map((connection) => connection.models.MovimientoConciliado
+      ? connection.models.MovimientoConciliado.deleteMany({}) : Promise.resolve()));
   });
 
   afterAll(async () => {
@@ -1351,6 +1375,31 @@ suiteMongo('borradores en Mongo temporal aislado', () => {
     expect((await registrarMongo('/campanias/pagos-agrupados', { ...datos.agrupado, referencia: '654321' })).status).toBe(409);
   });
 
+  test.each(['primero', 'agrupado'])('agrupa saldo libre con abono en revision y confirma en orden %s', async (orden) => {
+    const datos = await prepararAgrupado();
+    const primero = await registrarMongo(datos.ruta, datos.pagoBody);
+    expect(primero.status).toBe(201);
+    const catalogo = await corregirMongo('get', `/campanias/cargos-agrupables?alumnoId=${datos.cargo.alumno}`);
+    expect(catalogo.status).toBe(200);
+    expect(catalogo.body.cargos.find((cargo) => cargo._id === String(datos.cargo._id)))
+      .toMatchObject({ saldo_pendiente: 30, disponible: 20, __v: 1 });
+    const body = { ...datos.agrupado, solicitud_id: '22000000-0000-4000-8000-000000000002',
+      monto_pagado: 32.5, monto_pagado_bs: 3250,
+      cargos: datos.agrupado.cargos.map((cargo) => ({ ...cargo, version: cargo.cargo === String(datos.cargo._id) ? 1 : cargo.version })) };
+    expect((await registrarMongo('/campanias/pagos-agrupados', { ...body, monto_pagado: 42.5, monto_pagado_bs: 4250 })).status).toBe(409);
+    const creado = await registrarMongo('/campanias/pagos-agrupados', body);
+    expect(creado.status).toBe(201);
+    const reparto = creado.body.pagos.find((pago) => pago.cargo === String(datos.cargo._id));
+    expect(reparto).toMatchObject({ monto_pagado: 20, monto_pagado_bs: 2000, estado: 'en_revision' });
+    expect((await registrarMongo('/campanias/pagos-agrupados', body)).body.repetida).toBe(true);
+    expect((await corregirMongo('get', `/campanias/cargos-agrupables?alumnoId=${datos.cargo.alumno}`)).body.cargos).toHaveLength(0);
+    const confirmar = (pago) => corregirMongo('post', `/campanias/${pago.campania}/cargos/${pago.cargo}/pagos/${pago._id}/confirmar`);
+    const secuencia = orden === 'primero' ? [primero.body.pago, reparto] : [reparto, primero.body.pago];
+    for (const pago of secuencia) expect((await confirmar(pago)).status).toBe(200);
+    expect(await datos.Cargo.findById(datos.cargo._id).lean()).toMatchObject({ saldo_pendiente: 0, estado: 'pagado' });
+    expect(await datos.Cargo.findById(datos.segundo._id).lean()).toMatchObject({ saldo_pendiente: 0, estado: 'pagado' });
+  });
+
   test('agrupados campanias Mongo concilia una transferencia y confirma todos los repartos una sola vez', async () => {
     const datos = await prepararAgrupado();
     expect((await registrarMongo('/campanias/pagos-agrupados', datos.agrupado)).status).toBe(201);
@@ -1362,12 +1411,92 @@ suiteMongo('borradores en Mongo temporal aislado', () => {
     expect(sistema.monto_esperado_bs).toBe(4250);
     expect(sistema.contexto).toContain('Pago agrupado');
     const body = { tipo_conciliacion: 'campanias', pago_ids: [sistema.pago_id],
-      revisiones: [{ pago_id: sistema.pago_id, revision: sistema.revision_pago }] };
+      revisiones: [{ pago_id: sistema.pago_id, revision: sistema.revision_pago }],
+      pruebas: [{ pago_id: sistema.pago_id, prueba: preview.body.match_total[0].prueba }] };
     expect((await registrarMongo('/conciliacion/confirmar-match-total', body)).body.registros_actualizados).toBe(2);
     expect((await registrarMongo('/conciliacion/confirmar-match-total', body)).body.registros_actualizados).toBe(0);
     expect(await datos.Pago.countDocuments({ estado: 'confirmado' })).toBe(2);
     expect(await datos.Cargo.findById(datos.segundo._id).lean()).toMatchObject({ saldo_pendiente: 0, estado: 'pagado', __v: 2 });
     expect((await modelosMongo.alfa.CampaniaCobro.findById(datos.id)).estado).toBe('cerrada');
+  });
+
+  test('conciliacion de campanias muestra ambos reportes individuales de la misma transferencia', async () => {
+    const datos = await prepararPagoMongo();
+    const segundo = await datos.Cargo.findOne({ campania: datos.id, modalidad: 'personalizado' }).lean();
+    const primero = await registrarMongo(datos.ruta, datos.pagoBody);
+    const otro = await registrarMongo(`${datos.base}/cargos/${segundo._id}/pagos`, datos.pagoBody);
+    expect(primero.status).toBe(201);
+    expect(otro.status).toBe(201);
+    const preview = await previsualizarCampanias();
+    expect(preview.status).toBe(200);
+    expect(preview.body.movimientos_bloqueados).toHaveLength(2);
+    expect(preview.body.movimientos_bloqueados.map((fila) => fila.sistema.pago_id))
+      .toEqual(expect.arrayContaining([primero.body.pago._id, otro.body.pago._id]));
+    expect(preview.body.movimientos_bloqueados.every((fila) => fila.conflicto_con.length === 1)).toBe(true);
+    expect(preview.body.sin_coincidencia_sistema).toHaveLength(0);
+    expect(preview.body.pago_ids_confirmables).toHaveLength(0);
+  });
+
+  test('agrupados campanias Mongo muestra todos los atletas al disputar una transferencia de otro concepto', async () => {
+    const datos = await prepararAgrupado();
+    expect((await registrarMongo('/campanias/pagos-agrupados', datos.agrupado)).status).toBe(201);
+    const UniformePedido = modeloReal(conexiones.alfa, 'UniformePedido');
+    const pedido = await UniformePedido.create({ alumno: datos.cargo.alumno, prenda: 'Franela',
+      talla: 'M', precio: 42.5, estado: 'pago_en_revision', monto_ultimo_pago: 42.5, monto_ultimo_pago_bs: 4250,
+      referencia: '123456', fecha_pago: new Date('2026-11-10T12:00:00Z') });
+    try {
+      const preview = await request(app).post('/conciliacion/previsualizar?tipo_conciliacion=uniformes&banco=0102')
+        .set('x-tenant', 'alfa').set('Authorization', `Bearer ${tokenPublicacion()}`)
+        .attach('archivo', Buffer.from('Referencia;Monto;Fecha\n123456;4250;10/11/2026\n'), 'banco.txt');
+      expect(preview.status).toBe(200);
+      expect(preview.body.pago_ids_confirmables).toHaveLength(0);
+      const [conflicto] = preview.body.movimientos_bloqueados[0].conflicto_con;
+      expect(conflicto.contexto).toContain('Cobros adicionales:');
+      expect(conflicto.alumno).toContain(`${datos.cargo.nombres} ${datos.cargo.apellidos}`);
+      expect(conflicto.alumno).toContain(`${datos.segundo.nombres} ${datos.segundo.apellidos}`);
+    } finally {
+      await UniformePedido.deleteOne({ _id: pedido._id });
+    }
+  });
+
+  test('agrupados campanias Mongo confirmados manualmente bloquean una conciliacion de otro concepto', async () => {
+    const datos = await prepararAgrupado();
+    expect((await registrarMongo('/campanias/pagos-agrupados', { ...datos.agrupado, estado: 'confirmado' })).status).toBe(201);
+    const UniformePedido = modeloReal(conexiones.alfa, 'UniformePedido');
+    const pedido = await UniformePedido.create({ alumno: datos.cargo.alumno, prenda: 'Franela',
+      talla: 'M', precio: 42.5, estado: 'pago_en_revision', monto_ultimo_pago: 42.5, monto_ultimo_pago_bs: 4250,
+      referencia: '123456', fecha_pago: new Date('2026-11-10T12:00:00Z') });
+    try {
+      const preview = await request(app).post('/conciliacion/previsualizar?tipo_conciliacion=uniformes&banco=0102')
+        .set('x-tenant', 'alfa').set('Authorization', `Bearer ${tokenPublicacion()}`)
+        .attach('archivo', Buffer.from('Referencia;Monto;Fecha\n123456;4250;10/11/2026\n'), 'banco.txt');
+      expect(preview.status).toBe(200);
+      expect(preview.body.pago_ids_confirmables).toHaveLength(0);
+      const [conflicto] = preview.body.movimientos_bloqueados[0].conflicto_con;
+      expect(conflicto.contexto).toContain('(confirmado previamente)');
+      expect(conflicto.alumno).toContain(`${datos.cargo.nombres} ${datos.cargo.apellidos}`);
+      expect(conflicto.alumno).toContain(`${datos.segundo.nombres} ${datos.segundo.apellidos}`);
+    } finally {
+      await UniformePedido.deleteOne({ _id: pedido._id });
+    }
+  });
+
+  test('agrupados campanias Mongo concilia Provincial por cedula una sola vez', async () => {
+    const datos = await prepararAgrupado();
+    expect((await registrarMongo('/campanias/pagos-agrupados',
+      { ...datos.agrupado, cedula_titular: 'V-12345678' })).status).toBe(201);
+    const archivo = Buffer.from('Fecha;Descripcion;Monto;Saldo\n10/11/2026;CR./REC 0105 V012345678;4250;200000\n');
+    const preview = await previsualizarCampanias(archivo, 'admin', 'alfa', 'provincial.txt', '0108');
+    expect(preview.status).toBe(200);
+    expect(preview.body.match_total).toHaveLength(1);
+    const fila = preview.body.match_total[0];
+    expect(fila.match_por).toBe('cedula');
+    const body = { tipo_conciliacion: 'campanias', pago_ids: [fila.sistema.pago_id],
+      revisiones: [{ pago_id: fila.sistema.pago_id, revision: fila.sistema.revision_pago }],
+      pruebas: [{ pago_id: fila.sistema.pago_id, prueba: fila.prueba }] };
+    expect((await registrarMongo('/conciliacion/confirmar-match-total', body)).body.registros_actualizados).toBe(2);
+    expect((await registrarMongo('/conciliacion/confirmar-match-total', body)).body.registros_actualizados).toBe(0);
+    expect(await datos.Pago.countDocuments({ estado: 'confirmado' })).toBe(2);
   });
 
   test('cierre Mongo agrupado confirmado liquida dos campanas despues de todos los repartos', async () => {
@@ -1453,7 +1582,8 @@ suiteMongo('borradores en Mongo temporal aislado', () => {
     expect((await corregirMongo('patch', ruta, correccion)).status).toBe(200);
     expect((await corregirMongo('patch', ruta, correccion)).body.repetida).toBe(true);
     expect((await registrarMongo('/conciliacion/confirmar-match-total', { tipo_conciliacion: 'campanias', pago_ids: [sistema.pago_id],
-      revisiones: [{ pago_id: sistema.pago_id, revision: sistema.revision_pago }] })).status).toBe(409);
+      revisiones: [{ pago_id: sistema.pago_id, revision: sistema.revision_pago }],
+      pruebas: [{ pago_id: sistema.pago_id, prueba: preview.body.match_total[0].prueba }] })).status).toBe(409);
     const pago = creado.body.pagos[0];
     expect((await corregirMongo('delete', `/campanias/${pago.campania}/cargos/${pago.cargo}/pagos/${pago._id}`, { version: 2 })).status).toBe(409);
     const actualizado = await corregirMongo('get', ruta);
@@ -1475,7 +1605,8 @@ suiteMongo('borradores en Mongo temporal aislado', () => {
     const respuestas = await Promise.all([
       registrarMongo(`/campanias/${pago.campania}/cargos/${pago.cargo}/pagos/${pago._id}/confirmar`, {}),
       registrarMongo('/conciliacion/confirmar-match-total', { tipo_conciliacion: 'campanias', pago_ids: [sistema.pago_id],
-        revisiones: [{ pago_id: sistema.pago_id, revision: sistema.revision_pago }] })
+        revisiones: [{ pago_id: sistema.pago_id, revision: sistema.revision_pago }],
+        pruebas: [{ pago_id: sistema.pago_id, prueba: preview.body.match_total[0].prueba }] })
     ]);
     expect(respuestas.map((respuesta) => respuesta.status)).toEqual([200, 200]);
     expect(await datos.Pago.countDocuments({ estado: 'confirmado' })).toBe(2);
@@ -1559,8 +1690,8 @@ suiteMongo('borradores en Mongo temporal aislado', () => {
   });
 
   const archivoConciliacion = Buffer.from('Referencia;Monto;Fecha\n123456;1000;10/11/2026\n654321;1000;10/11/2026\n');
-  const previsualizarCampanias = (archivo = archivoConciliacion, rol = 'admin', tenant = 'alfa', nombre = 'banco.txt') => request(app)
-    .post('/conciliacion/previsualizar?tipo_conciliacion=campanias').set('x-tenant', tenant)
+  const previsualizarCampanias = (archivo = archivoConciliacion, rol = 'admin', tenant = 'alfa', nombre = 'banco.txt', banco = '0102') => request(app)
+    .post(`/conciliacion/previsualizar?tipo_conciliacion=campanias&banco=${banco}`).set('x-tenant', tenant)
     .set('Authorization', `Bearer ${jwt.sign({ rol, id: 'admin-qa', tenantId: tenant, permisos: ['conciliacion.manage'] }, 'qa-campanias-secret')}`)
     .attach('archivo', archivo, nombre);
   const prepararConciliacionCampanias = async () => {
@@ -1579,7 +1710,8 @@ suiteMongo('borradores en Mongo temporal aislado', () => {
     expect(preview.status).toBe(200);
     const coincidencias = preview.body.match_total;
     const confirmacion = { tipo_conciliacion: 'campanias', pago_ids: coincidencias.map((fila) => fila.sistema.pago_id),
-      revisiones: coincidencias.map((fila) => ({ pago_id: fila.sistema.pago_id, revision: fila.sistema.revision_pago })) };
+      revisiones: coincidencias.map((fila) => ({ pago_id: fila.sistema.pago_id, revision: fila.sistema.revision_pago })),
+      pruebas: coincidencias.map((fila) => ({ pago_id: fila.sistema.pago_id, prueba: fila.prueba })) };
     return { ...datos, otra, segundoCargo, primero: primero.body.pago, segundo: segundo.body.pago, preview: preview.body, confirmacion };
   };
 
@@ -1607,7 +1739,8 @@ suiteMongo('borradores en Mongo temporal aislado', () => {
     expect(parcial.body.match_parcial).toHaveLength(1);
     const sistema = parcial.body.match_parcial[0].sistema;
     const respuesta = await registrarMongo('/conciliacion/confirmar-match-total', { tipo_conciliacion: 'campanias',
-      pago_ids: [sistema.pago_id], revisiones: [{ pago_id: sistema.pago_id, revision: sistema.revision_pago }] });
+      pago_ids: [sistema.pago_id], revisiones: [{ pago_id: sistema.pago_id, revision: sistema.revision_pago }],
+      pruebas: [{ pago_id: sistema.pago_id, prueba: parcial.body.match_parcial[0].prueba }] });
     expect(respuesta.status).toBe(200);
     expect(respuesta.body.registros_actualizados).toBe(1);
     expect(await datos.Pago.countDocuments({ estado: 'en_revision' })).toBe(1);
@@ -1616,7 +1749,7 @@ suiteMongo('borradores en Mongo temporal aislado', () => {
   test('conciliacion campanias Mongo rechaza cambios posteriores, eliminados, tenant y seleccion invalida', async () => {
     const datos = await prepararConciliacionCampanias();
     const ruta = '/conciliacion/confirmar-match-total';
-    expect((await registrarMongo(ruta, datos.confirmacion, 'admin', 'beta')).status).toBe(404);
+    expect((await registrarMongo(ruta, datos.confirmacion, 'admin', 'beta')).status).toBe(409);
     expect((await registrarMongo(ruta, { ...datos.confirmacion, revisiones: [] })).status).toBe(400);
     expect((await registrarMongo(ruta, { ...datos.confirmacion, pago_ids: [datos.primero._id, datos.primero._id] })).status).toBe(400);
     await datos.Pago.updateOne({ _id: datos.segundo._id }, { $set: { referencia: '999999' } });
@@ -1636,6 +1769,7 @@ suiteMongo('borradores en Mongo temporal aislado', () => {
     try { expect((await registrarMongo('/conciliacion/confirmar-match-total', datos.confirmacion)).status).toBe(500); }
     finally { fallo.mockRestore(); }
     expect(await datos.Pago.countDocuments({ estado: 'en_revision' })).toBe(2);
+    expect(await modeloReal(conexiones.alfa, 'MovimientoConciliado').countDocuments()).toBe(0);
     expect(await datos.Cargo.findById(datos.cargo._id).lean()).toMatchObject({ saldo_pendiente: 30, __v: 1 });
     expect((await registrarMongo('/conciliacion/confirmar-match-total', datos.confirmacion)).body.registros_actualizados).toBe(2);
   });

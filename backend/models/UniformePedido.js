@@ -53,4 +53,6 @@ const UniformePedidoSchema = new mongoose.Schema({
   solicitado_por: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }
 }, { timestamps: true });
 
+UniformePedidoSchema.index({ 'pagos_historial.fecha_pago': 1 });
+
 module.exports = mongoose.model('UniformePedido', UniformePedidoSchema);

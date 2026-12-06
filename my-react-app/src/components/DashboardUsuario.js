@@ -228,8 +228,10 @@ function DashboardUsuario() {
                 || !['pendiente', 'abono', 'pagado', 'no_aplica'].includes(cargo.estado)
                 || typeof cargo.saldo_pendiente !== 'number' || !Number.isFinite(cargo.saldo_pendiente)
                 || cargo.saldo_pendiente < 0 || !Number.isSafeInteger(Math.round(cargo.saldo_pendiente * 100))
+                || typeof cargo.permitir_abonos !== 'boolean'
                 || typeof cargo.pago_en_revision !== 'boolean' || typeof cargo.disponible !== 'number' || !Number.isFinite(cargo.disponible)
-                || cargo.disponible < 0 || cargo.disponible > cargo.saldo_pendiente) return true;
+                || cargo.disponible < 0 || cargo.disponible > cargo.saldo_pendiente
+                || (Math.round(cargo.disponible * 100) < Math.round(cargo.saldo_pendiente * 100)) !== cargo.pago_en_revision) return true;
               return false;
             })) throw new Error('No se pudo verificar el total de cobros adicionales.');
             return data.cargos;
@@ -252,7 +254,8 @@ function DashboardUsuario() {
             if (['pendiente', 'abono'].includes(cargo.estado) && cargo.campania.estado !== 'cancelada') {
               const saldo = Math.round(cargo.saldo_pendiente * 100);
               const revision = saldo - Math.round(cargo.disponible * 100);
-              const porPagar = cargo.campania.estado === 'abierta' && !cargo.pago_en_revision ? saldo : 0;
+              const porPagar = cargo.campania.estado === 'abierta' && (cargo.permitir_abonos || !cargo.pago_en_revision)
+                ? Math.round(cargo.disponible * 100) : 0;
               totales[cargo.moneda].porPagar += porPagar;
               totales[cargo.moneda].revision += revision;
               totales[cargo.moneda].otros += saldo - revision - porPagar;

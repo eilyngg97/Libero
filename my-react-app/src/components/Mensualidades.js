@@ -178,6 +178,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	const [archivoError, setArchivoError] = useState('');
 	const [confirmarPagoOpen, setConfirmarPagoOpen] = useState(false);
 	const [confirmandoMensualidad, setConfirmandoMensualidad] = useState(false);
+	const [conflictoConfirmacion, setConflictoConfirmacion] = useState(null);
 	const [confirmarRetiroRecargoOpen, setConfirmarRetiroRecargoOpen] = useState(false);
 	const [retiroRecargoGrupo, setRetiroRecargoGrupo] = useState(null);
 	const [corrigiendoRecargo, setCorrigiendoRecargo] = useState(false);
@@ -636,6 +637,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		if (!mensualidadDetalle?._id) return;
 		try {
 			setConfirmandoMensualidad(true);
+			setConflictoConfirmacion(null);
 			const esPagoAgrupado = Boolean(mensualidadDetalle?.pago_agrupado?.id);
 			const endpoint = esPagoAgrupado
 				? `${process.env.REACT_APP_API_URL}/api/mensualidades/pagos-agrupados/${mensualidadDetalle.pago_agrupado.id}/confirmar`
@@ -648,6 +650,10 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 				}
 			});
 			const data = await res.json();
+			if (!res.ok && Array.isArray(data?.conflictos) && data.conflictos.length) {
+				setConflictoConfirmacion({ mensaje: data.error, pagos: data.conflictos });
+				return;
+			}
 			if (!res.ok) throw new Error(data?.error || 'Error al confirmar el pago');
 			setConfirmarPagoOpen(false);
 			setModalDetalle(false);
@@ -664,6 +670,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 
 	const solicitarConfirmarMensualidad = () => {
 		if (!mensualidadDetalle?._id || confirmandoMensualidad || editandoUltimoPagoInline) return;
+		setConflictoConfirmacion(null);
 		setConfirmarPagoOpen(true);
 	};
 
@@ -3356,6 +3363,18 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 					{pagoAgrupadoDetalle ? 'Confirmar pago agrupado' : 'Confirmar pago'}
 				</DialogTitle>
 				<DialogContent>
+					{conflictoConfirmacion && (
+						<Alert severity="error" sx={{ mb: 2 }}>
+							{conflictoConfirmacion.mensaje}
+							<Box component="ul" sx={{ pl: 2, mb: 0 }}>
+								{conflictoConfirmacion.pagos.map((pago, indice) => (
+									<li key={`${pago.registro_tipo || 'restringido'}-${pago.pago_id || indice}`}>
+										{pago.alumno}{pago.contexto ? ` — ${pago.contexto}` : ''}
+									</li>
+								))}
+							</Box>
+						</Alert>
+					)}
 					{pagoAgrupadoDetalle ? (
 						<Alert severity="warning" sx={{ mt: 0.5 }}>
 							Confirmarás manualmente la transferencia completa de {simboloMonedaCobro}{formatMoney(pagoAgrupadoDetalle.monto_total)}. Las {pagoAgrupadoDetalle.cantidad_atletas} mensualidades vinculadas pasarán juntas a Pagado, aunque la operación no haya coincidido en Conciliación.

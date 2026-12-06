@@ -1,3 +1,4 @@
+process.env.JWT_SECRET_CURRENT = 'qa-credit-conciliacion-secret';
 jest.mock('../config/tenantBusinessConnection', () => ({ getTenantBusinessConnection: jest.fn() }));
 jest.mock('../services/operacionService', () => ({ registrarOperacion: jest.fn().mockResolvedValue(undefined) }));
 
@@ -9,6 +10,7 @@ const conciliacion = require('../controllers/conciliacionController');
 const mensualidades = require('../controllers/mensualidadController');
 const { getReportePagos } = require('../controllers/paymentReportController');
 const { obtenerTrazabilidadCredito } = require('../services/monthlyCredit');
+const { identificarMovimiento, revisionRegistro, crearPrueba } = require('../services/conciliacionMovimiento');
 
 const suite = process.env.RUN_MONGO_CREDIT_TESTS === '1' ? describe : describe.skip;
 
@@ -25,7 +27,7 @@ suite('credito mensual con transacciones Mongo reales en base temporal', () => {
     connection = await mongoose.createConnection(`mongodb://127.0.0.1:27017/${dbName}?replicaSet=rs0`, {
       serverSelectionTimeoutMS: 5000
     }).asPromise();
-    models = Object.fromEntries(['Alumno', 'Representante', 'Mensualidad', 'PagoDetalle', 'PagoAgrupado',
+    models = Object.fromEntries(['Alumno', 'Representante', 'Mensualidad', 'PagoDetalle', 'PagoAgrupado', 'MovimientoConciliado',
       'TenantConfig', 'Sede', 'Reposo', 'MensualidadEliminada'].map((nombre) => [nombre, getTenantModel(connection, nombre)]));
     await Promise.all(Object.values(models).map((model) => model.init()));
     getTenantBusinessConnection.mockResolvedValue(connection);
@@ -87,12 +89,26 @@ suite('credito mensual con transacciones Mongo reales en base temporal', () => {
       monto_base: 24, monto_esperado: 24, monto_sin_recargo_usd: 24, monto_con_recargo_usd: 24,
       fecha_vencimiento: new Date('2026-10-05'), saldo_a_favor_generado: 36,
       estatus: 'En revision', pago_en_revision: true, bloqueo_recargo_automatico: true });
-    const pago = await models.PagoDetalle.create({ id_mensualidad: origen._id, monto_pagado: 60,
-      fecha_pago: new Date('2026-10-07'), metodo_pago: 'QA' });
+    const pago = await models.PagoDetalle.create({ id_mensualidad: origen._id, monto_pagado: 60, monto_pagado_bs: 6000,
+      fecha_pago: new Date('2026-10-07'), metodo_pago: 'Pago movil', referencia: '262626' });
     return { alumno, origen, pago };
   }
 
   function respuesta() { return { status: jest.fn().mockReturnThis(), json: jest.fn() }; }
+
+  async function confirmarConciliacion(pago, res, agrupado = false) {
+    const fecha = new Date(pago.fecha_pago).toISOString().slice(0, 10);
+    const monto = agrupado ? pago.monto_total_bs : pago.monto_pagado_bs;
+    const movimiento = { referencia: pago.referencia, fecha, monto_bs: monto };
+    const huella = identificarMovimiento(movimiento);
+    const pagoId = String(pago._id);
+    const prueba = crearPrueba({ tenant: 'qa-credit', actor: String(usuarioId), tipo: 'mensualidades',
+      pagoId, banco: '0102', movimiento, huella, claveReferencia: huella, referenciaSistema: pago.referencia,
+      fechaSistema: fecha, revision: revisionRegistro({ id: pago._id, referencia: pago.referencia,
+        fecha, monto, telefono: pago.telefono_pago, cedula: pago.cedula_titular, actualizado: pago.updatedAt }) });
+    await conciliacion.confirmarMatchTotal({ tenantId: 'qa-credit', user: { id: String(usuarioId), rol: 'admin' },
+      body: { tipo_conciliacion: 'mensualidades', pago_ids: [pagoId], pruebas: [{ pago_id: pagoId, prueba }] } }, res);
+  }
 
   async function eliminarCuota(id, motivo = 'No corresponde el cobro de este periodo') {
     const res = respuesta();
@@ -402,8 +418,7 @@ suite('credito mensual con transacciones Mongo reales en base temporal', () => {
     if (via === 'manual') {
       await mensualidades.confirmarMensualidad({ tenantId: 'qa-credit', params: { id: String(origen._id) } }, res);
     } else {
-      await conciliacion.confirmarMatchTotal({ tenantId: 'qa-credit', user: { id: String(usuarioId), rol: 'admin' },
-        body: { tipo_conciliacion: 'mensualidades', pago_ids: [String(pago._id)] } }, res);
+      await confirmarConciliacion(pago, res);
     }
     expect(res.status).not.toHaveBeenCalled();
     expect(await models.Mensualidad.findById(noviembre._id)).toMatchObject({ estatus: 'Pagado', credito_en_revision: 0 });
@@ -473,7 +488,8 @@ suite('credito mensual con transacciones Mongo reales en base temporal', () => {
     const noviembre = await generarNoviembre(alumno);
     const otroPago = await models.PagoDetalle.findOne({ id_mensualidad: { $nin: octubreIds } });
     const grupo = await models.PagoAgrupado.create({ codigo: 'QA-PROVISIONAL', monto_total: 80.03,
-      monto_total_bs: 8003, tasa_aplicada: 100, cantidad_atletas: 2, fecha_pago: new Date(), metodo_pago: 'QA' });
+      monto_total_bs: 8003, tasa_aplicada: 100, cantidad_atletas: 2, fecha_pago: new Date(),
+      metodo_pago: 'Pago movil', referencia: '262626' });
     pago.id_pago_agrupado = grupo._id;
     await pago.save();
     otroPago.id_pago_agrupado = grupo._id;
@@ -481,7 +497,7 @@ suite('credito mensual con transacciones Mongo reales en base temporal', () => {
     const res = respuesta();
     if (accion === 'confirmar') {
       await conciliacion.confirmarMatchTotal({ tenantId: 'qa-credit', user: { id: String(usuarioId), rol: 'admin' },
-        body: { tipo_conciliacion: 'mensualidades', pago_ids: [String(grupo._id)] } }, res);
+        confirmacionManualAgrupada: true, body: { tipo_conciliacion: 'mensualidades', pago_ids: [String(grupo._id)] } }, res);
     } else {
       await conciliacion.rechazarPagoAgrupado({ tenantId: 'qa-credit', user: { id: String(usuarioId), rol: 'admin' },
         params: { id: String(grupo._id) }, body: { motivo: 'QA sin transferencia' } }, res);
@@ -514,8 +530,7 @@ suite('credito mensual con transacciones Mongo reales en base temporal', () => {
     expect(registro.status).toHaveBeenCalledWith(201);
     const grupo = await models.PagoAgrupado.findOne().lean();
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-    await conciliacion.confirmarMatchTotal({ tenantId: 'qa-credit', user: { id: String(usuarioId), rol: 'admin' },
-      body: { tipo_conciliacion: 'mensualidades', pago_ids: [String(grupo._id)] } }, res);
+    await confirmarConciliacion(grupo, res, true);
     expect(res.status).not.toHaveBeenCalled();
     expect((await models.PagoAgrupado.findById(grupo._id)).estado).toBe('Conciliado');
     const cuotas = await models.Mensualidad.find({ _id: { $in: octubreIds } }).lean();
@@ -587,8 +602,7 @@ suite('credito mensual con transacciones Mongo reales en base temporal', () => {
     });
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
     try {
-      await conciliacion.confirmarMatchTotal({ tenantId: 'qa-credit', user: { id: String(usuarioId), rol: 'admin' },
-        body: { tipo_conciliacion: 'mensualidades', pago_ids: [String(grupo._id)] } }, res);
+      await confirmarConciliacion(grupo, res, true);
     } finally { spy.mockRestore(); }
     const vigente = await models.PagoAgrupado.findById(grupo._id).lean();
     const cuotas = await models.Mensualidad.find({ _id: { $in: octubreIds } }).sort({ _id: 1 }).lean();

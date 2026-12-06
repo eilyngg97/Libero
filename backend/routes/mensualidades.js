@@ -71,6 +71,7 @@ router.patch(
 	authMiddleware,
 	permisoMiddleware('mensualidades.manage'),
 	(req, res) => {
+		req.confirmacionManualAgrupada = true;
 		req.body = {
 			...(req.body || {}),
 			tipo_conciliacion: 'mensualidades',

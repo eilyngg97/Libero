@@ -68,6 +68,26 @@ beforeEach(() => {
 
 afterEach(() => { global.fetch = fetchOriginal; localStorage.clear(); });
 
+test.each([false, true])('muestra en la confirmacion los pagos en conflicto (agrupado: %s)', async (esAgrupado) => {
+  agrupado = esAgrupado;
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options = {}) => (
+    options.method === 'PATCH' && url.endsWith('/confirmar')
+      ? { ok: false, status: 409, json: async () => ({ error: 'La referencia coincide con otro pago ya confirmado.',
+        conflictos: [{ pago_id: 'p2', registro_tipo: 'mensualidades', alumno: 'Ángel Atleta',
+          contexto: 'Mensualidades (confirmado previamente)' }] }) }
+      : original(url, options)
+  ));
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Ver detalle' }));
+  fireEvent.click(await screen.findByRole('button', { name: esAgrupado ? 'Confirmar pago agrupado' : 'Confirmar', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Si, confirmar' }));
+  const alerta = (await screen.findByText(/Ángel Atleta/)).closest('[role="alert"]');
+  expect(alerta).toHaveTextContent('Ángel Atleta');
+  expect(alerta).toHaveTextContent('Mensualidades (confirmado previamente)');
+  expect(screen.getByRole('button', { name: 'Si, confirmar' })).toBeEnabled();
+});
+
 test('eliminacion definitiva exige motivo y lo envia al servidor', async () => {
   render(<Mensualidades />);
   fireEvent.click(await screen.findByRole('button', { name: 'Eliminar mensualidad', exact: true }));

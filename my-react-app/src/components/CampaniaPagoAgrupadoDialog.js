@@ -53,7 +53,8 @@ function CampaniaPagoAgrupadoDialog({ alumnoId, grupoId = '', representante = fa
           || data.cargos.some((cargo) => !cargo?._id || !cargo.alumno || !cargo.campania?._id || typeof cargo.campania.nombre !== 'string'
             || (cargo.campania.descripcion != null && typeof cargo.campania.descripcion !== 'string')
             || !['USD', 'EUR'].includes(cargo.moneda) || !Number.isInteger(cargo.__v) || cargo.__v < 0
-            || (!grupoId && !dinero(cargo.saldo_pendiente)))) throw new Error('No se pudieron verificar los cargos agrupables.');
+            || (!grupoId && (!dinero(cargo.saldo_pendiente) || !dinero(cargo.disponible)
+              || cargo.disponible > cargo.saldo_pendiente)))) throw new Error('No se pudieron verificar los cargos agrupables.');
         if (grupoId && (!Array.isArray(data.pagos) || data.pagos.length < 2 || data.pagos.length !== data.cargos.length
           || new Set(data.pagos.map((pago) => pago.cargo)).size !== data.cargos.length
           || data.pagos.some((pago) => pago.agrupacion?.id !== grupoId || !dinero(pago.monto_pagado)
@@ -75,7 +76,7 @@ function CampaniaPagoAgrupadoDialog({ alumnoId, grupoId = '', representante = fa
 
   const filas = grupoId ? datos?.cargos || [] : (datos?.cargos || []).filter((cargo) => cargo.moneda === moneda);
   const elegidos = grupoId ? filas : filas.filter((cargo) => seleccion.includes(cargo._id));
-  const total = grupoId ? datos?.pagos[0]?.agrupacion.monto_total || 0 : elegidos.reduce((suma, cargo) => suma + centimos(cargo.saldo_pendiente), 0) / 100;
+  const total = grupoId ? datos?.pagos[0]?.agrupacion.monto_total || 0 : elegidos.reduce((suma, cargo) => suma + centimos(cargo.disponible), 0) / 100;
   const estadoGrupo = grupoId && datos ? ESTADOS_TRANSFERENCIA[datos.pagos.every((pago) => pago.estado === 'confirmado') ? 'confirmado'
     : datos.pagos.every((pago) => pago.estado === 'eliminado') ? 'eliminado' : 'en_revision'] : null;
   const cerrar = () => { if (!enviando.current) onClose(); };
@@ -112,7 +113,7 @@ function CampaniaPagoAgrupadoDialog({ alumnoId, grupoId = '', representante = fa
       if (!response.ok) throw new Error(data.error || 'No se pudo guardar la transferencia. Reintenta la misma solicitud.');
       if (individual) {
         const { cargo, pago } = data;
-        const saldoEsperado = estado === 'confirmado' ? 0 : fuente.saldo_pendiente;
+        const saldoEsperado = estado === 'confirmado' ? (centimos(fuente.saldo_pendiente) - centimos(total)) / 100 : fuente.saldo_pendiente;
         if (typeof data.repetida !== 'boolean' || cargo?._id !== fuente._id || cargo.campania !== fuente.campania._id
           || cargo.alumno !== fuente.alumno || cargo.moneda !== moneda || !dinero(cargo.monto)
           || cargo.monto < total || cargo.saldo_pendiente !== saldoEsperado
@@ -134,7 +135,7 @@ function CampaniaPagoAgrupadoDialog({ alumnoId, grupoId = '', representante = fa
         || data.pagos.some((pago) => !pago._id || pago.agrupacion?.id !== solicitud.current || pago.moneda !== moneda || pago.estado !== estado
           || centimos(pago.agrupacion.monto_total) !== centimos(total)
           || !elegidos.some((cargo) => cargo._id === pago.cargo && cargo.campania._id === pago.campania
-            && centimos(cargo.saldo_pendiente) === centimos(pago.monto_pagado)))
+            && centimos(cargo.disponible) === centimos(pago.monto_pagado)))
         || (montoPagadoBs == null ? data.pagos.some((pago) => pago.monto_pagado_bs != null)
           : data.pagos.some((pago) => !dinero(pago.monto_pagado_bs))
             || data.pagos.reduce((suma, pago) => suma + centimos(pago.monto_pagado_bs), 0) !== centimos(montoPagadoBs))))) {
@@ -204,7 +205,7 @@ function CampaniaPagoAgrupadoDialog({ alumnoId, grupoId = '', representante = fa
                     {cargo.campania.descripcion && <Typography sx={{ color: '#656b81', fontSize: 12, lineHeight: 1.5, mt: 0.35, whiteSpace: 'pre-line' }}>{cargo.campania.descripcion}</Typography>}
                   </Box>
                 </Box>
-                <Typography sx={{ color: '#11132f', fontWeight: 850, fontSize: 16, textAlign: 'right', overflowWrap: 'anywhere', maxWidth: 140 }}>{formato(cargo.saldo_pendiente, moneda)}</Typography>
+                <Typography sx={{ color: '#11132f', fontWeight: 850, fontSize: 16, textAlign: 'right', overflowWrap: 'anywhere', maxWidth: 140 }}>{formato(cargo.disponible, moneda)}</Typography>
               </Box>
             </Paper>)}
           </Box>
@@ -292,7 +293,7 @@ function CampaniaPagoAgrupadoDialog({ alumnoId, grupoId = '', representante = fa
               <Typography sx={{ color: '#343950', fontSize: 13, fontWeight: 750 }}>{cargo.campania.nombre}</Typography>
               {cargo.campania.descripcion && <Typography sx={{ color: '#656b81', fontSize: 12, lineHeight: 1.5, mt: 0.35, whiteSpace: 'pre-line' }}>{cargo.campania.descripcion}</Typography>}</Box>
             <Typography sx={{ color: '#111342', fontSize: 15, fontWeight: 800, maxWidth: '42%', overflowWrap: 'anywhere', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{formato(grupoId
-              ? datos.pagos.find((pago) => pago.cargo === cargo._id).monto_pagado : cargo.saldo_pendiente, moneda)}</Typography>
+              ? datos.pagos.find((pago) => pago.cargo === cargo._id).monto_pagado : cargo.disponible, moneda)}</Typography>
           </Box>)}
         </Box>
         {!grupoId && <Box sx={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 1, mt: 2 }}>

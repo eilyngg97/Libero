@@ -9,6 +9,7 @@ const { getTenantBusinessConnection } = require('../config/tenantBusinessConnect
 const { getTenantModel } = require('../services/tenantModelService');
 const { ejecutarConTransaccion } = require('../services/financeTransaction');
 const { guardarMensualidadConRecibo, construirDesglose, presentarImportesRecibo } = require('../services/paymentReceipt');
+const { identificarMovimiento, revisionRegistro, crearPrueba } = require('../services/conciliacionMovimiento');
 
 const suite = process.env.RUN_MONGO_RECEIPT_TESTS === '1' ? describe : describe.skip;
 
@@ -29,7 +30,8 @@ suite('recibos con transacciones reales en bases temporales', () => {
         serverSelectionTimeoutMS: 5000
       }).asPromise();
       connection.receiptTenant = { tenantId: id, nombre: id, branding: { logoUrl: `/uploads/${id}/branding/logo.png` } };
-      const models = Object.fromEntries(['Mensualidad', 'Alumno', 'Representante', 'Sede', 'PagoDetalle', 'PagoAgrupado', 'TenantConfig', 'ReciboCounter']
+      const models = Object.fromEntries(['Mensualidad', 'Alumno', 'Representante', 'Sede', 'PagoDetalle', 'PagoAgrupado',
+        'TenantConfig', 'ReciboCounter', 'MovimientoConciliado']
         .map((name) => [name, getTenantModel(connection, name)]));
       await Promise.all(Object.values(models).map((model) => model.init()));
       tenants[id] = { tenantId: id, connection, models, domains: [`${id}.apex.com.ve`] };
@@ -139,10 +141,20 @@ suite('recibos con transacciones reales en bases temporales', () => {
     const primera = await cuota(1);
     const detalle = await models.PagoDetalle.findOne({ id_mensualidad: primera._id });
     const conciliada = respuesta();
-    await conciliacion.confirmarMatchTotal({ ...req, body: { tipo_conciliacion: 'mensualidades', pago_ids: [String(detalle._id)] } }, conciliada);
+    const fecha = detalle.fecha_pago.toISOString().slice(0, 10);
+    const movimiento = { referencia: detalle.referencia, fecha, monto_bs: detalle.monto_pagado_bs };
+    const huella = identificarMovimiento(movimiento);
+    const pagoId = String(detalle._id);
+    const prueba = crearPrueba({ tenant: 'qa-a', actor: String(owner), tipo: 'mensualidades', pagoId, banco: '0102',
+      movimiento, huella, claveReferencia: huella, referenciaSistema: detalle.referencia, fechaSistema: fecha,
+      revision: revisionRegistro({ id: detalle._id, referencia: detalle.referencia, fecha, monto: detalle.monto_pagado_bs,
+        telefono: detalle.telefono_pago, cedula: detalle.cedula_titular, actualizado: detalle.updatedAt }) });
+    await conciliacion.confirmarMatchTotal({ ...req, body: { tipo_conciliacion: 'mensualidades',
+      pago_ids: [pagoId], pruebas: [{ pago_id: pagoId, prueba }] } }, conciliada);
     expect(conciliada.status).not.toHaveBeenCalled();
     expect((await models.Mensualidad.findById(primera._id)).recibo.numero).toMatch(/-0001$/);
     const segunda = await cuota(2);
+    await models.PagoDetalle.updateOne({ id_mensualidad: segunda._id }, { $set: { referencia: '849282' } });
     const confirmada = respuesta();
     await mensualidades.confirmarMensualidad({ ...req, params: { id: String(segunda._id) } }, confirmada);
     expect(confirmada.status).not.toHaveBeenCalled();
