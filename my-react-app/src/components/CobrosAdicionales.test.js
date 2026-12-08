@@ -419,7 +419,7 @@ describe('conversion a cobro por representante', () => {
       <Route path="/campanias-alumno/:alumnoId" element={<CampaniasAlumno />} /></Routes></MemoryRouter>);
     expect(await screen.findByText(/Cubierto por pago del representante.*Pago original de: Ana QA/)).toBeInTheDocument();
     expect(screen.queryByText('No aplica')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Reportar pago/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Pagar ahora de/ })).toBeDisabled();
   });
 
   test('un conflicto al confirmar exige actualizar y aceptar de nuevo', async () => {
@@ -1368,37 +1368,41 @@ describe('ajustes de cargos en interfaz', () => {
 describe('aviso de cobros adicionales en el panel', () => {
   const cargo = { alumno: 'ana', estado: 'pendiente', saldo_pendiente: 30, disponible: 30,
     pago_en_revision: false, campania: { estado: 'abierta' } };
-  const abrir = (cargos, ok = true) => {
+  const abrir = async (cargos, ok = true) => {
     localStorage.setItem('aviso-expediente-leido::ana', 'true');
-    window.fetch.mockImplementation(async (url) => ({ ok: url.includes('/mis-cargos') ? ok : true,
-      json: async () => url.includes('/mis-cargos') ? { cargos } : [] }));
+    window.fetch.mockImplementation(async (url) => {
+      if (url.endsWith('/alumnos/ana')) return { ok: true, json: async () => ({ _id: 'ana', nombres: 'Ana' }) };
+      return { ok: url.includes('/mis-cargos') ? ok : true,
+        json: async () => url.includes('/mis-cargos') ? { cargos } : [] };
+    });
     render(<MemoryRouter initialEntries={[{ pathname: '/panel-opciones-usuario/ana',
-      state: { alumno: { _id: 'ana', nombres: 'Ana' } } }]}><PanelOpcionesUsuario /></MemoryRouter>);
-    return screen.getByRole('button', { name: /Cobros adicionales/ });
+      state: { alumno: { _id: 'ana', nombres: 'Ana' } } }]}><Routes>
+      <Route path="/panel-opciones-usuario/:alumnoId" element={<PanelOpcionesUsuario />} /></Routes></MemoryRouter>);
+    return screen.findByRole('button', { name: /Cobros adicionales/ });
   };
   test('avisa de cargos pendientes y abonos con saldo propio', async () => {
-    const tarjeta = within(abrir([cargo, { ...cargo, estado: 'abono', saldo_pendiente: 10, disponible: 10 }]));
+    const tarjeta = within(await abrir([cargo, { ...cargo, estado: 'abono', saldo_pendiente: 10, disponible: 10 }]));
     expect(await tarjeta.findByText('Pago pendiente')).toBeInTheDocument();
     expect(tarjeta.getByText('Tienes 2 cobros adicionales con saldo pendiente')).toBeInTheDocument();
     expect(window.fetch).toHaveBeenCalledWith(expect.stringContaining('/mis-cargos?alumnoId=ana'),
       expect.objectContaining({ headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }, cache: 'no-store' }));
   });
   test('distingue un pago en revision que cubre todo el saldo', async () => {
-    const tarjeta = within(abrir([{ ...cargo, disponible: 0, pago_en_revision: true }]));
+    const tarjeta = within(await abrir([{ ...cargo, disponible: 0, pago_en_revision: true }]));
     expect(await tarjeta.findByText('Pago en revision')).toBeInTheDocument();
     expect(tarjeta.queryByText('Pago pendiente')).not.toBeInTheDocument();
   });
   test('no cuenta cargos pagados, no aplicables o cancelados', async () => {
-    const tarjeta = within(abrir([{ ...cargo, estado: 'pagado', saldo_pendiente: 0, disponible: 0 },
+    const tarjeta = within(await abrir([{ ...cargo, estado: 'pagado', saldo_pendiente: 0, disponible: 0 },
       { ...cargo, estado: 'no_aplica' }, { ...cargo, campania: { estado: 'cancelada' } }]));
     expect(await tarjeta.findByText('Sin pendientes')).toBeInTheDocument();
   });
   test('sin cargos muestra que no hay pendientes', async () => {
-    const tarjeta = within(abrir([]));
+    const tarjeta = within(await abrir([]));
     expect(await tarjeta.findByText('No tienes cobros adicionales por pagar')).toBeInTheDocument();
   });
   test.each([false, true])('no anuncia sin pendientes ante un error o datos ajenos: %s', async (ok) => {
-    const tarjeta = within(abrir([{ ...cargo, alumno: 'otro' }], ok));
+    const tarjeta = within(await abrir([{ ...cargo, alumno: 'otro' }], ok));
     expect(await tarjeta.findByText('Sin datos')).toBeInTheDocument();
     expect(tarjeta.queryByText('Sin pendientes')).not.toBeInTheDocument();
   });
