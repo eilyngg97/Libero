@@ -23,6 +23,7 @@ import { VerificarRecibo } from './components/ReciboPago';
 import CampaniasAlumno from './components/CampaniasAlumno';
 import PagoAgrupado from './components/PagoAgrupado';
 import Mensualidades from './components/Mensualidades';
+import Billeteras from './components/Billeteras';
 import TablaAlumnos from './components/TablaAlumnos';
 import Torneos from './components/Torneos';
 import TorneoCrear from './components/TorneoCrear';
@@ -153,6 +154,7 @@ function SedeBreadcrumb() {
     { startsWith: '/alumnos', label: 'Alumnos' },
     { startsWith: '/inscripciones', label: 'Inscripciones' },
     { startsWith: '/mensualidades', label: 'Mensualidades' },
+    { startsWith: '/billeteras', label: 'Billeteras / Saldos a favor' },
     { startsWith: '/publicaciones/cumpleanos', label: 'Publicaciones' },
     { startsWith: '/solicitud-uniforme', label: 'Solicitud de uniformes' },
     { startsWith: '/listado-solicitudes-uniformes', label: 'Solicitud de uniformes' }
@@ -384,6 +386,7 @@ function AppRoutes() {
                             )}
                           />
                           <Route path="mensualidades" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['mensualidades.view']}><Mensualidades /></ProtectedRoute>} />
+                          <Route path="billeteras" element={<ProtectedRoute requiredPermissions={['mensualidades.view']}><Billeteras /></ProtectedRoute>} />
                           <Route
                             path="mensualidades/insolventes"
                             element={(

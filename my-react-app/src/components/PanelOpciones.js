@@ -7,6 +7,7 @@ import AssignmentTurnedInIcon from '@mui/icons-material/AssignmentTurnedIn';
 import PaymentsIcon from '@mui/icons-material/Payments';
 import AddShoppingCartIcon from '@mui/icons-material/AddShoppingCart';
 import LocationOnIcon from '@mui/icons-material/LocationOn';
+import AccountBalanceWalletOutlinedIcon from '@mui/icons-material/AccountBalanceWalletOutlined';
 import { hasPermission } from '../utils/permissions';
 
 function PanelOpciones() {
@@ -205,6 +206,57 @@ function PanelOpciones() {
                                 Ver finanzas →
                             </Typography>
                             <PaymentsIcon
+                                className="bg-icon"
+                                sx={{
+                                    position: 'absolute',
+                                    top: 12,
+                                    right: 12,
+                                    fontSize: 96,
+                                    opacity: 0.16,
+                                    color: 'white'
+                                }}
+                            />
+                        </Box>
+                    </Grid>
+                    )}
+                    {canViewMensualidades && (
+                    <Grid size={{ xs: 12, sm: 6, md: 3 }} sx={{ display: 'flex', flexDirection: 'column' }}>
+                        <Box
+                            component="button"
+                            type="button"
+                            onClick={() => navigate('/billeteras')}
+                            sx={{
+                                boxSizing: 'content-box',
+                                flex: 1,
+                                border: 0,
+                                textAlign: 'left',
+                                fontFamily: 'inherit',
+                                borderRadius: 3,
+                                minWidth: 160,
+                                minHeight: 200,
+                                boxShadow: 4,
+                                background: 'linear-gradient(135deg, #0d9488 0%, #0f766e 100%)',
+                                color: 'white',
+                                p: 2,
+                                display: 'flex',
+                                flexDirection: 'column',
+                                alignItems: 'flex-start',
+                                justifyContent: 'space-between',
+                                position: 'relative',
+                                overflow: 'hidden',
+                                cursor: 'pointer',
+                                transition: 'transform 0.2s',
+                                '& > *:not(.bg-icon)': { position: 'relative', zIndex: 1 },
+                                '&:hover': { transform: 'scale(1.04)' }
+                            }}
+                        >
+                            <Box component="span" sx={{ display: 'inline-flex', bgcolor: 'rgba(255,255,255,0.2)', borderRadius: '50%', p: 1, mb: 1 }}>
+                                <AccountBalanceWalletOutlinedIcon sx={{ fontSize: 32, color: 'white' }} />
+                            </Box>
+                            <Typography variant="h6" sx={{ fontWeight: 700 }}>Billeteras / Saldos a favor</Typography>
+                            <Typography variant="body2">Saldo por alumno</Typography>
+                            <Typography variant="body2" sx={{ fontWeight: 600 }}>Ver billeteras →</Typography>
+                            <AccountBalanceWalletOutlinedIcon
                                 className="bg-icon"
                                 sx={{
                                     position: 'absolute',

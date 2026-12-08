@@ -102,6 +102,7 @@ const esAlumnoDeBajaMensualidad = (mensualidad) => {
 function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyInsolventes = false, viewMode = 'mensualidades' }) {
 	const [searchParams, setSearchParams] = useSearchParams();
 	const filtroRevisionRecargo = searchParams.get('revision_recargo') === 'true';
+	const filtroAlumnoId = searchParams.get('id_alumno') || '';
 	const { sedeSeleccionada } = useSede();
 	const { dolar } = useDolar();
 	const theme = useTheme();
@@ -112,13 +113,13 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	const esAdmin = rolActual === 'admin' || rolActual === 'super_admin';
 	const [mensualidades, setMensualidades] = useState([]);
 	const [mensualidadesBD, setMensualidadesBD] = useState([]);
-	const [filtroMes, setFiltroMes] = useState(() => filtroRevisionRecargo ? '' : (new Date().getMonth() + 1).toString());
+	const [filtroMes, setFiltroMes] = useState(() => filtroRevisionRecargo || searchParams.get('mes') === 'todos' ? '' : (new Date().getMonth() + 1).toString());
 	const [filtroAnio, setFiltroAnio] = useState(() => filtroRevisionRecargo ? '' : String(new Date().getFullYear()));
 	const anioActual = new Date().getFullYear();
 	const aniosDisponibles = [...new Set([anioActual - 1, anioActual, anioActual + 1,
 		...(filtroAnio ? [Number(filtroAnio)] : []),
 		...mensualidadesBD.map(m => Number(m.anio))])].filter(anio => Number.isInteger(anio) && anio >= 2000).sort((a, b) => b - a);
-	const [filtroAlumno, setFiltroAlumno] = useState('');
+	const [filtroAlumno, setFiltroAlumno] = useState(() => searchParams.get('alumno') || filtroAlumnoId);
 	const [filtroEstado, setFiltroEstado] = useState(() => String(initialEstado || '').trim());
 	const [filtroEstadoAlumno, setFiltroEstadoAlumno] = useState('');
 	const [reportePagosOpen, setReportePagosOpen] = useState(false);
@@ -423,6 +424,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			let url = endpointBase;
 			const params = [];
 			if (sedeSeleccionada && sedeSeleccionada._id) params.push(`id_sede=${sedeSeleccionada._id}`);
+			if (filtroAlumnoId) params.push(`id_alumno=${encodeURIComponent(filtroAlumnoId)}`);
 			if (filtroMes) params.push(`mes=${filtroMes}`);
 			if (filtroRevisionRecargo && !esVistaInscripciones) params.push('revision_recargo=true');
 			if (params.length) url += '?' + params.join('&');
@@ -435,7 +437,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			setMensualidadesBD([]);
 			setMensualidades([]);
 		}
-	}, [sedeSeleccionada, filtroMes, esVistaInscripciones, filtroRevisionRecargo]);
+	}, [sedeSeleccionada, filtroMes, esVistaInscripciones, filtroRevisionRecargo, filtroAlumnoId]);
 
 	const cargarPagosMensualidad = async (mensualidadId) => {
 		const res = await fetch(`${process.env.REACT_APP_API_URL}/api/pagos/${mensualidadId}`, {
@@ -540,7 +542,9 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		}
 		if (filtroMes) filtradas = filtradas.filter(m => m.mes === Number(filtroMes) || m.mes === filtroMes);
 		if (filtroAnio) filtradas = filtradas.filter(m => Number(m.anio) === Number(filtroAnio));
-		if (filtroAlumno) {
+		if (filtroAlumnoId) {
+			filtradas = filtradas.filter((m) => String(m.id_alumno?._id || m.id_alumno || '') === filtroAlumnoId);
+		} else if (filtroAlumno) {
 			const filtroTexto = String(filtroAlumno || '').toLowerCase().trim();
 			filtradas = filtradas.filter((m) => {
 				const nombres = String(m?.id_alumno?.nombres || '').toLowerCase().trim();
@@ -573,7 +577,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		});
 
 		setMensualidades(filtradasOrdenadas);
-	}, [filtroMes, filtroAnio, filtroAlumno, filtroEstado, filtroEstadoAlumno, mensualidadesBD, onlyInsolventes, esVistaInscripciones]);
+	}, [filtroMes, filtroAnio, filtroAlumno, filtroAlumnoId, filtroEstado, filtroEstadoAlumno, mensualidadesBD, onlyInsolventes, esVistaInscripciones]);
 
 	React.useEffect(() => {
 		if (!onlyInsolventes) return;
@@ -2082,7 +2086,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			<Typography variant="h5" sx={{ mb: 2, fontWeight: 'bold' }}>{pageTitle}</Typography>
 			{reportePagosOpen && filtroMes && filtroAnio && <ReportePagosMensuales mes={Number(filtroMes)} anioInicial={Number(filtroAnio)} sede={sedeSeleccionada} onClose={() => setReportePagosOpen(false)} />}
 			<Box className="mensualidades-filters-row" sx={{ display: 'grid', gap: 1.5, mb: 1, gridTemplateColumns: { xs: 'minmax(0, 1fr) 100px', sm: 'repeat(2, minmax(0, 1fr))', md: 'minmax(120px, 1fr) 100px minmax(180px, 1fr) minmax(120px, 1fr) minmax(150px, 1fr)' }, '& > .MuiTextField-root:nth-of-type(n+3)': { gridColumn: { xs: '1 / -1', sm: 'auto' } } }}>
-				<TextField select label="Mes" value={filtroMes} onChange={e => setFiltroMes(e.target.value)} sx={{ minWidth: 120, width: '100%' }}>
+				<TextField select label="Mes" value={filtroMes} SelectProps={{ displayEmpty: true }} InputLabelProps={{ shrink: true }} onChange={e => setFiltroMes(e.target.value)} sx={{ minWidth: 120, width: '100%' }}>
 					<MenuItem value="">Todos</MenuItem>
 					{[...Array(12)].map((_, i) => <MenuItem key={i + 1} value={i + 1}>{meses[i]}</MenuItem>)}
 				</TextField>
@@ -2090,7 +2094,15 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 					<MenuItem value="">Todos</MenuItem>
 					{aniosDisponibles.map(anio => <MenuItem key={anio} value={String(anio)}>{anio}</MenuItem>)}
 				</TextField>
-				<TextField label="Alumno o código de pago" value={filtroAlumno} onChange={e => setFiltroAlumno(e.target.value)} sx={{ minWidth: 180, width: '100%' }} />
+				<TextField label="Alumno o código de pago" value={filtroAlumno} onChange={e => {
+					setFiltroAlumno(e.target.value);
+					if (searchParams.has('id_alumno') || searchParams.has('alumno')) {
+						const params = new URLSearchParams(searchParams);
+						params.delete('id_alumno');
+						params.delete('alumno');
+						setSearchParams(params, { replace: true });
+					}
+				}} sx={{ minWidth: 180, width: '100%' }} />
 				<TextField
 					select
 					label="Estado"
@@ -2127,6 +2139,8 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 								setFiltroEstado('');
 								setFiltroEstadoAlumno('');
 								setFiltroAlumno('');
+								params.delete('id_alumno');
+								params.delete('alumno');
 							} else params.delete('revision_recargo');
 							setSearchParams(params);
 							setPagina(0);

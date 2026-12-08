@@ -44,6 +44,7 @@ router.post('/actualizar-retrasados', authMiddleware, permisoMiddleware('mensual
 router.get('/', authMiddleware, mensualidadController.getMensualidades);
 router.get('/eliminadas', authMiddleware, permisoMiddleware('mensualidades.manage'), mensualidadController.getMensualidadesEliminadas);
 router.get('/reporte-pagos', authMiddleware, permisoMiddleware('mensualidades.view'), paymentReportController.getReportePagos);
+router.get('/billeteras', authMiddleware, permisoMiddleware('mensualidades.view'), mensualidadController.getBilleteras);
 // Consultar inscripciones (vista separada de mensualidades)
 router.get('/inscripciones', authMiddleware, mensualidadController.getInscripciones);
 // Resumen por sede (mes en curso)

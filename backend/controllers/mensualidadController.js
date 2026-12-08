@@ -2579,6 +2579,52 @@ exports.getRevisionesRecargo = async (req, res) => {
   }
 };
 
+exports.getBilleteras = async (req, res) => {
+  if (req.user?.rol === 'usuario') {
+    return res.status(403).json({ error: 'No tienes permiso para consultar las billeteras de alumnos.' });
+  }
+  const sede = req.query.id_sede;
+  if (sede !== undefined && (typeof sede !== 'string' || !mongoose.isValidObjectId(sede))) {
+    return res.status(400).json({ error: 'Sede invalida.' });
+  }
+
+  try {
+    const models = await getTenantMensualidadModels(req);
+    const filtro = { saldo_a_favor_mensualidades: { $gt: 0 } };
+    if (sede) filtro.sede = sede;
+    const alumnos = await models.Alumno.find(filtro)
+      .select('nombres apellidos cedula sede categoria activo dado_de_baja estado tipo_mensualidad dia_limite_personalizado saldo_a_favor_mensualidades')
+      .populate('sede', 'nombre')
+      .lean();
+    const billeteras = [];
+    for (const alumno of alumnos) {
+      const saldoCentavos = Math.round(Number(alumno.saldo_a_favor_mensualidades) * 100);
+      if (!Number.isSafeInteger(saldoCentavos) || saldoCentavos < 0) {
+        throw new Error('Un alumno tiene un saldo de billetera invalido.');
+      }
+      if (saldoCentavos === 0) continue;
+      const trazabilidad = await obtenerTrazabilidadCredito(alumno._id, models, {
+        saldoActual: saldoCentavos / 100
+      });
+      const revisionCentavos = Math.min(saldoCentavos, trazabilidad.disponibles.reduce((total, fuente) => (
+        total + (fuente.provisional ? Math.max(0, fuente.disponible) : 0)
+      ), 0));
+      billeteras.push({
+        alumno,
+        saldo_total: saldoCentavos / 100,
+        saldo_disponible: (saldoCentavos - revisionCentavos) / 100,
+        saldo_en_revision: revisionCentavos / 100
+      });
+    }
+    billeteras.sort((a, b) => b.saldo_disponible - a.saldo_disponible
+      || b.saldo_total - a.saldo_total
+      || `${a.alumno.nombres} ${a.alumno.apellidos}`.localeCompare(`${b.alumno.nombres} ${b.alumno.apellidos}`, 'es'));
+    return res.json({ billeteras });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+};
+
 // Consultar mensualidades (por sede, alumno, mes, año)
 exports.getMensualidades = async (req, res) => {
   try {

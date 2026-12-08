@@ -198,6 +198,36 @@ test('sin permiso de consulta no ofrece reporte de pagos', async () => {
   expect(screen.queryByRole('button', { name: 'Reporte de pagos', exact: true })).not.toBeInTheDocument();
 });
 
+test('desde billeteras filtra al alumno exacto y todos los meses, y permite limpiar la seleccion', async () => {
+  const anio = new Date().getFullYear();
+  const cuotas = [
+    { _id: 'seleccionada-enero', id_alumno: { _id: 'a1', nombres: 'Ana', apellidos: 'Raga', categoria: 'Alumno seleccionado' },
+      mes: 1, anio, monto_esperado: 10, estatus: 'Pendiente' },
+    { _id: 'seleccionada-julio', id_alumno: { _id: 'a1', nombres: 'Ana', apellidos: 'Raga', categoria: 'Alumno seleccionado' },
+      mes: 7, anio, monto_esperado: 10, estatus: 'Pendiente' },
+    { _id: 'homonima', id_alumno: { _id: 'a2', nombres: 'Ana', apellidos: 'Raga', categoria: 'Alumna homonima' },
+      mes: 3, anio, monto_esperado: 10, estatus: 'Pendiente' }
+  ];
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options) => url.includes('/api/mensualidades')
+    ? { ok: true, json: async () => cuotas } : original(url, options));
+  render(<Mensualidades />, '/mensualidades?id_alumno=a1&alumno=Ana+Raga&mes=todos');
+  expect(screen.getByRole('combobox', { name: 'Mes', exact: true })).toHaveTextContent('Todos');
+  expect(screen.getByRole('textbox', { name: 'Alumno o código de pago' })).toHaveValue('Ana Raga');
+  expect(await screen.findAllByText('Alumno seleccionado')).toHaveLength(2);
+  expect(screen.queryByText('Alumna homonima')).not.toBeInTheDocument();
+  expect(within(screen.getByRole('table')).getByText('Enero')).toBeInTheDocument();
+  expect(within(screen.getByRole('table')).getByText('Julio')).toBeInTheDocument();
+  const [url] = global.fetch.mock.calls.find(([ruta]) => ruta.includes('/api/mensualidades'));
+  const params = new URL(url, 'http://localhost').searchParams;
+  expect(params.get('id_alumno')).toBe('a1');
+  expect(params.has('mes')).toBe(false);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Alumno o código de pago' }), { target: { value: '' } });
+  expect(await screen.findByText('Alumna homonima')).toBeInTheDocument();
+  await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(
+    expect.stringMatching(/\/api\/mensualidades$/), expect.any(Object)));
+});
+
 test('desde el dashboard consulta revisiones de recargo de todos los meses y permite abrir su detalle', async () => {
   render(<Mensualidades />, '/mensualidades?revision_recargo=true');
   expect(screen.getByRole('checkbox', { name: 'Solicitudes de revisión de recargo.' })).toBeChecked();

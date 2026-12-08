@@ -61,6 +61,15 @@ Alcance: backup/retencion, monitoreo y rollback backend.
 - Los filtros locales de alumno/representante y estado o tendencia se aplican antes de paginar y exportar. Los contadores y montos de recibidos corresponden a los pagos filtrados. Excel exporta todos los resultados filtrados, no solo la pagina visible. Un fallo de consulta no se presenta como cero pagos; se bloquea la exportacion y se ofrece reintento.
 - Desplegar frontend y reiniciar el backend para cargar la nueva ruta. No se requieren cambios manuales de datos ni jobs nuevos.
 
+## Billeteras de alumnos
+
+- Acceso administrativo: Sedes > seleccionar sede o Todas las sedes > Billeteras / Saldos a favor. La pantalla `/billeteras` requiere `mensualidades.view`; hereda la sede del panel, sin selector propio. Permite buscar por alumno/documento y filtrar por baja. Solo muestra todas las sedes cuando esa es la seleccion de entrada.
+- `GET /api/mensualidades/billeteras?id_sede=...` requiere autenticacion y `mensualidades.view`, rechaza al rol usuario y consulta solo la base del tenant. Incluye alumnos de baja y alumnos sin cuotas en el periodo actual, siempre que tengan saldo positivo.
+- Devuelve `billeteras` sin consultar el listado de sedes ni exigir acceso al modulo de gestion de sedes.
+- Cada alumno aparece una sola vez. `saldo_total` corresponde al saldo actual de billetera; `saldo_en_revision` usa los origenes provisionales de la trazabilidad compartida y `saldo_disponible` excluye esa parte. No suma saldos historicos de cuotas ni resta proyecciones de credito aun no aplicadas.
+- Los contadores e importes corresponden a todos los resultados filtrados, no solo a la pagina visible. Un alumno con todo su saldo en revision sigue visible con disponible cero. En Billeteras y saldos, Ver movimientos abre Pagos de mensualidades con el alumno seleccionado por identificador y Mes en Todos; conserva la sede y el filtro de anio predeterminado. Al editar o limpiar el buscador de alumno se elimina la seleccion exacta. No incluye un historial global de movimientos de billetera.
+- Es una consulta sin escrituras: no genera cuotas ni modifica pagos, credito o recargos. Desplegar frontend y reiniciar backend; no requiere migraciones.
+
 ## 1) Backup MongoDB y retencion
 
 ### Requisitos

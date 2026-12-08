@@ -72,6 +72,81 @@ afterAll(async () => {
   }
 });
 
+describe('getBilleteras', () => {
+  const sede = '507f1f77bcf86cd799439011';
+  const alumnos = [
+    { _id: 'a', nombres: 'Ana', apellidos: 'Perez', saldo_a_favor_mensualidades: 20 },
+    { _id: 'b', nombres: 'Bea', apellidos: 'Perez', saldo_a_favor_mensualidades: 25 },
+    { _id: 'c', nombres: 'Carla', apellidos: 'Perez', activo: false, saldo_a_favor_mensualidades: 5 },
+    { _id: 'd', nombres: 'Dora', apellidos: 'Perez', saldo_a_favor_mensualidades: 8 },
+    { _id: 'e', saldo_a_favor_mensualidades: 0.001 }
+  ];
+  const movimientos = {
+    a: [
+      { _id: 'a1', anio: 2026, mes: 1, saldo_a_favor_generado: 30, estatus: 'Pagado' },
+      { _id: 'a2', anio: 2026, mes: 2, credito_aplicado: 10 }
+    ],
+    b: [
+      { _id: 'b1', anio: 2026, mes: 1, saldo_a_favor_generado: 15, estatus: 'Pagado' },
+      { _id: 'b2', anio: 2026, mes: 2, saldo_a_favor_generado: 20, estatus: 'En revision' },
+      { _id: 'b3', anio: 2026, mes: 3, credito_aplicado: 10 }
+    ],
+    c: [{ _id: 'c1', saldo_a_favor_generado: 5, estatus: 'En revision' }],
+    d: []
+  };
+  let findAlumnos;
+  let findMensualidades;
+  beforeEach(() => {
+    findAlumnos = jest.fn().mockReturnValue({
+      select: jest.fn().mockReturnValue({
+        populate: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(alumnos) })
+      })
+    });
+    findMensualidades = jest.fn(({ id_alumno }) => Promise.resolve(movimientos[id_alumno]));
+    getTenantModel.mockImplementation((connection, name) => ({
+      Alumno: { find: findAlumnos }, Mensualidad: { find: findMensualidades }
+    }[name] || {}));
+  });
+  const respuesta = () => ({ json: jest.fn(), status: jest.fn().mockReturnThis() });
+
+  test.each([{}, { id_sede: sede }])('consulta saldo vigente por tenant y sede sin excluir bajas ni duplicar cuotas: %j', async (query) => {
+    const res = respuesta();
+    await mensualidadController.getBilleteras({ tenantId: 'academia-qa', user: { rol: 'admin' }, query }, res);
+    expect(findAlumnos).toHaveBeenCalledWith({
+      saldo_a_favor_mensualidades: { $gt: 0 }, ...(query.id_sede ? { sede } : {})
+    });
+    expect(getTenantModel).toHaveBeenCalledWith({}, 'Alumno');
+    expect(res.status).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledWith({ billeteras: [
+      { alumno: alumnos[0], saldo_total: 20, saldo_disponible: 20, saldo_en_revision: 0 },
+      { alumno: alumnos[3], saldo_total: 8, saldo_disponible: 8, saldo_en_revision: 0 },
+      { alumno: alumnos[1], saldo_total: 25, saldo_disponible: 5, saldo_en_revision: 20 },
+      { alumno: alumnos[2], saldo_total: 5, saldo_disponible: 0, saldo_en_revision: 5 }
+    ] });
+    expect(findMensualidades).toHaveBeenCalledTimes(4);
+  });
+
+  test('rechaza acceso de representantes aun con permisos y valida sede', async () => {
+    const prohibido = respuesta();
+    await mensualidadController.getBilleteras({ user: { rol: 'usuario' }, query: {} }, prohibido);
+    expect(prohibido.status).toHaveBeenCalledWith(403);
+    for (const id_sede of ['', 'invalida', [sede]]) {
+      const res = respuesta();
+      await mensualidadController.getBilleteras({ user: { rol: 'admin' }, query: { id_sede } }, res);
+      expect(res.status).toHaveBeenCalledWith(400);
+    }
+    expect(findAlumnos).not.toHaveBeenCalled();
+  });
+
+  test('expone fallos de trazabilidad y no presenta billeteras incompletas como exitosas', async () => {
+    findMensualidades.mockRejectedValue(new Error('Historial no disponible'));
+    const res = respuesta();
+    await mensualidadController.getBilleteras({ tenantId: 'qa', user: { rol: 'admin' }, query: {} }, res);
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Historial no disponible' });
+  });
+});
+
 describe('getMensualidadesEliminadas', () => {
   test.each([{ mes: '10' }, { mes: '10', anio: '2027' }, { anio: '2027' }, {}])('filtra antes de paginar y contar: %j', async (query) => {
     const lean = jest.fn().mockResolvedValue([]);
