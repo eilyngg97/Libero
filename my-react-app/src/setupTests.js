@@ -5,6 +5,21 @@
 import '@testing-library/jest-dom';
 import { TextEncoder, TextDecoder } from 'util';
 
+// jsdom does not implement the observer used by viewport animations.
+const originalIntersectionObserver = window.IntersectionObserver;
+
+beforeEach(() => {
+	window.IntersectionObserver = jest.fn(() => ({
+		observe: jest.fn(),
+		unobserve: jest.fn(),
+		disconnect: jest.fn()
+	}));
+});
+
+afterAll(() => {
+	window.IntersectionObserver = originalIntersectionObserver;
+});
+
 if (!global.TextEncoder) {
 	global.TextEncoder = TextEncoder;
 }

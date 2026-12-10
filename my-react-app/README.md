@@ -2,6 +2,51 @@
 
 This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
 
+## Dominio principal y acceso por academia
+
+`https://apex.com.ve/` y `https://www.apex.com.ve/` muestran la landing publica
+de APEX sin consultar ni validar un tenant. `/login` en esos dominios redirige
+a `/`; el boton **Iniciar sesion** permite elegir el subdominio de la academia.
+Cada academia conserva su login en `https://<academia>.apex.com.ve/login`,
+con validacion del host e identidad obtenida del backend.
+La landing de Villasport y la vista local de APEX en `/apex` se mantienen.
+
+El hero presenta el texto a la izquierda y el mockup `apex-hero-devices.png` a la
+derecha, con luces magenta y naranja. En movil se apilan texto e imagen. El mockup
+se carga sin espera diferida y es independiente de la imagen de la seccion Plataforma.
+Los botones de demostracion e informacion conservan sus acciones.
+
+La franja **Academias que ya crecen con APEX** conserva los logos y la cinta
+animada dentro de una tarjeta oscura. El titulo aparece a la izquierda en
+escritorio y encima de los logos en pantallas pequenas.
+
+En `#apex-plataforma`, el texto y los beneficios se muestran a la izquierda de la
+tableta con gestion de alumnos (`apex-students-tablet.png`) en escritorio; en tablet y movil, el texto aparece primero
+y la imagen debajo. **Descubrir APEX** enlaza a las soluciones de la misma pagina.
+
+Las soluciones conservan sus textos en tarjetas compactas con iconos circulares
+a la izquierda y una flecha que abre el detalle existente. La cuadricula pasa de
+tres columnas a dos en tablet y a una en movil.
+
+Las imagenes de la tableta, Rosters y equipo aparecen suavemente una sola vez al
+entrar en pantalla. En dispositivos con cursor, los mockups resaltan y las tarjetas
+del equipo se elevan al pasar sobre ellos. Estos efectos se desactivan con la
+preferencia de movimiento reducido del dispositivo.
+
+La landing de APEX incluye una seccion de testimonios entre el equipo y las
+preguntas frecuentes, adaptada a escritorio y movil. Por ahora muestra nombres
+y comentarios ficticios, identificados como contenido de ejemplo. Para sustituirlos
+por testimonios reales, actualizar `testimonials` en
+`src/components/apex/ApexLandingPage.js` y retirar el aviso de ejemplo solo cuando
+todos los testimonios hayan sido reemplazados.
+
+Para publicar esta correccion, ejecutar `npm run build` y desplegar el contenido
+de `build` en el directorio que sirve Nginx. No requiere cambiar el backend,
+las bases de datos ni `DEFAULT_TENANT_DOMAINS`: las rutas publicas anteriores
+no dependen de ese fallback. Las demas rutas conservan su comportamiento.
+Validar en el navegador ambos dominios principales, su `/login` y el login
+de una academia; `curl` del HTML no verifica las redirecciones del router.
+
 ## Inicio de sesion
 
 El login presenta la identidad APEX junto al nombre, logo y lema de la academia

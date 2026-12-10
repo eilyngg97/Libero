@@ -33,6 +33,7 @@ import RosterDocumentEditor from './components/RosterDocumentEditor';
 import Sedes from './components/Sedes';
 import Login from './components/Login';
 import LandingPage from './components/LandingPage';
+import ApexLandingPage from './components/apex/ApexLandingPage';
 import Constancias from './components/Constancias';
 import ListadoSolicitudesConstancias from './components/ListadoSolicitudesConstancias';
 import GestionReposos from './components/GestionReposos';
@@ -327,7 +328,8 @@ function DashboardEntry() {
   return <><SystemPaymentReminder />{canViewFinanceAndStats ? <Dashboard /> : <DashboardOperativo />}</>;
 }
 
-function AppRoutes() {
+export function AppRoutes() {
+  const location = useLocation();
   const [drawerOpen, setDrawerOpen] = React.useState(false);
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
@@ -342,6 +344,18 @@ function AppRoutes() {
                         const sede = location.state?.sede || null;
                         return <SolicitudUniforme alumno={alumno} sede={sede} />;
                       }
+
+    const isLocalApexPreview = process.env.NODE_ENV === 'development'
+      && ['localhost', '127.0.0.1'].includes(window.location.hostname)
+      && location.pathname.replace(/\/$/, '') === '/apex';
+
+    if (isLocalApexPreview) return <ApexLandingPage />;
+
+    const isApexPlatformHost = ['apex.com.ve', 'www.apex.com.ve'].includes(window.location.hostname.toLowerCase());
+    const pathname = location.pathname.replace(/\/$/, '') || '/';
+
+    if (isApexPlatformHost && pathname === '/') return <ApexLandingPage />;
+    if (isApexPlatformHost && pathname === '/login') return <Navigate to="/" replace />;
 
     return (
             <TenantHostGate>
