@@ -10,6 +10,7 @@ import LocationCityIcon from '@mui/icons-material/LocationCity';
 import Avatar from '@mui/material/Avatar';
 import Pagination from '@mui/material/Pagination';
 import { mediaUrl } from '../utils/mediaUrl';
+import WrappedDashboardCard from './apex/WrappedDashboardCard';
 
 function DashboardOperativo() {
   const apiBase = process.env.REACT_APP_API_URL || '';
@@ -319,6 +320,7 @@ function DashboardOperativo() {
         </div>
 
         <div className="dashboard-right">
+          <WrappedDashboardCard />
           <div className="dashboard-card cumple-card">
             <div style={{ marginTop: 2 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginBottom: 12 }}>

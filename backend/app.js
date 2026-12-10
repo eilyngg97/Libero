@@ -303,6 +303,7 @@ app.use('/api/tenant/suscripcion', require('./routes/tenantSubscription'));
 app.use('/api/usuarios', require('./routes/usuarios'));
 app.use('/api/roles', require('./routes/roles'));
 app.use('/api/torneos', require('./routes/torneos'));
+app.use('/api/wrapped', require('./routes/wrapped'));
 app.use('/api/rosters', require('./routes/rosters'));
 app.use('/api/alumnos', require('./routes/alumnos'));
 app.use('/api/representantes', require('./routes/representantes'));

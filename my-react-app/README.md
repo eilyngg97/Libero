@@ -47,6 +47,51 @@ no dependen de ese fallback. Las demas rutas conservan su comportamiento.
 Validar en el navegador ambos dominios principales, su `/login` y el login
 de una academia; `curl` del HTML no verifica las redirecciones del router.
 
+## APEX Wrapped de la academia
+
+Disponible desde la tarjeta **APEX Wrapped** del dashboard, antes de
+**Actividades pendientes** (`/estadisticas/wrapped`), para quienes tienen
+`dashboard.stats`. En el dashboard operativo aparece al inicio de la columna
+derecha con el mismo permiso. Ya no se muestra en el menu de Estadisticas.
+Requiere desplegar tambien el backend:
+`GET /api/wrapped?anio=2026` esta autenticado y consulta los modelos del tenant.
+No modifica datos ni publica enlaces de acceso a la academia.
+
+La vista muestra automaticamente el anio actual, sin selector de anio. Las cinco historias
+usan solo datos agregados: atletas activos actualmente, torneos por
+`createdAt` y constancias generadas segun las operaciones de tipo
+`generacion_constancia` registradas durante el anio. Incluye las generaciones de
+administradores y usuarios, sin filtrar por actor. Cada generacion registrada cuenta
+una vez, incluso si se vuelve a generar una constancia para el mismo atleta.
+No se cuentan solicitudes ni clics en Descargar, ni se reconstruyen generaciones
+anteriores al registro de operaciones. La cuarta historia y el resumen final usan
+esta misma metrica.
+La segunda historia y el resumen muestran los atletas que la academia esta formando
+actualmente: `activo != false` y `dado_de_baja != true`, igual que el conteo por sede.
+No se filtran por fecha de inscripcion ni por fecha de alta en APEX; incluye a los
+atletas anteriores a la adopcion del sistema. Es un conteo actual al corte, no
+inscripciones nuevas ni una distribucion mensual o un crecimiento historico.
+La historia de torneos conserva los torneos creados y agrega los rosters descargados:
+cuenta las operaciones `descarga_roster` del anio, tanto PDF como DOC, sin filtrar
+por actor o por anio de creacion del torneo/roster. Cada descarga registrada cuenta,
+incluidas las descargas repetidas del mismo roster; no es un conteo de documentos
+unicos. El resumen final incluye tambien esta cifra.
+No se infieren victorias, partidos jugados, asistencia ni crecimiento porcentual.
+Los registros eliminados o sin fecha no se reconstruyen; no es una foto historica
+inmutable. El resumen cubre toda la academia, independientemente de la sede elegida.
+
+Las historias tienen navegacion manual, reproduccion opcional y respetan movimiento
+reducido. **Preparar para WhatsApp** genera la historia visible como PNG
+1080x1920 sin controles; el dialogo permite descargarla y, si el navegador admite
+compartir archivos, abrir el menu nativo para compartir. El usuario elige
+WhatsApp/Mi estado, o sube la descarga manualmente. Las animaciones son del visor:
+la exportacion es una imagen, no un video. No incluye datos financieros ni
+identificadores o nombres de atletas. Un error de consulta no se presenta como ceros.
+
+Pruebas: en `backend`, `npm test -- --runTestsByPath tests\wrapped.test.js`;
+en `my-react-app`, `npm test -- --watchAll=false --runInBand --runTestsByPath
+src\components\apex\AcademyWrapped.test.js`.
+
 ## Inicio de sesion
 
 El login presenta la identidad APEX junto al nombre, logo y lema de la academia

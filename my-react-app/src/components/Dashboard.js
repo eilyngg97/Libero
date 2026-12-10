@@ -15,6 +15,7 @@ import Pagination from '@mui/material/Pagination';
 import { exportToExcel } from '../utils/exportExcel';
 import { mediaUrl } from '../utils/mediaUrl';
 import { hasPermission } from '../utils/permissions';
+import WrappedDashboardCard from './apex/WrappedDashboardCard';
 
 function Dashboard() {
   const apiBase = process.env.REACT_APP_API_URL || '';
@@ -1206,6 +1207,7 @@ function Dashboard() {
           </div>
         </div>
         <div className="dashboard-right">
+          <WrappedDashboardCard />
           <div className="dashboard-card actividades-panel">
             <div className="pagos-sede-header">
               <h3>Actividades pendientes</h3>

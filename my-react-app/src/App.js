@@ -34,6 +34,7 @@ import Sedes from './components/Sedes';
 import Login from './components/Login';
 import LandingPage from './components/LandingPage';
 import ApexLandingPage from './components/apex/ApexLandingPage';
+import AcademyWrapped from './components/apex/AcademyWrapped';
 import Constancias from './components/Constancias';
 import ListadoSolicitudesConstancias from './components/ListadoSolicitudesConstancias';
 import GestionReposos from './components/GestionReposos';
@@ -433,6 +434,7 @@ export function AppRoutes() {
                           <Route path="aspirantes" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['aspirantes.view', 'aspirantes.manage']} requireAllPermissions={false}><TenantOnlyRoute allowedTenantIds={['villasport']}><Aspirantes /></TenantOnlyRoute></ProtectedRoute>} />
                           <Route path="estadisticas" element={<Navigate to="/estadisticas/resumen" replace />} />
                           <Route path="estadisticas/resumen" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['dashboard.stats']}><Estadisticas /></ProtectedRoute>} />
+                          <Route path="estadisticas/wrapped" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['dashboard.stats']}><AcademyWrapped /></ProtectedRoute>} />
                           <Route path="estadisticas/finanzas" element={<Navigate to="/estadisticas/financiero" replace />} />
                           <Route path="estadisticas/finanzas/ingresos" element={<Navigate to="/estadisticas/financiero" replace />} />
                           <Route path="estadisticas/finanzas/egresos" element={<Navigate to="/estadisticas/financiero" replace />} />

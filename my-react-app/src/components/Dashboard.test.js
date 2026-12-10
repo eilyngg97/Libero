@@ -2,6 +2,7 @@ import React from 'react';
 import { act, render, screen, within, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import Dashboard from './Dashboard';
+import DashboardOperativo from './DashboardOperativo';
 import { useSede } from '../context/SedeContext';
 import { hasPermission } from '../utils/permissions';
 
@@ -23,11 +24,12 @@ function Destino() {
   return <div>Destino: {location.pathname}{location.search}</div>;
 }
 
-const renderDashboard = () => render(
+const renderDashboard = (operativo = false) => render(
   <MemoryRouter initialEntries={['/dashboard']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
     <Routes>
-      <Route path="/dashboard" element={<Dashboard />} />
+      <Route path="/dashboard" element={operativo ? <DashboardOperativo /> : <Dashboard />} />
       <Route path="/mensualidades" element={<Destino />} />
+      <Route path="/estadisticas/wrapped" element={<Destino />} />
     </Routes>
   </MemoryRouter>
 );
@@ -61,6 +63,26 @@ function controlarConsultasRecargo() {
   });
   return consultas;
 }
+
+test.each([false, true])('el dashboard operativo=%s abre Wrapped desde la tarjeta y conserva el orden de pendientes', async (operativo) => {
+  renderDashboard(operativo);
+  const card = screen.getByRole('region', { name: 'Un año que vale la pena contar.' });
+  if (!operativo) {
+    const pendientes = screen.getByRole('heading', { name: 'Actividades pendientes' });
+    expect(card.compareDocumentPosition(pendientes) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
+  const link = within(card).getByRole('link', { name: 'Ver mi Wrapped' });
+  expect(link).toHaveAttribute('href', '/estadisticas/wrapped');
+  fireEvent.click(link);
+  expect(await screen.findByText('Destino: /estadisticas/wrapped')).toBeInTheDocument();
+});
+
+test.each([false, true])('el dashboard operativo=%s no ofrece Wrapped sin permiso de estadisticas', async (operativo) => {
+  hasPermission.mockImplementation((permission) => permission !== 'dashboard.stats');
+  renderDashboard(operativo);
+  await waitFor(() => expect(global.fetch).toHaveBeenCalled());
+  expect(screen.queryByRole('link', { name: 'Ver mi Wrapped' })).not.toBeInTheDocument();
+});
 
 test.each(['datos', 'error'])('ignora una respuesta antigua de %s despues de recibir cero pendientes recientes', async (resultado) => {
   const consultas = controlarConsultasRecargo();
