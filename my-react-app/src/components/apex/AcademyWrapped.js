@@ -209,7 +209,7 @@ export default function AcademyWrapped() {
   return (
     <section className="academy-wrapped" aria-labelledby="academy-wrapped-title">
       <header className="wrapped-heading">
-        <div><p className="wrapped-eyebrow"><AutoAwesomeRounded /> LA TEMPORADA MERECE SU MOMENTO</p><h1 id="academy-wrapped-title">Tu academia.<br /><span>En modo Wrapped.</span></h1><p>No son solo números. Es todo lo que construyeron juntos.</p></div>
+        <div><p className="wrapped-eyebrow"><AutoAwesomeRounded /> LA TEMPORADA MERECE SU MOMENTO</p><h1 id="academy-wrapped-title">Tu academia.<br /><span>En modo Wrapped.</span></h1><p>No son solo números. Es todo lo que construimos juntos.</p></div>
       </header>
       {error ? <div className="wrapped-state" role="alert"><h2>No pudimos abrir tu año</h2><p>{error}</p><button className="wrapped-button" onClick={() => setAttempt((value) => value + 1)}>Reintentar</button></div>
         : !data ? <div className="wrapped-state" role="status"><CircularProgress color="inherit" /><p>Reuniendo la historia de tu academia…</p></div>
