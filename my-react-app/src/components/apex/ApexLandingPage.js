@@ -45,7 +45,7 @@ const solutions = [
   },
   {
     title: 'Pagos y finanzas',
-    description: 'Gestiona mensualidades, recaudos, egresos y conciliaciones con total claridad.',
+    description: 'Gestiona mensualidades, ingresos, egresos y conciliaciones con total claridad.',
     details: 'Lleva el control de las mensualidades y los movimientos de tu club desde una misma plataforma. Consulta los pagos y organiza las solicitudes de uniformes, egresos y conciliaciones para dar seguimiento a tus finanzas.',
     Icon: CreditCardOutlined,
     tone: 'orange'
@@ -88,10 +88,10 @@ const testimonials = [
     quote: 'Antes teníamos la información repartida entre mensajes y planillas. Con APEX podemos organizar los pagos y los alumnos en un solo lugar, y dedicarle más tiempo a nuestra academia.'
   },
   {
-    name: 'Carlos Méndez',
-    role: 'Entrenador',
-    initials: 'CM',
-    quote: 'Tener los datos de mis atletas y los rosters a la mano me facilita muchísimo el trabajo. Puedo consultar lo que necesito desde el teléfono, incluso cuando estoy en la cancha.'
+    name: 'VILLA SPORT',
+    role: 'Director de la academia: EDIXON NELO',
+    logo: 'villasport.png',
+    quote: 'Tener los datos de mis atletas y los rosters a la mano me facilita muchísimo el trabajo. Puedo descargar las nóminas de los juegos justo cuando lo necesito desde el teléfono, incluso cuando estoy en la cancha.'
   },
   {
     name: 'Andrea Rivas',
@@ -108,11 +108,11 @@ const frequentlyAskedQuestions = [
   },
   {
     question: '¿Sirve para cualquier deporte?',
-    answer: 'Voleibol, fútbol, básquet, natación… da igual tu disciplina. APEX se adapta a cualquier deporte, porque lo que necesitas organizar es lo mismo: atletas, pagos, equipos y torneos.'
+    answer: 'Voleibol, fútbol, básquet, natación… da igual tu disciplina. APEX se adapta a cualquier deporte, y todo lo que necesitas organizar está en el mismo lugar: atletas, pagos, equipos y torneos.'
   },
   {
     question: '¿Cuánto cuesta?',
-    answer: 'Los planes empiezan desde 20 dólares al mes. Mucho menos de lo que te cuesta perder horas con planillas y cobros desordenados. Escríbenos por DM y te decimos cuál plan va con tu club.'
+    answer: 'Los planes empiezan desde 20 dólares al mes. Mucho menos de lo que te cuesta perder horas con planillas y cobros desordenados. Escríbenos por WhatsApp y te decimos cuál plan va con tu club.'
   },
   {
     question: '¿Es difícil de usar?',
@@ -132,7 +132,7 @@ const frequentlyAskedQuestions = [
   },
   {
     question: '¿Puedo aplicar descuentos automáticos a hermanos o familias?',
-    answer: '¡Totalmente! APEX agrupa a los atletas bajo su representante familiar y aplica el descuento que tú definas de forma automática. Así no tienes que hacer cálculos a mano cada mes, y las familias con varios hijos en el club ven reflejado su beneficio sin errores.'
+    answer: '¡Totalmente! APEX agrupa a los atletas bajo su representante familiar y aplica el monto personalizado que tú definas de forma automática. Así no tienes que hacer cálculos a mano cada mes, y las familias con varios hijos en el club ven reflejado su beneficio sin errores.'
   }
 ];
 
@@ -343,14 +343,16 @@ export default function ApexLandingPage() {
             <h2 id="apex-testimonials-title">Personas que <span>confían en nosotros</span></h2>
             <p>Más tiempo para el deporte. Una gestión más simple para todos.</p>
           </div>
-          <p id="apex-testimonials-note" className="apex-testimonials-note">Contenido de ejemplo: los nombres y comentarios son ficticios. Pronto compartiremos testimonios reales.</p>
+          <p id="apex-testimonials-note" className="apex-testimonials-note">Testimonio de VILLA SPORT. Los demás nombres y comentarios son ficticios y se muestran como ejemplo.</p>
           <div className="apex-testimonials-grid">
-            {testimonials.map(({ name, role, initials, quote }) => (
+            {testimonials.map(({ name, role, initials, logo, quote }) => (
               <figure className="apex-testimonial-card" key={name}>
                 <FormatQuoteRounded className="apex-testimonial-quote" aria-hidden="true" />
                 <blockquote><p>{quote}</p></blockquote>
                 <figcaption>
-                  <span className="apex-testimonial-avatar" aria-hidden="true">{initials}</span>
+                  <span className={logo ? 'apex-testimonial-logo' : 'apex-testimonial-avatar'}>
+                    {logo ? <img src={`${process.env.PUBLIC_URL || ''}/apex/academias/${logo}`} alt={`Logo de ${name}`} width="48" height="48" loading="lazy" decoding="async" /> : <span aria-hidden="true">{initials}</span>}
+                  </span>
                   <div><strong>{name}</strong><span>{role}</span></div>
                 </figcaption>
               </figure>

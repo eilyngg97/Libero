@@ -103,17 +103,21 @@ test('muestra a Deylyn Gonzalez con su retrato en la tarjeta de CPO sin cambiar 
   expect(team.queryByAltText(/Foto provisional de CPO/)).not.toBeInTheDocument();
 });
 
-test('muestra testimonios de ejemplo identificados antes de las preguntas frecuentes', () => {
+test('muestra el testimonio de VILLA SPORT en medio y distingue los ejemplos antes de las preguntas frecuentes', () => {
   render(<ApexLandingPage />);
   const section = screen.getByRole('region', { name: 'Personas que confían en nosotros' });
-  expect(section).toHaveAccessibleDescription(/los nombres y comentarios son ficticios/);
+  expect(section).toHaveAccessibleDescription('Testimonio de VILLA SPORT. Los demás nombres y comentarios son ficticios y se muestran como ejemplo.');
   const cards = within(section).getAllByRole('figure');
   expect(cards).toHaveLength(3);
-  ['Directora de academia', 'Entrenador', 'Representante'].forEach((role, index) => {
+  ['Directora de academia', 'Entrenador: EDIXON NELO', 'Representante'].forEach((role, index) => {
     expect(within(cards[index]).getByText(role)).toBeVisible();
     expect(cards[index].querySelector('blockquote')).not.toBeEmptyDOMElement();
     expect(cards[index].querySelector('figcaption strong')).not.toBeEmptyDOMElement();
   });
+  const villaSport = within(cards[1]);
+  expect(villaSport.getByText('VILLA SPORT')).toBeVisible();
+  expect(villaSport.getByRole('img', { name: 'Logo de VILLA SPORT' })).toHaveAttribute('src', `${process.env.PUBLIC_URL || ''}/apex/academias/villasport.png`);
+  expect(cards[1].querySelector('blockquote')).toHaveTextContent('Tener los datos de mis atletas y los rosters a la mano me facilita muchísimo el trabajo. Puedo descargar las nóminas de los juegos justo cuando lo necesito desde el teléfono, incluso cuando estoy en la cancha.');
   const faq = screen.getByRole('region', { name: 'Preguntas frecuentes' });
   expect(section.compareDocumentPosition(faq) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });

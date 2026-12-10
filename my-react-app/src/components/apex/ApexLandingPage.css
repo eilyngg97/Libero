@@ -173,6 +173,8 @@
 .apex-testimonial-card blockquote p { margin: 0; color: #dedeea; font-size: 15px; line-height: 1.9; }
 .apex-testimonial-card figcaption { display: flex; align-items: center; gap: 14px; padding-top: 24px; border-top: 1px solid var(--apex-border); }
 .apex-testimonial-avatar { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 46px; height: 46px; border-radius: 50%; color: #f6bcfa; background: rgba(213,43,208,.18); font-size: 14px; font-weight: 800; }
+.apex-testimonial-logo { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 66px; height: 66px; box-sizing: border-box; padding: 8px; border: 1px solid var(--apex-border); border-radius: 16px; background: rgba(255,255,255,.06); overflow: hidden; }
+.apex-testimonial-logo img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .apex-testimonial-card:nth-child(2) .apex-testimonial-avatar { color: #99cfff; background: rgba(73,154,238,.18); }
 .apex-testimonial-card:nth-child(3) .apex-testimonial-avatar { color: #ffba94; background: rgba(255,112,28,.18); }
 .apex-testimonial-card figcaption > div { min-width: 0; }
