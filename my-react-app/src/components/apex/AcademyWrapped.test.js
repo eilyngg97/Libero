@@ -62,7 +62,6 @@ test('carga el resumen real con autenticacion y navega por sus cifras sin datos 
   const card = within(screen.getByRole('article', { name: `Atletas en formación ${currentYear}` }));
   expect(card.getByText('24')).toBeVisible();
   expect(card.getByRole('heading', { name: 'atletas en formación.' })).toBeVisible();
-  expect(card.getByText(/Atletas activos de la academia al/)).toHaveTextContent('sin importar su fecha de inscripción');
   expect(card.queryByRole('img', { name: /Inscripciones por mes:/ })).not.toBeInTheDocument();
   expect(card.queryByText(/Mayor actividad|nuevas historias/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: /03 Modo torneo/ }));

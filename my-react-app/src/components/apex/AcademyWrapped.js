@@ -44,7 +44,6 @@ function WrappedCard({ data, story, exporting = false }) {
             <div className="wrapped-big-number">{formatNumber(atletasActivos)}</div>
             <h2>atletas<br /><em>en formación.</em></h2>
             <p className="wrapped-card-copy">Hoy acompañamos su desarrollo<br />dentro y fuera de la cancha.</p>
-            <p className="wrapped-footnote">Atletas activos de la academia al {cutoff}, sin importar su fecha de inscripción.</p>
           </>}
           {story === 2 && <>
             <p className="wrapped-kicker">MODO TORNEO: ACTIVADO ↗</p>
@@ -75,7 +74,6 @@ function WrappedCard({ data, story, exporting = false }) {
               <div><b>{formatNumber(rostersDescargados)}</b><span>rosters descargados</span></div>
             </div>
             <p className="wrapped-card-copy">Gracias por ser parte.<br /><strong>Lo que viene, lo jugamos juntos.</strong></p>
-            <p className="wrapped-footnote">Atletas activos al corte. Torneos creados, constancias generadas y descargas de rosters registrados en APEX durante {anio}.</p>
           </>}
         </div>
         <footer className="wrapped-card-footer"><span>Datos de {anio} · corte {cutoff}</span><b>apex.com.ve</b></footer>
