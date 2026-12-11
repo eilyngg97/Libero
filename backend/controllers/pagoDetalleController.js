@@ -178,7 +178,8 @@ async function recalcularMensualidad(mensualidad, actorRol, estatusAnterior, mod
   if (montoEsperado <= 0) {
     mensualidad.estatus = requiereRevisionPagoCompleto && totalPagado > 0 ? 'En revision' : 'Pagado';
   } else if (totalPagado <= 0) {
-    mensualidad.estatus = (esEstatusInsolvente(estatusAnteriorNormalizado) || estaVencida) ? 'Insolvente' : 'Pendiente';
+    mensualidad.estatus = mensualidad.credito_aplicado > 0 ? 'Abono'
+      : ((esEstatusInsolvente(estatusAnteriorNormalizado) || estaVencida) ? 'Insolvente' : 'Pendiente');
   } else if (cubreEsperadoConTolerancia) {
     mensualidad.estatus = requiereRevisionPagoCompleto ? 'En revision' : 'Pagado';
   } else {
@@ -314,7 +315,7 @@ async function cotizarCreditoRegistro(mensualidad, models, session) {
     prepararMensualidad: (item) => aplicarRecargoMensualidadSegunConfig(item, { models, persistir: false }) });
 }
 
-async function aplicarCreditoPosteriorEdicion(origen, models, session, actor) {
+async function aplicarCreditoMesesPosteriores(origen, models, session, actor) {
   const cotizacion = await cotizarCreditoRegistro(origen, models, session);
   const posteriores = [...cotizacion.proyecciones.values()].sort((primera, segunda) => Number(primera.anio) - Number(segunda.anio)
     || Number(primera.mes) - Number(segunda.mes) || String(primera._id).localeCompare(String(segunda._id)));
@@ -745,7 +746,7 @@ exports.editarPagoAgrupado = async (req, res) => {
       }
       for (const mensualidad of mensualidades) {
         await recalcularMensualidad(mensualidad, 'usuario', 'En revision', models, { session });
-        await aplicarCreditoPosteriorEdicion(mensualidad, models, session, req.user);
+        await aplicarCreditoMesesPosteriores(mensualidad, models, session, req.user);
       }
       return { id: grupo._id, codigo: grupo.codigo, mensualidades_actualizadas: mensualidades.length };
     }, { obligatoria: true });
@@ -922,7 +923,11 @@ exports.registrarPago = async (req, res) => {
     if (session) await TenantPagoDetalle.create([datosPago], { session });
     else await TenantPagoDetalle.create(datosPago);
 
-    return { ...await recalcularMensualidad(mensualidad, req.user?.rol, mensualidad.estatus, tenantModels, { session }), credito };
+    const resumen = await recalcularMensualidad(mensualidad, req.user?.rol, mensualidad.estatus, tenantModels, { session });
+    if (esRolAdmin(req.user?.rol) && mensualidad.saldo_a_favor_generado > 0) {
+      await aplicarCreditoMesesPosteriores(mensualidad, tenantModels, session, req.user);
+    }
+    return { ...resumen, credito };
     }, { obligatoria });
     guardado = true;
     res.json({
@@ -1028,7 +1033,7 @@ exports.editarPago = async (req, res) => {
       }
       await actual.save(session ? { session } : undefined);
       const resumen = await recalcularMensualidad(mensualidad, req.user?.rol, mensualidad.estatus, tenantModels, { session });
-      await aplicarCreditoPosteriorEdicion(mensualidad, tenantModels, session, req.user);
+      await aplicarCreditoMesesPosteriores(mensualidad, tenantModels, session, req.user);
       return { ...resumen, pago: actual };
     }, { obligatoria: true });
     guardado = true;

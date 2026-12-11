@@ -50,6 +50,15 @@ async function aplicar(mensualidad, options = {}) {
 }
 
 describe('aplicarRecargoMensualidadSegunConfig', () => {
+  test.each(['Pendiente', 'Insolvente', 'Abono'])('no cobra mora en diciembre del reingreso aunque haya pasado el corte (%s)', async (estatus) => {
+    const mensualidad = crearMensualidad({ mes: 12, anio: 2026, tipo_registro_inicial: 'reingreso', estatus });
+    const resultado = await aplicar(mensualidad, { fechaReferencia: new Date('2026-12-11T16:00:00Z') });
+    expect(resultado.aplicado).toBe(false);
+    expect(mensualidad.monto_esperado).toBe(50);
+    expect(mensualidad.recargo_aplicado_usd).toBe(0);
+    expect(mensualidad.save).not.toHaveBeenCalled();
+  });
+
   test('usa el recargo global cuando la sede hereda la configuracion', async () => {
     const mensualidad = crearMensualidad();
 

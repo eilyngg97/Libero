@@ -2,6 +2,8 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useSede } from '../context/SedeContext';
 import Snackbar from '@mui/material/Snackbar';
 import MuiAlert from '@mui/material/Alert';
+import AlertTitle from '@mui/material/AlertTitle';
+import Slide from '@mui/material/Slide';
 import Dialog from '@mui/material/Dialog';
 import DialogTitle from '@mui/material/DialogTitle';
 import DialogContent from '@mui/material/DialogContent';
@@ -25,12 +27,17 @@ import UploadFileIcon from '@mui/icons-material/UploadFile';
 import EventAvailableIcon from '@mui/icons-material/EventAvailable';
 import DeleteSweepIcon from '@mui/icons-material/DeleteSweep';
 import CloseIcon from '@mui/icons-material/Close';
+import CheckCircleOutlineRoundedIcon from '@mui/icons-material/CheckCircleOutlineRounded';
 import { exportToExcel } from '../utils/exportExcel';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import LocalHospitalIcon from '@mui/icons-material/LocalHospital';
 import { mediaUrl } from '../utils/mediaUrl';
 import useTenantCategorias from '../hooks/useTenantCategorias';
+
+function NotificationTransition(props) {
+  return <Slide {...props} direction="left" />;
+}
 
 function calcularEdad(fechaNacimiento) {
   if (!fechaNacimiento) return '';
@@ -332,6 +339,7 @@ function TablaAlumnos() {
   const [reactivarUltimaMensualidad, setReactivarUltimaMensualidad] = useState(null);
   const [reactivarUltimaMensualidadLoading, setReactivarUltimaMensualidadLoading] = useState(false);
   const [reactivarPeriodosExistentes, setReactivarPeriodosExistentes] = useState([]);
+  const [creditoDisponibleReingreso, setCreditoDisponibleReingreso] = useState(null);
   const [importLoading, setImportLoading] = useState(false);
   const [importSuccess, setImportSuccess] = useState({ open: false, message: '' });
   const [importPreviewOpen, setImportPreviewOpen] = useState(false);
@@ -373,7 +381,8 @@ function TablaAlumnos() {
     (Number(reactivarForm.montoMensualidad) || 0)
   ).toFixed(2));
   const montoPagadoReingresoUsd = Number(reactivarForm.montoPagado) || 0;
-  const saldoReingresoUsd = Number((Math.max(0, totalReingresoUsd - montoPagadoReingresoUsd)).toFixed(2));
+  const creditoReingresoUsd = Math.min(Math.max(0, totalReingresoUsd), creditoDisponibleReingreso || 0);
+  const saldoReingresoUsd = Number((Math.max(0, totalReingresoUsd - creditoReingresoUsd - montoPagadoReingresoUsd)).toFixed(2));
   const periodosExistentesSet = new Set(reactivarPeriodosExistentes);
   const periodosReingresoPreview = construirPreviewPeriodosReingreso(reactivarForm.fechaReingreso)
     .filter((periodo) => !periodosExistentesSet.has(buildPeriodoKey(periodo.mes, periodo.anio)));
@@ -801,6 +810,7 @@ function TablaAlumnos() {
     setReactivarUltimaMensualidad(null);
     setReactivarUltimaMensualidadLoading(Boolean(alumnoId));
     setReactivarPeriodosExistentes([]);
+    setCreditoDisponibleReingreso(null);
     setReactivarId(alumnoId);
 
     if (!alumnoId) return;
@@ -811,11 +821,15 @@ function TablaAlumnos() {
       headers
     })
       .then(async (res) => {
-        const data = await res.json().catch(() => []);
+        const data = await res.json();
         if (!res.ok) {
           throw new Error(data?.error || 'Error al consultar mensualidades del alumno');
         }
-        const lista = Array.isArray(data) ? data : [];
+        if (!Array.isArray(data)) throw new Error('Respuesta invalida al consultar mensualidades del alumno');
+        const lista = data;
+        const saldoDisponible = Number(lista[0]?.saldo_a_favor_disponible ?? alumno.saldo_a_favor_mensualidades) || 0;
+        const creditoDeudasAnteriores = lista.reduce((total, item) => total + (Number(item.credito_a_aplicar) || 0), 0);
+        setCreditoDisponibleReingreso(Number(Math.max(0, saldoDisponible - creditoDeudasAnteriores).toFixed(2)));
         const periodosExistentes = lista
           .map((item) => buildPeriodoKey(item?.mes, item?.anio))
           .filter((item) => /\d{4}-\d{2}/.test(item));
@@ -836,9 +850,11 @@ function TablaAlumnos() {
         })[0] || null;
         setReactivarUltimaMensualidad(ultima);
       })
-      .catch(() => {
+      .catch((err) => {
         setReactivarUltimaMensualidad(null);
         setReactivarPeriodosExistentes([]);
+        setCreditoDisponibleReingreso(null);
+        setReactivarError(err.message || 'No se pudo consultar el saldo del alumno. Cierra y vuelve a abrir el reingreso.');
       })
       .finally(() => {
         setReactivarUltimaMensualidadLoading(false);
@@ -852,6 +868,7 @@ function TablaAlumnos() {
     setReactivarUltimaMensualidad(null);
     setReactivarUltimaMensualidadLoading(false);
     setReactivarPeriodosExistentes([]);
+    setCreditoDisponibleReingreso(null);
     setReactivarForm((prev) => ({
       ...prev,
       referencia: '',
@@ -861,7 +878,7 @@ function TablaAlumnos() {
   };
 
   const handleReactivarAlumno = async () => {
-    if (!reactivarId) return;
+    if (!reactivarId || reactivarUltimaMensualidadLoading || creditoDisponibleReingreso === null) return;
     setReactivarError(null);
 
     const montoReingreso = Number(reactivarForm.montoReingreso);
@@ -926,7 +943,7 @@ function TablaAlumnos() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Error al reactivar al alumno');
-      setAlumnos(prev => prev.map(a => a._id === reactivarId ? { ...a, estado: 'Activo', dado_de_baja: false, activo: true, numero_franela: null } : a));
+      setAlumnos(prev => prev.map(a => a._id === reactivarId ? { ...a, ...data.alumno } : a));
       setReactivarId(null);
       setReactivarSuccess({
         open: true,
@@ -2213,9 +2230,13 @@ function TablaAlumnos() {
                   <Typography variant="body2" sx={{ color: '#ffffff', fontWeight: 800 }}>
                     ${montoPagadoReingresoUsd.toFixed(2)}
                   </Typography>
+                  <Typography variant="body2" sx={{ color: '#e2e8f0', fontWeight: 700 }}>Saldo a favor a aplicar USD</Typography>
+                  <Typography variant="body2" sx={{ color: '#ffffff', fontWeight: 800 }}>
+                    {creditoDisponibleReingreso === null ? 'Sin consultar' : `$${creditoReingresoUsd.toFixed(2)}`}
+                  </Typography>
                   <Typography variant="body2" sx={{ color: '#e2e8f0', fontWeight: 700 }}>Saldo USD</Typography>
                   <Typography variant="body2" sx={{ color: '#ffffff', fontWeight: 800 }}>
-                    ${saldoReingresoUsd.toFixed(2)}
+                    {creditoDisponibleReingreso === null ? 'Sin consultar' : `$${saldoReingresoUsd.toFixed(2)}`}
                   </Typography>
                 </Box>
               </Box>
@@ -2280,11 +2301,14 @@ function TablaAlumnos() {
                 </Typography>
                 {primerPeriodoReingreso && (
                   <Typography sx={{ fontSize: 12.5, mt: 0.5 }}>
-                    El pago registrado aqui se aplicara en orden desde <strong>{formatPeriodoMensualidad(primerPeriodoReingreso)}</strong> y el excedente se descontara en los siguientes periodos generados.
+                    El pago registrado aqui cubrira primero <strong>{formatPeriodoMensualidad(primerPeriodoReingreso)}</strong>. El excedente se abonara a las deudas pendientes, incluidas las anteriores al retiro, en orden cronologico. Solo quedara saldo a favor si no hay mas deuda.
                   </Typography>
                 )}
                 <Typography sx={{ fontSize: 12.5, mt: 0.5 }}>
                   Las mensualidades posteriores se generan con el monto base configurado del alumno/sede.
+                </Typography>
+                <Typography sx={{ fontSize: 12.5, mt: 0.5 }}>
+                  El saldo a favor se aplica automaticamente antes del nuevo pago, primero a deudas anteriores y luego al reingreso y las mensualidades siguientes. El credito en revision conserva ese estado.
                 </Typography>
               </MuiAlert>
 
@@ -2417,7 +2441,7 @@ function TablaAlumnos() {
             onClick={handleReactivarAlumno}
             style={loading ? { opacity: 0.6, pointerEvents: 'none' } : {}}
             variant="contained"
-            disabled={reactivarLoading}
+            disabled={reactivarLoading || reactivarUltimaMensualidadLoading || creditoDisponibleReingreso === null}
             sx={{ bgcolor: '#ff7a00', '&:hover': { bgcolor: '#f97316' }, fontWeight: 800, borderRadius: 2, px: 3 }}
           >
             {reactivarLoading ? 'Procesando...' : 'Registrar reingreso'}
@@ -2534,11 +2558,52 @@ function TablaAlumnos() {
           {anularBajaSuccess.message}
         </MuiAlert>
       </Snackbar>
-      <Snackbar open={reactivarSuccess.open} autoHideDuration={2500} onClose={() => setReactivarSuccess({ open: false, message: '' })} anchorOrigin={{ vertical: 'top', horizontal: 'center' }}>
-        <MuiAlert onClose={() => setReactivarSuccess({ open: false, message: '' })} severity="success" sx={{ width: '100%' }}>
-          {reactivarSuccess.message}
+      {reactivarSuccess.open && <Snackbar
+        open
+        autoHideDuration={6000}
+        onClose={(event, motivo) => {
+          if (motivo !== 'clickaway') setReactivarSuccess({ open: false, message: '' });
+        }}
+        anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
+        TransitionComponent={NotificationTransition}
+        sx={{
+          top: { xs: 'calc(16px + env(safe-area-inset-top, 0px))', sm: 24 },
+          right: { xs: 16, sm: 24 }, left: { xs: 16, sm: 'auto' }, bottom: 'auto',
+          width: { xs: 'auto', sm: 400 }, maxWidth: 'calc(100% - 32px)', transform: 'none'
+        }}
+      >
+        <MuiAlert
+          role="status"
+          aria-label="Reingreso registrado"
+          aria-live="polite"
+          aria-atomic="true"
+          severity="success"
+          closeText="Cerrar notificacion"
+          onClose={() => setReactivarSuccess({ open: false, message: '' })}
+          iconMapping={{ success: <CheckCircleOutlineRoundedIcon sx={{ fontSize: 22 }} /> }}
+          sx={{
+            width: '100%', boxSizing: 'border-box', alignItems: 'start', gap: 1.5, p: 2,
+            bgcolor: '#fff', border: '1px solid #e8eaf1', borderLeft: '4px solid #d93670',
+            borderRadius: 2, boxShadow: '0 12px 32px rgba(17,19,66,0.16)',
+            '& .MuiAlert-icon': {
+              width: 36, height: 36, flexShrink: 0, p: 0, m: 0, color: '#d93670',
+              display: 'grid', placeItems: 'center', bgcolor: '#fff0f5', borderRadius: 1.5
+            },
+            '& .MuiAlert-message': { minWidth: 0, flex: 1, p: 0, overflowWrap: 'anywhere' },
+            '& .MuiAlert-action': {
+              p: 0, m: 0,
+              '& .MuiIconButton-root': { width: 28, height: 28, color: '#858b9b' }
+            }
+          }}
+        >
+          <AlertTitle sx={{ mb: 0.5, fontSize: 14, fontWeight: 750, color: '#111342', lineHeight: 1.4 }}>
+            Reingreso registrado
+          </AlertTitle>
+          <Typography sx={{ fontSize: 12, color: '#7a8194', lineHeight: 1.5 }}>
+            {reactivarSuccess.message}
+          </Typography>
         </MuiAlert>
-      </Snackbar>
+      </Snackbar>}
       <Snackbar open={importSuccess.open} autoHideDuration={3500} onClose={() => setImportSuccess({ open: false, message: '' })} anchorOrigin={{ vertical: 'top', horizontal: 'center' }}>
         <MuiAlert onClose={() => setImportSuccess({ open: false, message: '' })} severity="success" sx={{ width: '100%' }}>
           {importSuccess.message}

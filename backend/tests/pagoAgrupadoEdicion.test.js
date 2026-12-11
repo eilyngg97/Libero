@@ -321,6 +321,67 @@ function prepararEdicionSeptiembre() {
   models.PagoDetalle.db = models.PagoAgrupado.db;
 }
 
+function prepararDeudaBaja() {
+  prepararEdicionSeptiembre();
+  delete datos.PagoDetalle.p1;
+  Object.assign(datos.Alumno.a1, { activo: false, dado_de_baja: true });
+  Object.assign(datos.Mensualidad.m1, { mes: 8, monto_esperado: 18, estatus: 'Insolvente',
+    id_alumno: copiar(datos.Alumno.a1) });
+  Object.assign(datos.Mensualidad.oct, { mes: 9, monto_esperado: 18, estatus: 'Insolvente' });
+}
+
+async function registrarAbonoBaja(monto = 30) {
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+  await controller.registrarPago(solicitud({ id_mensualidad: 'm1', credito_a_aplicar: '0',
+    monto_pagado: monto, monto_pagado_bs: monto * 1000 }), res);
+  return res;
+}
+
+test.each([false, true])('registro administrativo aplica 30 a deudas de 18 y 18 sin reactivar (baja=%s)', async (baja) => {
+  prepararDeudaBaja();
+  datos.Alumno.a1.activo = !baja;
+  datos.Alumno.a1.dado_de_baja = baja;
+  datos.Mensualidad.m1.id_alumno = copiar(datos.Alumno.a1);
+  expect((await registrarAbonoBaja()).status).not.toHaveBeenCalled();
+  expect(datos.Mensualidad.m1).toMatchObject({ estatus: 'Pagado', saldo_a_favor_generado: 12 });
+  expect(datos.Mensualidad.oct).toMatchObject({ monto_esperado: 6, credito_aplicado: 12,
+    estatus: 'Abono', credito_en_revision: 0 });
+  expect(datos.Alumno.a1).toMatchObject({ saldo_a_favor_mensualidades: 0, activo: !baja, dado_de_baja: baja });
+  const pagos = Object.values(datos.PagoDetalle).filter((pago) => pago.id_mensualidad === 'm1');
+  expect(pagos).toHaveLength(1);
+  expect(pagos[0].monto_pagado).toBe(30);
+  expect(Object.values(datos.PagoDetalle).filter((pago) => pago.id_mensualidad === 'oct')).toHaveLength(0);
+});
+
+test.each([[48, 0, 6], [60, 6, 0]])('registro de baja reparte %s entre meses existentes y solo conserva sobrante real', async (monto, saldo, pendiente) => {
+  prepararDeudaBaja();
+  datos.Mensualidad.nov = { ...datos.Mensualidad.oct, _id: 'nov', mes: 10 };
+  expect((await registrarAbonoBaja(monto)).status).not.toHaveBeenCalled();
+  expect(datos.Mensualidad.oct).toMatchObject({ monto_esperado: 0, credito_aplicado: 18, estatus: 'Pagado' });
+  expect(datos.Mensualidad.nov).toMatchObject({ monto_esperado: pendiente, credito_aplicado: 18 - pendiente,
+    estatus: pendiente ? 'Abono' : 'Pagado' });
+  expect(datos.Alumno.a1.saldo_a_favor_mensualidades).toBe(saldo);
+  expect(Object.keys(datos.Mensualidad)).toHaveLength(4);
+});
+
+test('registro de baja respeta abonos previos en el mes siguiente', async () => {
+  prepararDeudaBaja();
+  datos.Mensualidad.oct.estatus = 'Abono';
+  datos.PagoDetalle.abono = { _id: 'abono', id_mensualidad: 'oct', monto_pagado: 10 };
+  expect((await registrarAbonoBaja()).status).not.toHaveBeenCalled();
+  expect(datos.Mensualidad.oct).toMatchObject({ monto_esperado: 10, credito_aplicado: 8, estatus: 'Pagado' });
+  expect(datos.Alumno.a1.saldo_a_favor_mensualidades).toBe(4);
+  expect(datos.PagoDetalle.abono.monto_pagado).toBe(10);
+});
+
+test('fallo aplicando excedente de baja revierte el pago y todas las mensualidades', async () => {
+  prepararDeudaBaja();
+  falloGuardado = 'oct';
+  const originales = copiar(datos);
+  expect((await registrarAbonoBaja()).status).toHaveBeenCalledWith(500);
+  expect(datos).toEqual(originales);
+});
+
 test('editar septiembre aplica el excedente a octubre ya generado sin duplicarlo al repetir', async () => {
   prepararEdicionSeptiembre();
   expect((await editarSeptiembre()).status).not.toHaveBeenCalled();

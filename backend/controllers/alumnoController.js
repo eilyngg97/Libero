@@ -73,6 +73,7 @@ const { generarMensualidadesPendientesAlumno } = require('./mensualidadControlle
 const { registrarOperacion } = require('../services/operacionService');
 const { ejecutarConTransaccion } = require('../services/financeTransaction');
 const { guardarMensualidadConRecibo } = require('../services/paymentReceipt');
+const { cotizarCreditosAlumno, aplicarCreditoMensualidad } = require('../services/monthlyCredit');
 
 const { obtenerCoberturaMensualidad } = require('../services/monthlyPaymentCoverage');
 
@@ -774,7 +775,8 @@ function distribuirPagoReingresoEntreMensualidades({
 
   return mensualidades.map((item, index) => {
     const montoEsperadoUsd = redondearMonto(Math.max(0, Number(item?.montoEsperadoUsd) || 0));
-    const montoAplicadoUsd = redondearMonto(Math.min(restanteUsd, montoEsperadoUsd));
+    const montoAplicadoUsd = index === mensualidades.length - 1
+      ? restanteUsd : redondearMonto(Math.min(restanteUsd, montoEsperadoUsd));
     let montoAplicadoBs;
 
     if (Number.isFinite(totalBs) && totalUsd > 0) {
@@ -796,7 +798,7 @@ function distribuirPagoReingresoEntreMensualidades({
         montoMensualidad: montoPrimeraMensualidad
       }).conceptosDetalle
       : [{
-        tipo: 'MENSUALIDAD_REINGRESO',
+        tipo: item.esDeudaAnterior ? 'MENSUALIDAD_PENDIENTE' : 'MENSUALIDAD_REINGRESO',
         monto_esperado_usd: montoEsperadoUsd,
         monto_pagado_usd: montoAplicadoUsd,
         monto_esperado_bs: undefined,
@@ -1245,7 +1247,9 @@ async function recalcularMensualidadPorPagos(mensualidad, estatusAnterior = null
   } else if (montoEsperado <= 0) {
     mensualidad.estatus = totalPagado > 0 ? 'En revision' : 'Pagado';
   } else if (totalPagado <= 0) {
-    if (veniaExentoPorReposo) {
+    if (mensualidad.credito_aplicado > 0) {
+      mensualidad.estatus = 'Abono';
+    } else if (veniaExentoPorReposo) {
       mensualidad.estatus = 'Pendiente';
     } else {
       mensualidad.estatus = (esEstatusInsolvente(estatusAnteriorNormalizado) || estaVencida) ? 'Insolvente' : 'Pendiente';
@@ -1256,6 +1260,9 @@ async function recalcularMensualidadPorPagos(mensualidad, estatusAnterior = null
     mensualidad.estatus = 'Abono';
   }
 
+  if (mensualidad.credito_en_revision > 0 && !esBecado && mensualidad.estatus !== 'Exento por reposo') {
+    mensualidad.estatus = 'En revision';
+  }
   await guardarMensualidadConRecibo(mensualidad, { session });
 }
 
@@ -3744,6 +3751,7 @@ exports.anularBajaAlumno = async (req, res) => {
 // Reactivar un alumno (revertir baja)
 exports.reactivarAlumno = async (req, res) => {
   try {
+    const models = await getTenantAlumnoWriteModels(req);
     const {
       Alumno: TenantAlumno,
       Sede: TenantSede,
@@ -3752,7 +3760,7 @@ exports.reactivarAlumno = async (req, res) => {
       PagoDetalle: TenantPagoDetalle,
       HistorialEstadoAlumno: TenantHistorialEstadoAlumno,
       TenantConfig: TenantConfigModel
-    } = await getTenantAlumnoWriteModels(req);
+    } = models;
 
     const alumnoActual = await TenantAlumno.findById(req.params.id).populate('sede');
     if (!alumnoActual) return res.status(404).json({ error: 'Alumno no encontrado' });
@@ -3873,165 +3881,197 @@ exports.reactivarAlumno = async (req, res) => {
       Sede: TenantSede
     });
 
-    const mensualidadesGeneradas = [];
-    let mensualidadPrimerPeriodo = null;
+    const resultado = await ejecutarConTransaccion(TenantAlumno, async (session) => {
+      const vigente = await applySession(TenantAlumno.findById(req.params.id), session);
+      if (!vigente || (vigente.activo !== false && vigente.dado_de_baja !== true)) {
+        throw Object.assign(new Error('El alumno ya no esta de baja. Actualiza el listado.'), { status: 409 });
+      }
+      const mensualidadesGeneradas = [];
+      let mensualidadPrimerPeriodo = null;
 
-    for (const periodo of periodosObjetivo) {
-      const keyPeriodo = `${periodo.anio}-${periodo.mes}`;
-      if (existentesSet.has(keyPeriodo)) continue;
+      for (const periodo of periodosObjetivo) {
+        const keyPeriodo = `${periodo.anio}-${periodo.mes}`;
+        if (existentesSet.has(keyPeriodo)) continue;
 
-      const esPrimerPeriodo =
-        periodo.mes === periodoReingreso.mes &&
-        periodo.anio === periodoReingreso.anio;
+        const esPrimerPeriodo =
+          periodo.mes === periodoReingreso.mes &&
+          periodo.anio === periodoReingreso.anio;
 
-      const fechaVencimientoPeriodo = construirFinDeDiaCaracasPeriodo(periodo.anio, periodo.mes, diaVencimiento);
-      const montoEsperadoPeriodo = esPrimerPeriodo ? totalEsperado : montoBaseAlumno;
-      const estatusPeriodoInicial = esPrimerPeriodo ? estatusInicial : 'Pendiente';
+        const fechaVencimientoPeriodo = construirFinDeDiaCaracasPeriodo(periodo.anio, periodo.mes, diaVencimiento);
+        const montoEsperadoPeriodo = esPrimerPeriodo ? totalEsperado : montoBaseAlumno;
+        const estatusPeriodoInicial = esPrimerPeriodo ? estatusInicial : 'Pendiente';
 
-      const mensualidadCreada = await TenantMensualidad.create({
-        id_alumno: alumnoActual._id,
-        mes: periodo.mes,
-        anio: periodo.anio,
-        monto_base: montoEsperadoPeriodo,
-        credito_aplicado: 0,
-        ajuste_extraordinario: 0,
-        saldo_a_favor_generado: 0,
-        monto_esperado: montoEsperadoPeriodo,
-        monto_reingreso: esPrimerPeriodo ? montoReingreso : undefined,
-        monto_mensualidad_reingreso: esPrimerPeriodo ? montoPrimeraMensualidad : undefined,
-        tipo_registro_inicial: esPrimerPeriodo ? 'reingreso' : undefined,
-        monto_equivalente_bs: esPrimerPeriodo ? montoEsperadoBs : undefined,
-        fecha_pago: (esPrimerPeriodo && tienePago) ? fechaPago : undefined,
-        metodo_pago: (esPrimerPeriodo && tienePago) ? metodoPago : undefined,
-        referencia: (esPrimerPeriodo && tienePago) ? (referencia || undefined) : undefined,
-        comprobante_url: esPrimerPeriodo ? comprobanteUrl : undefined,
-        fecha_vencimiento: fechaVencimientoPeriodo,
-        estatus: estatusPeriodoInicial === 'Pagado' ? 'Pendiente' : estatusPeriodoInicial
-      });
+        const [mensualidadCreada] = await TenantMensualidad.create([{
+          id_alumno: alumnoActual._id,
+          mes: periodo.mes,
+          anio: periodo.anio,
+          monto_base: montoEsperadoPeriodo,
+          credito_aplicado: 0,
+          ajuste_extraordinario: 0,
+          saldo_a_favor_generado: 0,
+          monto_esperado: montoEsperadoPeriodo,
+          monto_sin_recargo_usd: montoEsperadoPeriodo,
+          monto_con_recargo_usd: montoEsperadoPeriodo,
+          monto_reingreso: esPrimerPeriodo ? montoReingreso : undefined,
+          monto_mensualidad_reingreso: esPrimerPeriodo ? montoPrimeraMensualidad : undefined,
+          tipo_registro_inicial: esPrimerPeriodo ? 'reingreso' : undefined,
+          monto_equivalente_bs: esPrimerPeriodo ? montoEsperadoBs : undefined,
+          comprobante_url: esPrimerPeriodo ? comprobanteUrl : undefined,
+          fecha_vencimiento: fechaVencimientoPeriodo,
+          estatus: estatusPeriodoInicial === 'Pagado' ? 'Pendiente' : estatusPeriodoInicial
+        }], { session });
 
-      if (esPrimerPeriodo) {
-        mensualidadPrimerPeriodo = mensualidadCreada;
+        if (esPrimerPeriodo) {
+          mensualidadPrimerPeriodo = mensualidadCreada;
+        }
+
+        await recalcularMensualidadPorPagos(mensualidadCreada, estatusPeriodoInicial, models, { session });
+
+        mensualidadesGeneradas.push(mensualidadCreada);
       }
 
-      await recalcularMensualidadPorPagos(mensualidadCreada, estatusPeriodoInicial, {
-        Alumno: TenantAlumno,
-        Mensualidad: TenantMensualidad,
-        PagoDetalle: TenantPagoDetalle
-      });
+      if (!mensualidadPrimerPeriodo) {
+        throw Object.assign(new Error('No se pudo generar la mensualidad del periodo de reingreso.'), { status: 409 });
+      }
 
-      mensualidadesGeneradas.push(mensualidadCreada);
-    }
+      const cotizacion = await cotizarCreditosAlumno(vigente._id, models, { session });
+      const proyecciones = [...cotizacion.proyecciones.values()].sort((a, b) => Number(a.anio) - Number(b.anio)
+        || Number(a.mes) - Number(b.mes));
+      for (const proyeccion of proyecciones) {
+        if (proyeccion.credito_a_aplicar <= 0) continue;
+        const mensualidad = mensualidadesGeneradas.find((item) => String(item._id) === String(proyeccion._id))
+          || await applySession(TenantMensualidad.findById(proyeccion._id), session);
+        await aplicarCreditoMensualidad(mensualidad, cotizacion, { session, actor: req.user });
+        await recalcularMensualidadPorPagos(mensualidad, mensualidad.estatus, models, { session });
+      }
 
-    if (!mensualidadPrimerPeriodo) {
-      return res.status(409).json({ error: 'No se pudo generar la mensualidad del periodo de reingreso.' });
-    }
+      let pagoRegistrado = null;
+      const pagosRegistrados = [];
+      if (totalPagado > 0) {
+        const destinosPago = [{
+          mensualidad: mensualidadPrimerPeriodo,
+          montoEsperadoUsd: Number(mensualidadPrimerPeriodo.monto_esperado) || 0
+        }];
+        const pendientes = await applySession(TenantMensualidad.find({
+          id_alumno: vigente._id,
+          _id: { $ne: mensualidadPrimerPeriodo._id },
+          estatus: { $in: ['Pendiente', 'Retrasado', 'Insolvente', 'Abono', 'En revision'] }
+        }).sort({ anio: 1, mes: 1 }), session);
+        for (const pendiente of pendientes) {
+          if (pendiente.estatus === 'En revision' && !(pendiente.credito_en_revision > 0)) continue;
+          const pagosPrevios = await applySession(TenantPagoDetalle.find({ id_mensualidad: pendiente._id }), session);
+          const cobertura = obtenerCoberturaMensualidad(pendiente.monto_esperado, pagosPrevios);
+          const restante = cobertura.cubreEsperadoConTolerancia ? 0
+            : redondearMonto(Math.max(0, cobertura.montoEsperado - cobertura.totalPagado));
+          if (restante <= 0) continue;
+          const generada = mensualidadesGeneradas.find((item) => String(item._id) === String(pendiente._id));
+          destinosPago.push({ mensualidad: generada || pendiente, montoEsperadoUsd: restante,
+            esDeudaAnterior: !generada });
+        }
+        const asignacionesPago = distribuirPagoReingresoEntreMensualidades({
+          mensualidades: destinosPago,
+          montoPagadoUsd: totalPagado,
+          montoPagadoBs,
+          montoReingreso,
+          montoPrimeraMensualidad
+        });
 
-    let pagoRegistrado = null;
-    const pagosRegistrados = [];
-    if (totalPagado > 0) {
-      const asignacionesPago = distribuirPagoReingresoEntreMensualidades({
-        mensualidades: mensualidadesGeneradas.map((mensualidad) => ({
-          mensualidad,
-          montoEsperadoUsd: Number(mensualidad?.monto_esperado) || 0
-        })),
-        montoPagadoUsd: totalPagado,
-        montoPagadoBs,
-        montoReingreso,
-        montoPrimeraMensualidad
-      });
+        for (let index = 0; index < asignacionesPago.length; index += 1) {
+          const asignacion = asignacionesPago[index];
+          if (!asignacion || asignacion.montoAplicadoUsd <= 0) continue;
 
-      for (let index = 0; index < asignacionesPago.length; index += 1) {
-        const asignacion = asignacionesPago[index];
-        if (!asignacion || asignacion.montoAplicadoUsd <= 0) continue;
+          const mensualidadDestino = asignacion.mensualidad;
+          if (index === 0) {
+            mensualidadDestino.fecha_pago = fechaPago;
+            mensualidadDestino.metodo_pago = metodoPago;
+            mensualidadDestino.referencia = referencia || undefined;
+          }
+          const [pagoCreado] = await TenantPagoDetalle.create([{
+            id_mensualidad: mensualidadDestino._id,
+            concepto: index === 0 ? 'Reingreso alumno'
+              : (asignacion.esDeudaAnterior ? 'Abono deuda anterior por reingreso' : 'Mensualidad reingreso'),
+            origen: 'reactivacion',
+            conceptos_detalle: asignacion.conceptosDetalle,
+            monto_pagado: asignacion.montoAplicadoUsd,
+            monto_pagado_bs: asignacion.montoAplicadoBs,
+            monto_esperado_usd: asignacion.montoEsperadoUsd,
+            monto_esperado_bs: index === 0 ? montoEsperadoBs : undefined,
+            fecha_pago: fechaPago,
+            metodo_pago: metodoPago,
+            referencia: referencia || 'reingreso',
+            comprobante_url: comprobanteUrl
+          }], { session });
 
-        const mensualidadDestino = asignacion.mensualidad;
-        const pagoCreado = await TenantPagoDetalle.create({
-          id_mensualidad: mensualidadDestino._id,
-          concepto: index === 0 ? 'Reingreso alumno' : 'Mensualidad reingreso',
-          origen: 'reactivacion',
-          conceptos_detalle: asignacion.conceptosDetalle,
-          monto_pagado: asignacion.montoAplicadoUsd,
-          monto_pagado_bs: asignacion.montoAplicadoBs,
-          monto_esperado_usd: Number(mensualidadDestino?.monto_esperado) || 0,
-          monto_esperado_bs: index === 0 ? montoEsperadoBs : undefined,
-          fecha_pago: fechaPago,
+          pagosRegistrados.push(pagoCreado);
+
+          await recalcularMensualidadPorPagos(mensualidadDestino, index === 0 ? estatusInicial : 'Pendiente', models, { session });
+        }
+
+        pagoRegistrado = pagosRegistrados[0] || null;
+      }
+
+      const numeroFranelaAnterior = alumnoActual.numero_franela ?? null;
+
+      const alumno = await TenantAlumno.findByIdAndUpdate(
+        req.params.id,
+        {
+          activo: true,
+          dado_de_baja: false,
+          estado: 'Activo',
+          numero_franela: null
+        },
+        { new: true, session }
+      );
+
+      if (!alumno) throw Object.assign(new Error('Alumno no encontrado'), { status: 404 });
+      await TenantHistorialEstadoAlumno.create([{
+        id_alumno: alumno._id,
+        tipo_movimiento: 'REINGRESO',
+        fecha_evento: new Date(),
+        motivo: 'Reingreso administrativo',
+        comentario: comentarioReingreso || undefined,
+        actor_id: req.user?.id || undefined,
+        metadata: {
+          monto_reingreso: montoReingreso,
+          monto_mensualidad: montoPrimeraMensualidad,
+          monto_primera_mensualidad_reingreso: montoPrimeraMensualidad,
+          monto_total_esperado: totalEsperado,
+          monto_total_pagado: totalPagado,
+          fecha_reingreso: fechaReingreso,
           metodo_pago: metodoPago,
-          referencia: referencia || 'reingreso',
-          comprobante_url: comprobanteUrl
-        });
+          referencia: referencia || undefined,
+          mensualidad_id: mensualidadPrimerPeriodo?._id,
+          mensualidades_generadas: mensualidadesGeneradas.map((item) => ({
+            id: item?._id,
+            mes: item?.mes,
+            anio: item?.anio
+          })),
+          pagos_generados: pagosRegistrados.map((item) => ({
+            id: item?._id,
+            id_mensualidad: item?.id_mensualidad,
+            monto_pagado: item?.monto_pagado,
+            monto_pagado_bs: item?.monto_pagado_bs
+          })),
+          pago_id: pagoRegistrado?._id || undefined,
+          numero_franela_anterior: numeroFranelaAnterior,
+          requiere_reasignacion_franela: true
+        }
+      }], { session });
 
-        pagosRegistrados.push(pagoCreado);
-
-        await recalcularMensualidadPorPagos(mensualidadDestino, index === 0 ? estatusInicial : 'Pendiente', {
-          Alumno: TenantAlumno,
-          Mensualidad: TenantMensualidad,
-          PagoDetalle: TenantPagoDetalle
-        });
-      }
-
-      pagoRegistrado = pagosRegistrados[0] || null;
-    }
-
-    const numeroFranelaAnterior = alumnoActual.numero_franela ?? null;
-
-    const alumno = await TenantAlumno.findByIdAndUpdate(
-      req.params.id,
-      {
-        activo: true,
-        dado_de_baja: false,
-        estado: 'Activo',
-        numero_franela: null
-      },
-      { new: true }
-    );
-
-    await TenantHistorialEstadoAlumno.create({
-      id_alumno: alumno._id,
-      tipo_movimiento: 'REINGRESO',
-      fecha_evento: new Date(),
-      motivo: 'Reingreso administrativo',
-      comentario: comentarioReingreso || undefined,
-      actor_id: req.user?.id || undefined,
-      metadata: {
-        monto_reingreso: montoReingreso,
-        monto_mensualidad: montoPrimeraMensualidad,
-        monto_primera_mensualidad_reingreso: montoPrimeraMensualidad,
-        monto_total_esperado: totalEsperado,
-        monto_total_pagado: totalPagado,
-        fecha_reingreso: fechaReingreso,
-        metodo_pago: metodoPago,
-        referencia: referencia || undefined,
-        mensualidad_id: mensualidadPrimerPeriodo?._id,
-        mensualidades_generadas: mensualidadesGeneradas.map((item) => ({
-          id: item?._id,
-          mes: item?.mes,
-          anio: item?.anio
-        })),
-        pagos_generados: pagosRegistrados.map((item) => ({
-          id: item?._id,
-          id_mensualidad: item?.id_mensualidad,
-          monto_pagado: item?.monto_pagado,
-          monto_pagado_bs: item?.monto_pagado_bs
-        })),
-        pago_id: pagoRegistrado?._id || undefined,
-        numero_franela_anterior: numeroFranelaAnterior,
-        requiere_reasignacion_franela: true
-      }
-    });
-
-    if (!alumno) return res.status(404).json({ error: 'Alumno no encontrado' });
+      return { alumno, mensualidadPrimerPeriodo, mensualidadesGeneradas, pagoRegistrado, pagosRegistrados, numeroFranelaAnterior };
+    }, { obligatoria: true });
     res.json({
       message: 'Alumno reactivado y reingreso registrado. Debes reasignar el nro de franela.',
-      alumno,
-      mensualidad: mensualidadPrimerPeriodo,
-      mensualidades_generadas: mensualidadesGeneradas,
-      pago: pagoRegistrado,
-      pagos: pagosRegistrados,
+      alumno: resultado.alumno,
+      mensualidad: resultado.mensualidadPrimerPeriodo,
+      mensualidades_generadas: resultado.mensualidadesGeneradas,
+      pago: resultado.pagoRegistrado,
+      pagos: resultado.pagosRegistrados,
       requiere_reasignacion_franela: true,
-      numero_franela_anterior: numeroFranelaAnterior
+      numero_franela_anterior: resultado.numeroFranelaAnterior
     });
   } catch (err) {
-    res.status(400).json({ error: err?.message || 'Error al reactivar al alumno' });
+    res.status(err.status || 400).json({ error: err?.message || 'Error al reactivar al alumno' });
   }
 };
 

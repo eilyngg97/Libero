@@ -70,6 +70,25 @@ Alcance: backup/retencion, monitoreo y rollback backend.
 - Los contadores e importes corresponden a todos los resultados filtrados, no solo a la pagina visible. Un alumno con todo su saldo en revision sigue visible con disponible cero. En Billeteras y saldos, Ver movimientos abre Pagos de mensualidades con el alumno seleccionado por identificador y Mes en Todos; conserva la sede y el filtro de anio predeterminado. Al editar o limpiar el buscador de alumno se elimina la seleccion exacta. No incluye un historial global de movimientos de billetera.
 - Es una consulta sin escrituras: no genera cuotas ni modifica pagos, credito o recargos. Desplegar frontend y reiniciar backend; no requiere migraciones.
 
+## Abonos administrativos con excedente
+
+- Al registrar un pago individual desde administracion, el excedente se aplica a las mensualidades posteriores existentes en orden cronologico, tanto para atletas activos como de baja. No reactiva al atleta ni genera cuotas nuevas. Por ejemplo, pagar 30 sobre agosto con deuda de 18 aplica 12 a septiembre con deuda de 18 y deja 6 pendientes.
+- Respeta los abonos ya registrados y solo conserva saldo a favor cuando termina de cubrir las deudas posteriores elegibles. Las cuotas parcialmente cubiertas con credito confirmado quedan en `Abono`; las cubiertas totalmente, en `Pagado`. Los creditos provisionales conservan su revision.
+- El pago y la aplicacion del credito se guardan en la misma transaccion obligatoria; un error revierte ambos. Requiere MongoDB con replica set. Se conserva un solo detalle por el dinero recibido, sin crear transferencias ficticias en los meses siguientes.
+- Reiniciar backend al desplegar. No aplica cambios retroactivos a saldos existentes. Pruebas desde backend: `npm test -- --runTestsByPath tests\pagoAgrupadoEdicion.test.js tests\monthlyCredit.test.js tests\monthlyPaymentCoverage.test.js`. Para validar persistencia local: `$env:RUN_MONGO_CREDIT_TESTS = '1'; npm test -- --runTestsByPath tests\monthlyCredit.mongo.test.js`; usa una base temporal `libero_qa_credit_*` en `127.0.0.1:27017`, replica set `rs0`, y la elimina al terminar. No ejecutar contra produccion.
+
+## Saldo a favor al reingresar un atleta
+
+- El reingreso aplica automaticamente la billetera existente, primero a deudas anteriores y luego al cobro combinado de reingreso y primera mensualidad y a los meses siguientes generados, en orden cronologico. Conserva cualquier sobrante real y la trazabilidad del credito; un origen en revision no se convierte en saldo confirmado.
+- El formulario muestra el credito previsto para el primer periodo y su saldo neto, separado del dinero nuevo recibido. Bloquea el registro si no puede consultar las mensualidades y el saldo. El importe definitivo se calcula en el backend con el saldo vigente, no con valores enviados por el navegador.
+- Al confirmar el reingreso, muestra la tarjeta de exito en la esquina superior derecha con entrada lateral, cierre manual y cierre automatico a los seis segundos. Conserva el recordatorio de reasignar la franela.
+- La cuota marcada `tipo_registro_inicial: reingreso` no lleva recargo, aunque el reingreso sea posterior al dia limite de pago. La excluyen el calculo automatico compartido (consulta, pagos y cron) y los ajustes masivos de recargo por sede. Los periodos siguientes conservan las reglas normales de mora.
+- Los recargos ya guardados no se eliminan automaticamente: retirarlos desde el detalle de la mensualidad mediante `Retirar recargo`, que recalcula los importes conservando los pagos y la auditoria. La nueva regla impide volver a cargarlos en esa cuota inicial.
+- El dinero nuevo se distribuye despues del credito: cubre primero la cuota inicial del reingreso y el excedente abona las deudas pendientes del atleta en orden cronologico, incluidas las anteriores a la baja y las siguientes cuotas generadas. Respeta los abonos previos. Solo genera saldo a favor si ya no quedan deudas elegibles.
+- La distribucion conserva el importe completo en USD y Bs mediante detalles de pago por cuota, todos con origen `reactivacion` y registrados en el historial del reingreso. Los abonos a deudas anteriores se identifican con el concepto `Abono deuda anterior por reingreso`. No aplica ficticiamente credito originado en un mes posterior sobre un mes anterior. Aplicar solo la billetera existente no crea pagos ficticios.
+- Reactivacion, consumo del credito, mensualidades, pagos e historial se confirman juntos en una transaccion obligatoria. Mongo standalone devuelve `503` sin cambios; cualquier fallo revierte la operacion completa. Desplegar frontend y reiniciar backend. No requiere migraciones ni corrige reingresos ya registrados.
+- Pruebas de persistencia y rollback: suite local `tests\monthlyCredit.mongo.test.js` con `RUN_MONGO_CREDIT_TESTS=1`. Pruebas del resumen: desde frontend, `npm test -- --watchAll=false --runInBand --runTestsByPath src\components\TablaAlumnos.test.js`.
+
 ## 1) Backup MongoDB y retencion
 
 ### Requisitos

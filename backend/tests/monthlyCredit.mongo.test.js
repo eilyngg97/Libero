@@ -28,7 +28,7 @@ suite('credito mensual con transacciones Mongo reales en base temporal', () => {
       serverSelectionTimeoutMS: 5000
     }).asPromise();
     models = Object.fromEntries(['Alumno', 'Representante', 'Mensualidad', 'PagoDetalle', 'PagoAgrupado', 'MovimientoConciliado',
-      'TenantConfig', 'Sede', 'Reposo', 'MensualidadEliminada'].map((nombre) => [nombre, getTenantModel(connection, nombre)]));
+      'TenantConfig', 'Sede', 'Reposo', 'MensualidadEliminada', 'HistorialEstadoAlumno'].map((nombre) => [nombre, getTenantModel(connection, nombre)]));
     await Promise.all(Object.values(models).map((model) => model.init()));
     getTenantBusinessConnection.mockResolvedValue(connection);
   });
@@ -96,6 +96,50 @@ suite('credito mensual con transacciones Mongo reales en base temporal', () => {
 
   function respuesta() { return { status: jest.fn().mockReturnThis(), json: jest.fn() }; }
 
+  test.each([[true, 30, 6, 18, 0], [false, 30, 6, 18, 0], [true, 48, 0, 6, 0], [true, 60, 0, 0, 6]])(
+    'abono administrativo persiste el reparto sin cambiar la baja (baja=%s, pago=%s)',
+    async (baja, monto, pendienteSeptiembre, pendienteOctubre, saldo) => {
+      const alumno = await models.Alumno.create({ nombres: 'QA', apellidos: 'Deuda',
+        fecha_inicio_cobro: new Date('2026-08-01'), fecha_inscripcion: new Date('2026-08-01'),
+        sede: new mongoose.Types.ObjectId(), activo: !baja, dado_de_baja: baja,
+        tipo_mensualidad: 'monto_personalizado', monto_personalizado_valor: 18,
+        aplicar_recargo_mensualidad: false });
+      const cuotas = [];
+      for (const mes of [8, 9, 10]) {
+        cuotas.push(await models.Mensualidad.create({ id_alumno: alumno._id, mes, anio: 2026,
+          monto_base: 18, monto_esperado: 18, monto_sin_recargo_usd: 18, monto_con_recargo_usd: 18,
+          fecha_vencimiento: new Date(`2026-${String(mes).padStart(2, '0')}-05`),
+          estatus: 'Insolvente', bloqueo_recargo_automatico: true }));
+      }
+      const res = respuesta();
+      await controller.registrarPago({ tenantId: 'qa-credit', user: { id: String(usuarioId), rol: 'admin' },
+        body: { id_mensualidad: String(cuotas[0]._id), credito_a_aplicar: '0',
+          monto_pagado: monto, fecha_pago: '2026-10-20', metodo_pago: 'Efectivo' } }, res);
+      expect(res.status).not.toHaveBeenCalled();
+      expect(await models.Alumno.findById(alumno._id)).toMatchObject({
+        activo: !baja, dado_de_baja: baja, saldo_a_favor_mensualidades: saldo });
+      expect(await models.Mensualidad.findById(cuotas[0]._id)).toMatchObject({
+        estatus: 'Pagado', saldo_a_favor_generado: monto - 18 });
+      expect(await models.Mensualidad.findById(cuotas[1]._id)).toMatchObject({
+        monto_esperado: pendienteSeptiembre, credito_aplicado: 18 - pendienteSeptiembre,
+        estatus: pendienteSeptiembre ? 'Abono' : 'Pagado' });
+      expect(await models.Mensualidad.findById(cuotas[2]._id)).toMatchObject({
+        monto_esperado: pendienteOctubre, credito_aplicado: 18 - pendienteOctubre,
+        estatus: pendienteOctubre === 18 ? 'Insolvente' : (pendienteOctubre ? 'Abono' : 'Pagado') });
+      expect(await models.Mensualidad.countDocuments({ id_alumno: alumno._id })).toBe(3);
+      const pagos = await models.PagoDetalle.find({ id_mensualidad: { $in: cuotas.map((cuota) => cuota._id) } });
+      expect(pagos).toHaveLength(1);
+      expect(pagos[0].monto_pagado).toBe(monto);
+      const consulta = respuesta();
+      await mensualidades.getMensualidades({ tenantId: 'qa-credit', user: { rol: 'admin' },
+        query: { id_alumno: String(alumno._id), mes: '9', anio: '2026' } }, consulta);
+      expect(consulta.status).not.toHaveBeenCalled();
+      expect(consulta.json).toHaveBeenCalledWith([expect.objectContaining({
+        saldo_pendiente: pendienteSeptiembre, credito_aplicado: 18 - pendienteSeptiembre,
+        saldo_a_favor_disponible: saldo })]);
+    }
+  );
+
   async function confirmarConciliacion(pago, res, agrupado = false) {
     const fecha = new Date(pago.fecha_pago).toISOString().slice(0, 10);
     const monto = agrupado ? pago.monto_total_bs : pago.monto_pagado_bs;
@@ -109,6 +153,237 @@ suite('credito mensual con transacciones Mongo reales en base temporal', () => {
     await conciliacion.confirmarMatchTotal({ tenantId: 'qa-credit', user: { id: String(usuarioId), rol: 'admin' },
       body: { tipo_conciliacion: 'mensualidades', pago_ids: [pagoId], pruebas: [{ pago_id: pagoId, prueba }] } }, res);
   }
+
+  async function prepararReingresoConSaldo(credito, provisional = false) {
+    const partes = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Caracas', year: 'numeric', month: '2-digit' })
+      .formatToParts(new Date());
+    const anio = Number(partes.find((parte) => parte.type === 'year').value);
+    const mes = Number(partes.find((parte) => parte.type === 'month').value);
+    const fechaOrigen = new Date(Date.UTC(anio, mes - 3, 1));
+    const fechaReingreso = new Date(Date.UTC(anio, mes - 2, 1));
+    const alumno = await models.Alumno.create({ nombres: 'QA', apellidos: 'Reingreso',
+      fecha_inicio_cobro: fechaOrigen, fecha_inscripcion: fechaOrigen, sede: new mongoose.Types.ObjectId(),
+      tipo_mensualidad: 'monto_personalizado', monto_personalizado_valor: 18, aplicar_recargo_mensualidad: false,
+      activo: false, dado_de_baja: true, saldo_a_favor_mensualidades: credito });
+    const origen = await models.Mensualidad.create({ id_alumno: alumno._id, mes: fechaOrigen.getUTCMonth() + 1,
+      anio: fechaOrigen.getUTCFullYear(), monto_base: 18, monto_esperado: 18, saldo_a_favor_generado: credito,
+      fecha_vencimiento: fechaOrigen, estatus: provisional ? 'En revision' : 'Pagado', pago_en_revision: provisional });
+    await models.PagoDetalle.create({ id_mensualidad: origen._id, monto_pagado: 18 + credito,
+      fecha_pago: fechaOrigen, metodo_pago: 'Efectivo' });
+    return { alumno, origen, req: { tenantId: 'qa-credit', params: { id: String(alumno._id) },
+      user: { id: String(usuarioId), rol: 'admin' }, body: { fecha_reingreso: fechaReingreso.toISOString().slice(0, 10),
+        monto_reingreso: 6, monto_primera_mensualidad: 18 } } };
+  }
+
+  test.each([[0, false], [6, false], [24, false], [50, false], [6, true]])(
+    'reingreso consume saldo previo una sola vez y conserva origenes (credito=%s, provisional=%s)',
+    async (credito, provisional) => {
+      const { alumno, origen, req } = await prepararReingresoConSaldo(credito, provisional);
+      const res = respuesta();
+      await require('../controllers/alumnoController').reactivarAlumno(req, res);
+      expect(res.status).not.toHaveBeenCalled();
+      const generadas = await models.Mensualidad.find({ id_alumno: alumno._id, _id: { $ne: origen._id } }).sort({ anio: 1, mes: 1 }).lean();
+      expect(generadas).toHaveLength(2);
+      const creditoPrimero = Math.min(24, credito);
+      const creditoSegundo = Math.min(18, Math.max(0, credito - 24));
+      for (const [index, aplicado] of [creditoPrimero, creditoSegundo].entries()) {
+        expect(generadas[index]).toMatchObject({ credito_aplicado: aplicado,
+          monto_esperado: (index === 0 ? 24 : 18) - aplicado, credito_en_revision: provisional ? aplicado : 0 });
+        if (aplicado) {
+          expect(generadas[index].estatus).toBe(provisional ? 'En revision'
+            : (generadas[index].monto_esperado > 0 ? 'Abono' : 'Pagado'));
+          expect(String(generadas[index].credito_origenes[0].id_mensualidad)).toBe(String(origen._id));
+        }
+      }
+      expect(await models.Alumno.findById(alumno._id).lean()).toMatchObject({ activo: true, dado_de_baja: false,
+        saldo_a_favor_mensualidades: Math.max(0, credito - 42) });
+      expect(await models.PagoDetalle.countDocuments({ id_mensualidad: { $in: generadas.map((cuota) => cuota._id) } })).toBe(0);
+      const repetida = respuesta();
+      await require('../controllers/alumnoController').reactivarAlumno(req, repetida);
+      expect(repetida.status).toHaveBeenCalledWith(400);
+      expect(await models.Mensualidad.countDocuments({ id_alumno: alumno._id })).toBe(3);
+    }
+  );
+
+  test.each([[18, false, 6], [50, false, 6], [18, true, 6], [18, false, 24]])('reingreso combina credito con %s de dinero real sin perder importes (provisional=%s, credito=%s)', async (monto, provisional, credito) => {
+    const { alumno, origen, req } = await prepararReingresoConSaldo(credito, provisional);
+    Object.assign(req.body, { monto_pagado: monto, monto_pagado_bs: monto * 1000, metodo_pago: 'Efectivo' });
+    const res = respuesta();
+    await require('../controllers/alumnoController').reactivarAlumno(req, res);
+    expect(res.status).not.toHaveBeenCalled();
+    const cuotas = await models.Mensualidad.find({ id_alumno: alumno._id, _id: { $ne: origen._id } }).sort({ anio: 1, mes: 1 }).lean();
+    expect(cuotas[0]).toMatchObject({ credito_aplicado: credito, monto_esperado: 24 - credito,
+      estatus: provisional ? 'En revision' : 'Pagado' });
+    if (credito === 24) {
+      expect(cuotas[0].fecha_pago).toBeUndefined();
+      expect(await models.PagoDetalle.countDocuments({ id_mensualidad: cuotas[0]._id })).toBe(0);
+    }
+    const pagos = await models.PagoDetalle.find({ id_mensualidad: { $in: cuotas.map((cuota) => cuota._id) } });
+    expect(pagos.reduce((suma, pago) => suma + pago.monto_pagado, 0)).toBe(monto);
+    expect(pagos.reduce((suma, pago) => suma + pago.monto_pagado_bs, 0)).toBe(monto * 1000);
+    expect((await models.Alumno.findById(alumno._id)).saldo_a_favor_mensualidades).toBe(Math.max(0, monto - (42 - credito)));
+  });
+
+  test('fallo en reingreso revierte credito, cuotas, pagos y reactivacion', async () => {
+    const { alumno, req } = await prepararReingresoConSaldo(6);
+    Object.assign(req.body, { monto_pagado: 18, metodo_pago: 'Efectivo' });
+    const historial = getTenantModel(connection, 'HistorialEstadoAlumno');
+    const fallo = jest.spyOn(historial, 'create').mockRejectedValueOnce(new Error('QA fallo historial reingreso'));
+    const res = respuesta();
+    try { await require('../controllers/alumnoController').reactivarAlumno(req, res); }
+    finally { fallo.mockRestore(); }
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(await models.Alumno.findById(alumno._id).lean()).toMatchObject({
+      activo: false, dado_de_baja: true, saldo_a_favor_mensualidades: 6 });
+    const cuotas = await models.Mensualidad.find({ id_alumno: alumno._id });
+    expect(cuotas).toHaveLength(1);
+    expect(await models.PagoDetalle.countDocuments({ id_mensualidad: cuotas[0]._id })).toBe(1);
+    expect(await historial.countDocuments({ id_alumno: alumno._id })).toBe(0);
+  });
+
+  test('reingreso aplica primero el credito a la deuda anterior sin duplicarlo en las cuotas nuevas', async () => {
+    const { alumno, origen, req } = await prepararReingresoConSaldo(12);
+    const fechaDeuda = new Date(`${req.body.fecha_reingreso}T12:00:00Z`);
+    fechaDeuda.setUTCMonth(fechaDeuda.getUTCMonth() - 1);
+    const fechaOrigen = new Date(fechaDeuda);
+    fechaOrigen.setUTCMonth(fechaOrigen.getUTCMonth() - 1);
+    origen.mes = fechaOrigen.getUTCMonth() + 1;
+    origen.anio = fechaOrigen.getUTCFullYear();
+    await origen.save();
+    const deuda = await models.Mensualidad.create({ id_alumno: alumno._id, mes: fechaDeuda.getUTCMonth() + 1,
+      anio: fechaDeuda.getUTCFullYear(), monto_base: 18, monto_esperado: 18,
+      fecha_vencimiento: fechaDeuda, estatus: 'Abono' });
+    await models.PagoDetalle.create({ id_mensualidad: deuda._id, monto_pagado: 10, fecha_pago: fechaDeuda, metodo_pago: 'Efectivo' });
+    const res = respuesta();
+    await require('../controllers/alumnoController').reactivarAlumno(req, res);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(await models.Mensualidad.findById(deuda._id).lean()).toMatchObject({
+      estatus: 'Pagado', credito_aplicado: 8, monto_esperado: 10 });
+    const primera = await models.Mensualidad.findOne({ id_alumno: alumno._id, tipo_registro_inicial: 'reingreso' }).lean();
+    expect(primera).toMatchObject({ credito_aplicado: 4, monto_esperado: 20, estatus: 'Abono' });
+    expect((await models.Alumno.findById(alumno._id)).saldo_a_favor_mensualidades).toBe(0);
+  });
+
+  test('reingreso sin transacciones no consume saldo ni reactiva al atleta', async () => {
+    const { alumno, req } = await prepararReingresoConSaldo(6);
+    const sesion = jest.spyOn(connection, 'startSession').mockResolvedValueOnce({
+      withTransaction: jest.fn().mockRejectedValue(new Error('Standalone servers do not support transactions')),
+      endSession: jest.fn().mockResolvedValue(undefined)
+    });
+    const res = respuesta();
+    try { await require('../controllers/alumnoController').reactivarAlumno(req, res); }
+    finally { sesion.mockRestore(); }
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(await models.Alumno.findById(alumno._id).lean()).toMatchObject({
+      activo: false, dado_de_baja: true, saldo_a_favor_mensualidades: 6 });
+    expect(await models.Mensualidad.countDocuments({ id_alumno: alumno._id })).toBe(1);
+  });
+
+  async function prepararReingresoConDeuda(monto, abonoPrevio = 0, segundaDeuda = false) {
+    const { alumno, origen, req } = await prepararReingresoConSaldo(0);
+    const fechaActual = new Date();
+    const partes = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Caracas', year: 'numeric', month: '2-digit' })
+      .formatToParts(fechaActual);
+    const anio = Number(partes.find((parte) => parte.type === 'year').value);
+    const mes = Number(partes.find((parte) => parte.type === 'month').value);
+    const fechaDeuda = new Date(Date.UTC(anio, mes - 5, 1));
+    origen.mes = fechaDeuda.getUTCMonth() + 1;
+    origen.anio = fechaDeuda.getUTCFullYear();
+    origen.estatus = abonoPrevio > 0 ? 'Abono' : 'Insolvente';
+    await origen.save();
+    await models.PagoDetalle.deleteMany({ id_mensualidad: origen._id });
+    if (abonoPrevio > 0) await models.PagoDetalle.create({ id_mensualidad: origen._id,
+      monto_pagado: abonoPrevio, fecha_pago: fechaDeuda, metodo_pago: 'Efectivo' });
+    let siguiente;
+    if (segundaDeuda) {
+      const fechaSegunda = new Date(Date.UTC(anio, mes - 4, 1));
+      siguiente = await models.Mensualidad.create({ id_alumno: alumno._id, mes: fechaSegunda.getUTCMonth() + 1,
+        anio: fechaSegunda.getUTCFullYear(), monto_base: 18, monto_esperado: 18, fecha_vencimiento: fechaSegunda,
+        estatus: 'Insolvente' });
+    }
+    Object.assign(req.body, { fecha_reingreso: `${anio}-${String(mes).padStart(2, '0')}-01`,
+      monto_reingreso: 0, monto_primera_mensualidad: 15, monto_pagado: monto,
+      monto_pagado_bs: Number((monto * 100.13).toFixed(2)), metodo_pago: 'Efectivo' });
+    return { alumno, deuda: origen, siguiente, req };
+  }
+
+  test.each([[20, 0, false, 13, null, 0], [20, 10, false, 3, null, 0],
+    [40, 0, false, 0, null, 7], [40, 0, true, 0, 11, 0]])(
+    'excedente nuevo de reingreso cubre deudas anteriores antes de quedar en billetera (%s, abono=%s, varias=%s)',
+    async (monto, abonoPrevio, varias, pendiente, pendienteSegunda, saldo) => {
+      const { alumno, deuda, siguiente, req } = await prepararReingresoConDeuda(monto, abonoPrevio, varias);
+      const res = respuesta();
+      await require('../controllers/alumnoController').reactivarAlumno(req, res);
+      expect(res.status).not.toHaveBeenCalled();
+      const reingreso = await models.Mensualidad.findOne({ id_alumno: alumno._id, tipo_registro_inicial: 'reingreso' }).lean();
+      expect(reingreso).toMatchObject({ monto_esperado: 15, saldo_a_favor_generado: 0, estatus: 'Pagado' });
+      expect(await models.Mensualidad.findById(deuda._id).lean()).toMatchObject({
+        estatus: pendiente > 0 ? 'Abono' : 'Pagado' });
+      const pagosDeuda = await models.PagoDetalle.find({ id_mensualidad: deuda._id }).lean();
+      const totalDeuda = pagosDeuda.reduce((total, pago) => total + pago.monto_pagado, 0);
+      expect(Math.max(0, 18 - totalDeuda)).toBe(pendiente);
+      if (siguiente) {
+        const pagosSegunda = await models.PagoDetalle.find({ id_mensualidad: siguiente._id }).lean();
+        expect(18 - pagosSegunda.reduce((total, pago) => total + pago.monto_pagado, 0)).toBe(pendienteSegunda);
+      }
+      const nuevos = await models.PagoDetalle.find({ origen: 'reactivacion',
+        id_mensualidad: { $in: [deuda._id, siguiente?._id, reingreso._id].filter(Boolean) } }).lean();
+      expect(nuevos.reduce((total, pago) => total + pago.monto_pagado, 0)).toBe(monto);
+      expect(Math.round(nuevos.reduce((total, pago) => total + pago.monto_pagado_bs, 0) * 100)).toBe(Math.round(req.body.monto_pagado_bs * 100));
+      expect((await models.Alumno.findById(alumno._id)).saldo_a_favor_mensualidades).toBe(saldo);
+      expect((await obtenerTrazabilidadCredito(alumno._id, models, { saldoActual: saldo })).disponibles
+        .reduce((total, fuente) => total + fuente.disponible, 0)).toBe(saldo * 100);
+    }
+  );
+
+  test('fallo abonando deuda anterior revierte tambien el nuevo reingreso y el dinero recibido', async () => {
+    const { alumno, deuda, req } = await prepararReingresoConDeuda(20);
+    const original = models.Mensualidad.prototype.save;
+    const fallo = jest.spyOn(models.Mensualidad.prototype, 'save').mockImplementation(function (...args) {
+      if (String(this._id) === String(deuda._id)) throw new Error('QA fallo al abonar deuda anterior');
+      return original.apply(this, args);
+    });
+    const res = respuesta();
+    try { await require('../controllers/alumnoController').reactivarAlumno(req, res); }
+    finally { fallo.mockRestore(); }
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(await models.Alumno.findById(alumno._id).lean()).toMatchObject({
+      activo: false, dado_de_baja: true, saldo_a_favor_mensualidades: 0 });
+    expect(await models.Mensualidad.countDocuments({ id_alumno: alumno._id })).toBe(1);
+    expect(await models.PagoDetalle.countDocuments({ id_mensualidad: deuda._id })).toBe(0);
+  });
+
+  test('cuota inicial de reingreso no admite mora ni ajustes masivos; las siguientes mantienen su regla normal', async () => {
+    const { alumno, origen, req } = await prepararReingresoConSaldo(6);
+    const sede = await models.Sede.create({ nombre: 'QA Reingreso', direccion: 'QA', costo: 18, usar_recargo_global: true });
+    await models.Alumno.updateOne({ _id: alumno._id }, { $set: {
+      sede: sede._id, tipo_mensualidad: 'monto_sede', aplicar_recargo_mensualidad: true } });
+    const res = respuesta();
+    await require('../controllers/alumnoController').reactivarAlumno(req, res);
+    expect(res.status).not.toHaveBeenCalled();
+    const cuotas = await models.Mensualidad.find({ id_alumno: alumno._id, _id: { $ne: origen._id } }).sort({ anio: 1, mes: 1 });
+    const preview = respuesta();
+    await mensualidades.previewRecargoExtraordinarioSede({ tenantId: 'qa-credit',
+      body: { id_sede: String(sede._id), mes: cuotas[0].mes, anio: cuotas[0].anio, nuevo_recargo_usd: 5 } }, preview);
+    expect(preview.status).not.toHaveBeenCalled();
+    expect(preview.json).toHaveBeenCalledWith(expect.objectContaining({ mensualidades_actualizables: 0, mensualidades_omitidas: 1,
+      omitidas_detalle: [expect.objectContaining({ motivo_code: 'NO_APLICABLE_REINGRESO' })] }));
+    for (const cuota of cuotas) {
+      await mensualidades.aplicarRecargoMensualidadSegunConfig(cuota, { models,
+        cobroConfig: { dia_cobro: 1, dia_vencimiento: 5, dias_gracia: 0, recargo_usd: 5 },
+        fechaReferencia: new Date(Date.UTC(cuota.anio, cuota.mes - 1, 15, 12)) });
+    }
+    expect(await models.Mensualidad.findById(cuotas[0]._id).lean()).toMatchObject({
+      tipo_registro_inicial: 'reingreso', monto_esperado: 18, credito_aplicado: 6,
+      monto_sin_recargo_usd: 18, monto_con_recargo_usd: 18, recargo_aplicado_usd: 0, aplica_recargo: false });
+    expect(await models.Mensualidad.findById(cuotas[1]._id).lean()).toMatchObject({
+      monto_esperado: 23, monto_sin_recargo_usd: 18, monto_con_recargo_usd: 23, recargo_aplicado_usd: 5, aplica_recargo: true });
+    const consulta = respuesta();
+    await mensualidades.getMensualidades({ tenantId: 'qa-credit', user: { rol: 'admin' },
+      query: { id_alumno: String(alumno._id), mes: String(cuotas[0].mes), anio: String(cuotas[0].anio) } }, consulta);
+    expect(consulta.status).not.toHaveBeenCalled();
+    expect(consulta.json).toHaveBeenCalledWith([expect.objectContaining({ monto_esperado: 18, recargo_aplicado_usd: 0 })]);
+  });
 
   async function eliminarCuota(id, motivo = 'No corresponde el cobro de este periodo') {
     const res = respuesta();

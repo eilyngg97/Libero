@@ -689,8 +689,7 @@ async function aplicarRecargoMensualidadSegunConfig(
   const recargoEfectivo = await obtenerRecargoEfectivoAlumno(alumno, models, configCobro);
   const recargoUsdEfectivo = Number(recargoEfectivo.recargoUsd) || 0;
 
-  // Regla de negocio: la mensualidad inicial de inscripción no lleva recargo.
-  if (mensualidad.es_inscripcion) {
+  if (mensualidad.es_inscripcion || mensualidad.tipo_registro_inicial === 'reingreso') {
     return {
       aplicado: false,
       configCobro,
@@ -1472,6 +1471,13 @@ function obtenerMontoSinRecargoMensualidad(mensualidad) {
 }
 
 function obtenerMotivoOmitirRecargoSede(mensualidad, { configCobro = null, fechaReferencia = new Date() } = {}) {
+  if (mensualidad?.tipo_registro_inicial === 'reingreso') {
+    return {
+      code: 'NO_APLICABLE_REINGRESO',
+      message: 'Mensualidad inicial de reingreso no lleva recargo'
+    };
+  }
+
   if (mensualidad?.es_inscripcion === true) {
     return {
       code: 'NO_APLICABLE_INSCRIPCION',
