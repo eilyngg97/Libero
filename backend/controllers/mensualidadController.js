@@ -3011,10 +3011,17 @@ exports.editarMensualidadIndividual = async (req, res) => {
       return res.status(404).json({ error: 'Mensualidad no encontrada' });
     }
 
-    const montoEsperadoInput = req.body?.monto_esperado;
+    const editaMontoSinRecargo = req.body?.monto_sin_recargo_usd !== undefined;
+    if (editaMontoSinRecargo && req.body?.monto_esperado !== undefined) {
+      return res.status(400).json({ error: 'Envia solo monto_sin_recargo_usd o monto_esperado, no ambos' });
+    }
+    const montoEsperadoInput = editaMontoSinRecargo ? req.body.monto_sin_recargo_usd : req.body?.monto_esperado;
     const estatusInput = req.body?.estatus;
     const notaEdicion = normalizarNotaEdicion(req.body?.nota);
     const bloquearRecargoAutomatico = req.body?.bloquear_recargo_automatico === true;
+    if (editaMontoSinRecargo && bloquearRecargoAutomatico) {
+      return res.status(400).json({ error: 'La edicion del monto base no permite retirar o bloquear el recargo' });
+    }
 
     const montoEsperadoNormalizado = normalizarMontoOpcional(montoEsperadoInput);
     const estatusNormalizado = typeof estatusInput === 'string' ? estatusInput.trim().toLowerCase() : '';
@@ -3026,7 +3033,7 @@ exports.editarMensualidadIndividual = async (req, res) => {
       montoEsperadoInput !== '' &&
       montoEsperadoNormalizado === undefined
     ) {
-      return res.status(400).json({ error: 'monto_esperado inválido' });
+      return res.status(400).json({ error: `${editaMontoSinRecargo ? 'monto_sin_recargo_usd' : 'monto_esperado'} inválido` });
     }
 
     if (
@@ -3053,7 +3060,17 @@ exports.editarMensualidadIndividual = async (req, res) => {
         return res.status(400).json({ error: 'El monto_esperado no puede ser negativo' });
       }
 
+      const recargoAnterior = {
+        recargo_aplicado_usd: mensualidad.recargo_aplicado_usd,
+        aplica_recargo: mensualidad.aplica_recargo,
+        fecha_aplicacion_recargo: mensualidad.fecha_aplicacion_recargo
+      };
       aplicarMontoEsperadoManual(mensualidad, montoEsperadoNormalizado, req, notaEdicion, bloquearRecargoAutomatico);
+      if (editaMontoSinRecargo) {
+        Object.assign(mensualidad, recargoAnterior);
+        mensualidad.monto_esperado = redondearMonto(montoEsperadoNormalizado + (Number(recargoAnterior.recargo_aplicado_usd) || 0));
+        mensualidad.monto_con_recargo_usd = mensualidad.monto_esperado;
+      }
     }
 
     if (estatusNormalizado === 'exonerado') {

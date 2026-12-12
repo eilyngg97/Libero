@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import ReciboPagoButton from './ReciboPago';
 import { useSearchParams } from 'react-router-dom';
-import { Button, Dialog, DialogTitle, DialogContent, DialogActions, TextField, MenuItem, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Paper, IconButton, Typography, Chip, Box, Snackbar, Alert, Avatar, Tooltip, Checkbox, FormGroup, FormControlLabel, InputAdornment } from '@mui/material';
+import { Button, Dialog, DialogTitle, DialogContent, DialogActions, TextField, Select, MenuItem, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Paper, IconButton, Typography, Chip, Box, Snackbar, Alert, Avatar, Tooltip, Checkbox, FormGroup, FormControlLabel, InputAdornment } from '@mui/material';
 import PaymentIcon from '@mui/icons-material/Payment';
 import InsertDriveFileIcon from '@mui/icons-material/InsertDriveFile';
 import CloseIcon from '@mui/icons-material/Close';
 import EditIcon from '@mui/icons-material/Edit';
+import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import HistoryRoundedIcon from '@mui/icons-material/HistoryRounded';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
@@ -132,7 +133,10 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	const [notaPago, setNotaPago] = useState('');
 	const [solicitaRevisionRecargo, setSolicitaRevisionRecargo] = useState(false);
 	const [errorRef, setErrorRef] = useState('');
-	const [montoPago, setMontoPago] = useState('');
+	const [montoPago, setMontoPago] = useState({ moneda: 'DIVISA', valor: '' });
+	const [monedaMontoPago, setMonedaMontoPago] = useState('DIVISA');
+	const [cargandoTasaPago, setCargandoTasaPago] = useState(false);
+	const [errorTasaPago, setErrorTasaPago] = useState('');
 	const [pagosPreviosTotal, setPagosPreviosTotal] = useState(0);
 	const [montoPendiente, setMontoPendiente] = useState(0);
 	const [pagosLoading, setPagosLoading] = useState(false);
@@ -202,7 +206,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	const [ultimoPagoEsperadoBsManual, setUltimoPagoEsperadoBsManual] = useState(false);
 	const [modalEditarMensualidadOpen, setModalEditarMensualidadOpen] = useState(false);
 	const [mensualidadAEditar, setMensualidadAEditar] = useState(null);
-	const [editarMontoEsperado, setEditarMontoEsperado] = useState('');
+	const [editarMontoBase, setEditarMontoBase] = useState('');
 	const [editarEstatus, setEditarEstatus] = useState('sin_cambio');
 	const [editarNota, setEditarNota] = useState('');
 	const [guardandoEdicionMensualidad, setGuardandoEdicionMensualidad] = useState(false);
@@ -320,7 +324,9 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		setNotaPago('');
 		setSolicitaRevisionRecargo(false);
 		setErrorRef('');
-		setMontoPago('');
+		setMontoPago({ moneda: 'DIVISA', valor: '' });
+		setMonedaMontoPago('DIVISA');
+		setErrorTasaPago('');
 		setPagosPreviosTotal(0);
 		setMontoPendiente(0);
 		setFechaPago(getLocalInputDate());
@@ -396,14 +402,28 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		let cancelled = false;
 
 		const cargarTasaHistorica = async () => {
+			setCargandoTasaPago(true);
+			setErrorTasaPago('');
+			setTasaPagoHistorica(null);
 			try {
 				const tasaHistorica = await obtenerTasaHistoricaSegunMoneda(fechaPago, Number(dolar?.promedio) || 0);
+				if (esAdmin && (!Number.isFinite(Number(tasaHistorica)) || Number(tasaHistorica) <= 0)) {
+					throw new Error('No hay una tasa valida para la fecha del pago.');
+				}
 				if (!cancelled) {
 					setTasaPagoHistorica(Number(tasaHistorica) || 0);
 				}
-			} catch {
+			} catch (err) {
 				if (!cancelled) {
-					setTasaPagoHistorica(Number(dolar?.promedio) || 0);
+					if (esAdmin) {
+						setErrorTasaPago(err.message || 'No se pudo consultar la tasa del pago.');
+					} else {
+						setTasaPagoHistorica(Number(dolar?.promedio) || 0);
+					}
+				}
+			} finally {
+				if (!cancelled) {
+					setCargandoTasaPago(false);
 				}
 			}
 		};
@@ -413,7 +433,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		return () => {
 			cancelled = true;
 		};
-	}, [modalPago, fechaPago, dolar?.promedio, obtenerTasaHistoricaSegunMoneda]);
+	}, [modalPago, fechaPago, dolar?.promedio, obtenerTasaHistoricaSegunMoneda, esAdmin]);
 
 	const cargarMensualidades = React.useCallback(async () => {
 		try {
@@ -489,7 +509,8 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		setPagosLoading(true);
 		setPagosPreviosTotal(0);
 		setMontoPendiente(Number(mensualidad?.monto_esperado) || 0);
-		setMontoPago(pagoEditar ? (Number(pagoEditar.monto_pagado) || '') : (Number(mensualidad?.monto_esperado) || 0));
+		setMonedaMontoPago('DIVISA');
+		setMontoPago({ moneda: 'DIVISA', valor: pagoEditar ? (Number(pagoEditar.monto_pagado) || '') : (Number(mensualidad?.monto_esperado) || 0) });
 
 		try {
 			const pagos = await cargarPagosMensualidad(mensualidad._id);
@@ -500,7 +521,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			setPagosPreviosTotal(totalPrevio);
 			setMontoPendiente(restante);
 			if (!pagoEditar) {
-				setMontoPago(puedePagarCuotas ? restante : (Number(mensualidad?.monto_esperado) || 0));
+				setMontoPago({ moneda: 'DIVISA', valor: puedePagarCuotas ? restante : (Number(mensualidad?.monto_esperado) || 0) });
 			}
 		} finally {
 			setPagosLoading(false);
@@ -1156,7 +1177,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	const abrirModalEditarMensualidad = (mensualidad) => {
 		if (!mensualidad?._id) return;
 		setMensualidadAEditar(mensualidad);
-		setEditarMontoEsperado(Number(mensualidad?.monto_esperado || 0).toFixed(2));
+		setEditarMontoBase(obtenerDesgloseRecargo(mensualidad).montoSinRecargo.toFixed(2));
 		setEditarEstatus('sin_cambio');
 		setEditarNota('');
 		setModalEditarMensualidadOpen(true);
@@ -1166,7 +1187,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		if (guardandoEdicionMensualidad) return;
 		setModalEditarMensualidadOpen(false);
 		setMensualidadAEditar(null);
-		setEditarMontoEsperado('');
+		setEditarMontoBase('');
 		setEditarEstatus('sin_cambio');
 		setEditarNota('');
 	};
@@ -1174,10 +1195,10 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	const guardarEdicionMensualidad = async () => {
 		if (!mensualidadAEditar?._id || guardandoEdicionMensualidad) return;
 
-		const montoNumerico = Number(editarMontoEsperado);
+		const montoNumerico = Number(editarMontoBase);
 		const notaNormalizada = String(editarNota || '').trim();
-		if (!Number.isFinite(montoNumerico) || montoNumerico < 0) {
-			setErrorMessage('Ingresa un monto esperado válido.');
+		if (!String(editarMontoBase).trim() || !Number.isFinite(montoNumerico) || montoNumerico < 0) {
+			setErrorMessage('Ingresa un monto base válido.');
 			return;
 		}
 
@@ -1187,7 +1208,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		}
 
 		const payload = {
-			monto_esperado: Number(montoNumerico.toFixed(2)),
+			monto_sin_recargo_usd: Number(montoNumerico.toFixed(2)),
 			nota: notaNormalizada
 		};
 		if (editarEstatus === 'exonerado') {
@@ -1209,7 +1230,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 
 			setModalEditarMensualidadOpen(false);
 			setMensualidadAEditar(null);
-			setEditarMontoEsperado('');
+			setEditarMontoBase('');
 			setEditarEstatus('sin_cambio');
 			setEditarNota('');
 			await cargarMensualidades();
@@ -1292,6 +1313,10 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 
 	const registrarPago = async () => {
 		if (guardandoPago) return;
+		if (esAdmin && requiereTasaPago && (cargandoTasaPago || !tasaConversionPagoValida || errorTasaPago)) {
+			setErrorMessage(errorTasaPago || 'Espera una tasa valida para registrar el pago.');
+			return;
+		}
 		// Validar numero de digitos de referencia
 		if (!referenciaPagoValida(referencia, metodoPago)) {
 			setErrorRef(esMetodoPagoAdicional(metodoPago) ? 'Ingresa una referencia valida (3 a 100 caracteres).' : 'Debes ingresar al menos 6 dígitos de la referencia');
@@ -1301,10 +1326,10 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		const habilitarCuotas = esAdmin || pagoInfo?.id_alumno?.habilitar_pago_cuotas === true || esMensualidadAbono;
 		const permiteSobrepagoAdelantado = esAdmin;
 		const montoEsperado = Number(pagoInfo?.monto_esperado) || 0;
-		const montoToPay = habilitarCuotas ? Number(montoPago) : montoEsperado;
+		const montoToPay = habilitarCuotas ? montoPagoEnDivisa : montoEsperado;
 		const tasaParaTolerancia = Number(tasaPagoHistorica || tasaBCV) || 0;
 		const toleranciaUsd = tasaParaTolerancia > 0 ? (5 / tasaParaTolerancia) : 0;
-		if (!montoToPay || Number.isNaN(montoToPay) || montoToPay <= 0) {
+		if (!Number.isFinite(montoToPay) || montoToPay <= 0) {
 			alert('Monto a pagar inválido');
 			return;
 		}
@@ -1336,7 +1361,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			}
 			formData.append('monto_pagado', montoToPay);
 			if (!esMetodoPagoAdicional(metodoPago)) {
-				formData.append('monto_pagado_bs', ((Number(montoToPay) || 0) * (tasaPagoHistorica || tasaBCV)).toFixed(2));
+				formData.append('monto_pagado_bs', (habilitarCuotas ? montoPagoEnBs : montoToPay * tasaPagoActiva).toFixed(2));
 			} else if (pagoEnEdicion) {
 				formData.append('monto_pagado_bs', '');
 			}
@@ -1354,12 +1379,14 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			} else {
 				formData.append('referencia', '');
 			}
-			formData.append(
-				'telefono_pago',
-				metodoPagoNormalizado === 'Efectivo' || esMetodoPagoAdicional(metodoPagoNormalizado)
-					? ''
-					: String(telefonoPago || '').replace(/[^0-9]/g, '').slice(-10)
-			);
+			if (!esAdmin || pagoEnEdicion) {
+				formData.append(
+					'telefono_pago',
+					metodoPagoNormalizado === 'Efectivo' || esMetodoPagoAdicional(metodoPagoNormalizado)
+						? ''
+						: String(telefonoPago || '').replace(/[^0-9]/g, '').slice(-10)
+				);
+			}
 			formData.append('nota', String(notaPago || '').trim());
 			formData.append('solicita_revision_recargo', solicitaRevisionRecargo ? 'true' : 'false');
 			if (comprobante) {
@@ -1390,10 +1417,21 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 
 	const tasaBCV = dolar?.promedio || 0;
 	const tasaPagoActiva = tasaPagoHistorica || tasaBCV;
+	const tasaConversionPagoValida = Number.isFinite(Number(tasaPagoActiva)) && Number(tasaPagoActiva) > 0;
+	const montoPagoEnDivisa = montoPago.moneda === 'BS'
+		? (tasaConversionPagoValida ? Number(montoPago.valor) / Number(tasaPagoActiva) : NaN)
+		: Number(montoPago.valor);
+	const montoPagoEnBs = montoPago.moneda === 'BS'
+		? Number(montoPago.valor)
+		: (tasaConversionPagoValida ? Number(montoPago.valor) * Number(tasaPagoActiva) : NaN);
+	const requiereTasaPago = !esMetodoPagoAdicional(metodoPago) || montoPago.moneda === 'BS' || monedaMontoPago === 'BS';
 	const formatMoney = (value) => {
 		if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
 		return Number(value).toFixed(2);
 	};
+	const montoPagoVisible = montoPago.moneda === monedaMontoPago || montoPago.valor === ''
+		? montoPago.valor
+		: formatMoney(monedaMontoPago === 'BS' ? montoPagoEnBs : montoPagoEnDivisa);
 
 	const formatTelefonoPago = React.useCallback((value) => {
 		const digits = String(value || '').replace(/\D/g, '');
@@ -1981,6 +2019,13 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	const mensualidadesPaginadas = mensualidades.slice(pagina * filasPorPagina, pagina * filasPorPagina + filasPorPagina);
 	const tituloVerDetalle = esVistaInscripciones ? 'Ver detalle mixto' : 'Ver detalle';
 	const desgloseRecargoDetalle = obtenerDesgloseRecargo(mensualidadDetalle);
+	const desgloseEdicion = obtenerDesgloseRecargo(mensualidadAEditar);
+	const montoBaseEdicion = Number(editarMontoBase);
+	const montoBaseEdicionValido = String(editarMontoBase).trim() !== '' && Number.isFinite(montoBaseEdicion) && montoBaseEdicion >= 0;
+	const exonerarEdicion = editarEstatus === 'exonerado';
+	const recargoEdicion = desgloseEdicion?.recargoAplicado || 0;
+	const totalEdicion = exonerarEdicion ? 0
+		: (montoBaseEdicionValido ? Number((Number(montoBaseEdicion.toFixed(2)) + recargoEdicion).toFixed(2)) : null);
 	const pagoAgrupadoDetalle = mensualidadDetalle?.pago_agrupado || null;
 	const ajusteExtraordinarioDetalle = Number(mensualidadDetalle?.ajuste_extraordinario) || 0;
 	const ajusteDescripcionDetalle = String(mensualidadDetalle?.ajuste_descripcion || '').trim();
@@ -3470,59 +3515,127 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			<Dialog
 				open={modalEditarMensualidadOpen}
 				onClose={cerrarModalEditarMensualidad}
-				maxWidth="xs"
+				maxWidth="md"
 				fullWidth
+				aria-labelledby="editar-mensualidad-titulo"
 			>
-				<DialogTitle sx={{ fontWeight: 800, color: '#0f172a' }}>Editar mensualidad</DialogTitle>
+				<DialogTitle id="editar-mensualidad-titulo" sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2, fontWeight: 800, color: '#0f172a' }}>
+					Editar mensualidad
+					<IconButton aria-label="Cerrar edición de mensualidad" onClick={cerrarModalEditarMensualidad}
+						disabled={guardandoEdicionMensualidad} size="small" sx={{ color: '#6b7280' }}>
+						<CloseIcon fontSize="small" />
+					</IconButton>
+				</DialogTitle>
 				<DialogContent>
 					{mensualidadAEditar && (
-						<Box sx={{ mt: 0.5, p: 1.25, borderRadius: 2, bgcolor: '#f8fafc', border: '1px solid #e2e8f0' }}>
-							<Typography variant="body2"><b>Alumno:</b> {mensualidadAEditar.id_alumno ? `${mensualidadAEditar.id_alumno.nombres || ''} ${mensualidadAEditar.id_alumno.apellidos || ''}`.trim() : '-'}</Typography>
+						<Box sx={{ display: 'flex', flexWrap: 'wrap', columnGap: 3, rowGap: 0.5, mt: 0.5, p: 1.25, borderRadius: 2, bgcolor: '#f8fafc', border: '1px solid #e2e8f0' }}>
+							<Typography variant="body2" sx={{ flex: '1 1 240px', overflowWrap: 'anywhere' }}><b>Alumno:</b> {mensualidadAEditar.id_alumno ? `${mensualidadAEditar.id_alumno.nombres || ''} ${mensualidadAEditar.id_alumno.apellidos || ''}`.trim() : '-'}</Typography>
 							<Typography variant="body2"><b>Mes:</b> {meses[(mensualidadAEditar.mes || 1) - 1] || '-'}</Typography>
 							<Typography variant="body2"><b>Estado actual:</b> {mensualidadAEditar.estatus || '-'}</Typography>
 						</Box>
 					)}
-					<TextField
-						label={`Monto esperado (${monedaCobro})`}
-						type="number"
-						fullWidth
-						margin="normal"
-						value={editarMontoEsperado}
-						onChange={(e) => setEditarMontoEsperado(e.target.value)}
-						inputProps={{ min: 0, step: '0.01' }}
-						helperText="Este ajuste solo modifica la mensualidad seleccionada."
-					/>
-					<TextField
-						select
-						label="Estatus"
-						fullWidth
-						margin="normal"
-						value={editarEstatus}
-						onChange={(e) => setEditarEstatus(e.target.value)}
-					>
-						<MenuItem value="sin_cambio">Sin cambio</MenuItem>
-						<MenuItem value="exonerado">Exonerado</MenuItem>
-					</TextField>
-					<TextField
-						label="Nota del cambio"
-						fullWidth
-						margin="normal"
-						multiline
-						minRows={3}
-						value={editarNota}
-						onChange={(e) => setEditarNota(e.target.value)}
-						helperText="Especifica el motivo del ajuste. Esta nota quedará guardada en la traza de la mensualidad."
-						required
-					/>
-					<Alert severity="info" sx={{ mt: 1 }}>
-						Este cambio solo afecta la mensualidad seleccionada y quedará registrado en el historial con la nota indicada.
-					</Alert>
+					<Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(0, 1.15fr) minmax(0, 1fr)' }, gap: { xs: 2, sm: 3 }, mt: 2 }}>
+						<Box sx={{ minWidth: 0 }}>
+							<TextField
+								label={`Monto base sin recargo (${monedaCobro})`}
+								type="number"
+								fullWidth
+								margin="none"
+								value={editarMontoBase}
+								onChange={(e) => setEditarMontoBase(e.target.value)}
+								inputProps={{ min: 0, step: '0.01', 'aria-describedby': 'edicion-mensualidad-alcance' }}
+								InputProps={{ startAdornment: <InputAdornment position="start">{simboloMonedaCobro}</InputAdornment> }}
+								disabled={exonerarEdicion}
+							/>
+							<Box role="note" aria-label="Alcance del ajuste"
+								sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.25, p: 1.5, mt: 1.25,
+									borderRadius: 2, bgcolor: '#f8fafc', border: '1px solid #e2e8f0',
+									borderLeft: '3px solid', borderLeftColor: exonerarEdicion ? 'warning.main' : 'secondary.main' }}>
+								<InfoOutlinedIcon aria-hidden="true" sx={{ fontSize: 18, mt: 0.25, color: exonerarEdicion ? 'warning.main' : 'secondary.main' }} />
+								<Box>
+									<Typography sx={{ fontSize: 12, fontWeight: 800, color: '#0B0F2A', mb: 0.5 }}>
+										{exonerarEdicion ? 'Exonerar esta cuota' : 'Solo se modifica el monto base'}
+									</Typography>
+									<Typography id="edicion-mensualidad-alcance" sx={{ fontSize: 12, lineHeight: 1.6, color: '#475569' }}>
+										{exonerarEdicion
+											? 'La exoneracion anula el monto base y el recargo de esta cuota. El total final sera cero.'
+											: <>El recargo se conserva y se suma a la base. Para quitarlo, usa <Box component="span" sx={{ fontWeight: 700, color: '#0B0F2A' }}>Retirar recargo</Box> en el detalle de la mensualidad.</>}
+									</Typography>
+								</Box>
+							</Box>
+							<TextField
+								select
+								label="Estatus"
+								fullWidth
+								margin="normal"
+								value={editarEstatus}
+								onChange={(e) => setEditarEstatus(e.target.value)}
+							>
+								<MenuItem value="sin_cambio">Sin cambio</MenuItem>
+								<MenuItem value="exonerado">Exonerado</MenuItem>
+							</TextField>
+							<TextField
+								label="Nota del cambio"
+								fullWidth
+								margin="normal"
+								multiline
+								minRows={2}
+								value={editarNota}
+								onChange={(e) => setEditarNota(e.target.value)}
+								helperText="Indica el motivo. Quedará registrado en la mensualidad."
+								FormHelperTextProps={{ sx: { color: '#6b7280' } }}
+								required
+							/>
+						</Box>
+						<Box sx={{ minWidth: 0 }}>
+							{desgloseEdicion && (
+								<Box role="group" aria-label="Desglose actual" sx={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 1 }}>
+									{[
+										{ etiqueta: 'Base actual', monto: desgloseEdicion.montoSinRecargo },
+										{ etiqueta: 'Recargo actual', monto: desgloseEdicion.recargoAplicado },
+										{ etiqueta: 'Total actual', monto: desgloseEdicion.totalConRecargo }
+									].map(({ etiqueta, monto }) => (
+										<Box key={etiqueta} sx={{ p: 1.25, minWidth: 0, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#f8fafc' }}>
+											<Typography sx={{ fontSize: 11, color: '#64748b', mb: 0.5 }}>{etiqueta}</Typography>
+											<Typography sx={{ fontSize: 15, fontWeight: 800, color: '#0f172a', overflowWrap: 'anywhere' }}>
+												{simboloMonedaCobro}{formatMoney(monto)} {monedaCobro}
+											</Typography>
+										</Box>
+									))}
+								</Box>
+							)}
+							<Box role="group" aria-label="Vista previa al guardar" aria-live="polite" aria-atomic="true"
+								sx={{ mt: 1.5, p: 2, borderRadius: 2, bgcolor: '#f8fafc', border: '1px solid #e2e8f0' }}>
+								<Typography sx={{ fontSize: 12, fontWeight: 800, color: '#0B0F2A', mb: 1 }}>Vista previa al guardar</Typography>
+								{totalEdicion === null ? (
+									<Typography variant="body2">Ingresa un monto base valido para ver el total.</Typography>
+								) : (
+									<>
+										<Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2, mb: 0.75 }}>
+											<Typography variant="body2">Monto base</Typography>
+											<Typography variant="body2" sx={{ fontWeight: 700 }}>{simboloMonedaCobro}{formatMoney(exonerarEdicion ? 0 : montoBaseEdicion)} {monedaCobro}</Typography>
+										</Box>
+										<Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2, mb: 1.25 }}>
+											<Typography variant="body2">Recargo</Typography>
+											<Typography variant="body2" sx={{ fontWeight: 700 }}>{simboloMonedaCobro}{formatMoney(exonerarEdicion ? 0 : recargoEdicion)} {monedaCobro}</Typography>
+										</Box>
+										<Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 2, pt: 1.25, borderTop: '1px solid #e2e8f0' }}>
+											<Typography sx={{ fontWeight: 800, color: '#0B0F2A' }}>Total final</Typography>
+											<Typography sx={{ fontSize: 22, fontWeight: 900, color: '#0B0F2A' }}>{simboloMonedaCobro}{formatMoney(totalEdicion)} {monedaCobro}</Typography>
+										</Box>
+										<Typography sx={{ fontSize: 11, color: '#475569', mt: 0.75 }}>Total de la cuota, antes de descontar pagos registrados.</Typography>
+									</>
+								)}
+							</Box>
+						</Box>
+					</Box>
 				</DialogContent>
 				<DialogActions>
-					<Button onClick={cerrarModalEditarMensualidad} disabled={guardandoEdicionMensualidad}>
+					<Button onClick={cerrarModalEditarMensualidad} disabled={guardandoEdicionMensualidad}
+						sx={{ color: '#64748b' }}>
 						Cancelar
 					</Button>
-					<Button variant="contained" onClick={guardarEdicionMensualidad} disabled={guardandoEdicionMensualidad}>
+					<Button variant="contained" onClick={guardarEdicionMensualidad} disabled={guardandoEdicionMensualidad || !montoBaseEdicionValido || !editarNota.trim()}>
 						{guardandoEdicionMensualidad ? 'Guardando...' : 'Guardar cambios'}
 					</Button>
 				</DialogActions>
@@ -4033,6 +4146,12 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 						value={metodoPago}
 						onChange={e => {
 							const nuevoMetodo = normalizeMetodoPago(e.target.value);
+							if (esAdmin && esMetodoPagoAdicional(nuevoMetodo)) {
+								setMonedaMontoPago('DIVISA');
+								if (montoPago.moneda === 'BS' && tasaConversionPagoValida && !cargandoTasaPago && !errorTasaPago) {
+									setMontoPago({ moneda: 'DIVISA', valor: montoPago.valor === '' ? '' : String(montoPagoEnDivisa) });
+								}
+							}
 							setMetodoPago(nuevoMetodo);
 							if (!metodoRequiereReferencia(nuevoMetodo)) setReferencia('');
 							if (nuevoMetodo === 'Efectivo') setTelefonoPago('');
@@ -4049,7 +4168,11 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 						size="small"
 						sx={inputSx}
 						value={fechaPago}
-						onChange={e => setFechaPago(e.target.value)}
+						onChange={e => {
+							setFechaPago(e.target.value);
+							setTasaPagoHistorica(null);
+							setCargandoTasaPago(true);
+						}}
 						InputLabelProps={{ shrink: true }}
 					/>
 					{(esAdmin || pagoInfo?.id_alumno?.habilitar_pago_cuotas || (pagoInfo?.estatus || '').toLowerCase() === 'abono') ? (
@@ -4061,21 +4184,39 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 								margin="normal"
 								size="small"
 								sx={inputSx}
-								value={montoPago}
-								onChange={e => setMontoPago(e.target.value)}
+								value={montoPagoVisible}
+								onChange={e => setMontoPago({ moneda: monedaMontoPago, valor: e.target.value })}
+								InputProps={esAdmin ? {
+									endAdornment: <InputAdornment position="end">
+										<Select variant="standard" disableUnderline value={monedaMontoPago}
+											onChange={e => setMonedaMontoPago(e.target.value)}
+											inputProps={{ 'aria-label': 'Moneda del monto' }}
+											disabled={pagosLoading || guardandoPago || cargandoTasaPago || !tasaConversionPagoValida || !!errorTasaPago}
+											sx={{ borderLeft: '1px solid #e2e8f0', pl: 1.25, fontSize: 13, fontWeight: 800, color: '#0f172a' }}>
+											<MenuItem value="DIVISA">{monedaCobro}</MenuItem>
+											<MenuItem value="BS" disabled={esMetodoPagoAdicional(metodoPago)}>Bs</MenuItem>
+										</Select>
+									</InputAdornment>
+								} : undefined}
 								inputProps={{ min: 0, step: '0.01', max: esAdmin ? undefined : (montoPendiente || undefined) }}
 								helperText={
 									esAdmin
-										? `Pagado: ${formatMoney(pagosPreviosTotal)} | Pendiente: ${formatMoney(montoPendiente)} | Si superas el pendiente, el excedente se guarda como saldo a favor.`
+										? `Pagado: ${formatMoney(pagosPreviosTotal)} ${monedaCobro} | Pendiente: ${formatMoney(montoPendiente)} ${monedaCobro} | Si superas el pendiente, el excedente se aplica a otras deudas; solo el sobrante queda a favor.`
 										: `Pagado: ${formatMoney(pagosPreviosTotal)} | Pendiente: ${formatMoney(montoPendiente)}`
 								}
-								disabled={pagosLoading}
+								disabled={pagosLoading || guardandoPago}
 							/>
+							{esAdmin && requiereTasaPago && errorTasaPago && <Alert severity="error" sx={{ mb: 1 }}>{errorTasaPago}</Alert>}
 							<Typography variant="body2" sx={{ mt: -0.5, mb: 1, color: '#64748b', display: esMetodoPagoAdicional(metodoPago) ? 'none' : 'block' }}>
-								Monto en Bs: {formatMoney((Number(montoPago) || 0) * tasaPagoActiva)} Bs
+								{esAdmin && cargandoTasaPago
+									? 'Consultando tasa del pago...'
+									: esAdmin && errorTasaPago ? 'Equivalente no disponible.'
+										: monedaMontoPago === 'BS'
+											? `Equivalente en ${monedaCobro}: ${formatMoney(montoPagoEnDivisa)} ${monedaCobro}`
+											: `Monto en Bs: ${formatMoney(montoPagoEnBs)} Bs`}
 							</Typography>
 							<Typography variant="caption" sx={{ mt: -0.5, mb: 1, color: '#94a3b8', display: esMetodoPagoAdicional(metodoPago) ? 'none' : 'block' }}>
-								Tasa aplicada: {formatMoney(tasaPagoActiva)} Bs/{monedaCobro}
+								Tasa aplicada: {esAdmin && (cargandoTasaPago || errorTasaPago) ? '-' : formatMoney(tasaPagoActiva)} Bs/{monedaCobro}
 							</Typography>
 						</>
 					) : (
@@ -4111,7 +4252,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 							helperText={errorRef}
 						/>
 					)}
-					{normalizeMetodoPago(metodoPago) !== 'Efectivo' && !esMetodoPagoAdicional(metodoPago) && (
+					{!esAdmin && normalizeMetodoPago(metodoPago) !== 'Efectivo' && !esMetodoPagoAdicional(metodoPago) && (
 						<TextField
 							label="Telefono de pago"
 							fullWidth
@@ -4255,7 +4396,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 					<Button
 						onClick={registrarPago}
 						variant="contained"
-						disabled={pagosLoading || guardandoPago}
+						disabled={pagosLoading || guardandoPago || (esAdmin && requiereTasaPago && (cargandoTasaPago || !tasaConversionPagoValida || !!errorTasaPago || !fechaPago))}
 						sx={{
 							bgcolor: '#ff7a00',
 							'&:hover': { bgcolor: '#f97316' },

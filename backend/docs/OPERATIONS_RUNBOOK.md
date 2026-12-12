@@ -70,6 +70,12 @@ Alcance: backup/retencion, monitoreo y rollback backend.
 - Los contadores e importes corresponden a todos los resultados filtrados, no solo a la pagina visible. Un alumno con todo su saldo en revision sigue visible con disponible cero. En Billeteras y saldos, Ver movimientos abre Pagos de mensualidades con el alumno seleccionado por identificador y Mes en Todos; conserva la sede y el filtro de anio predeterminado. Al editar o limpiar el buscador de alumno se elimina la seleccion exacta. No incluye un historial global de movimientos de billetera.
 - Es una consulta sin escrituras: no genera cuotas ni modifica pagos, credito o recargos. Desplegar frontend y reiniciar backend; no requiere migraciones.
 
+## Moneda del registro administrativo de pagos
+
+- Administradores y superadministradores seleccionan USD (o EUR si es la moneda configurada) o Bs desde el mismo campo de monto. El equivalente usa la tasa de la fecha del pago. Cambiar de moneda no redondea el importe original; al escribir en Bs se conserva ese importe en `monto_pagado_bs` y se convierte a la divisa para `monto_pagado`.
+- No se muestra ni se solicita telefono en registros administrativos nuevos. La edicion conserva el telefono previamente registrado; el formulario de otros roles no cambia.
+- Mientras se consulta la tasa, o si falla o no es valida, no se permite registrar pagos que requieren conversion. Zelle, PayPal y Binance mantienen sus importes en divisa y no generan montos ficticios en Bs. Desplegar el frontend; no requiere cambios de contrato del backend ni migraciones.
+
 ## Abonos administrativos con excedente
 
 - Al registrar un pago individual desde administracion, el excedente se aplica a las mensualidades posteriores existentes en orden cronologico, tanto para atletas activos como de baja. No reactiva al atleta ni genera cuotas nuevas. Por ejemplo, pagar 30 sobre agosto con deuda de 18 aplica 12 a septiembre con deuda de 18 y deja 6 pendientes.
@@ -88,6 +94,13 @@ Alcance: backup/retencion, monitoreo y rollback backend.
 - La distribucion conserva el importe completo en USD y Bs mediante detalles de pago por cuota, todos con origen `reactivacion` y registrados en el historial del reingreso. Los abonos a deudas anteriores se identifican con el concepto `Abono deuda anterior por reingreso`. No aplica ficticiamente credito originado en un mes posterior sobre un mes anterior. Aplicar solo la billetera existente no crea pagos ficticios.
 - Reactivacion, consumo del credito, mensualidades, pagos e historial se confirman juntos en una transaccion obligatoria. Mongo standalone devuelve `503` sin cambios; cualquier fallo revierte la operacion completa. Desplegar frontend y reiniciar backend. No requiere migraciones ni corrige reingresos ya registrados.
 - Pruebas de persistencia y rollback: suite local `tests\monthlyCredit.mongo.test.js` con `RUN_MONGO_CREDIT_TESTS=1`. Pruebas del resumen: desde frontend, `npm test -- --watchAll=false --runInBand --runTestsByPath src\components\TablaAlumnos.test.js`.
+
+## Edicion individual del monto base de una mensualidad
+
+- El editor separa base, recargo y total actuales. El campo editable comienza con la base sin recargo, no con el total. La vista previa muestra base nueva + recargo conservado = total final de la cuota, antes de descontar pagos registrados. Ejemplo: base 15 + recargo 3 = total 18; editar la base a 14 deja total 17.
+- El frontend envia `monto_sin_recargo_usd` a `PATCH /api/mensualidades/:id`. El backend conserva el importe y fecha del recargo ya aplicado, incluso si la tarifa global cambio, y recalcula total, ajustes, pagos y auditoria. No acepta este campo junto con `monto_esperado` ni con `bloquear_recargo_automatico: true`.
+- Los clientes anteriores y `Retirar recargo` conservan la semantica de `monto_esperado`. Las cuotas con pago agrupado siguen bloqueadas para cambios individuales de importe. Exonerar conserva su comportamiento: base y recargo quedan en cero.
+- Desplegar primero backend y luego frontend. No requiere migraciones. Pruebas del editor: `src\components\Mensualidades.test.js`; persistencia del desglose: suite local Mongo `tests\monthlyCredit.mongo.test.js`.
 
 ## 1) Backup MongoDB y retencion
 

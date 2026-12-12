@@ -4,6 +4,7 @@ import Mensualidades from './Mensualidades';
 import { hasPermission } from '../utils/permissions';
 import { exportToExcel } from '../utils/exportExcel';
 import { MemoryRouter } from 'react-router-dom';
+import { obtenerTasaOficialPorFecha } from '../utils/dolarHistorico';
 
 const render = (component, entry = '/mensualidades') => renderComponent(
   <MemoryRouter initialEntries={[entry]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
@@ -26,6 +27,7 @@ let segundaVersion;
 let estadoGrupo;
 
 beforeEach(() => {
+  obtenerTasaOficialPorFecha.mockReset().mockResolvedValue(872.39);
   hasPermission.mockImplementation(() => true);
   transacciones = true;
   agrupado = true;
@@ -67,6 +69,68 @@ beforeEach(() => {
 });
 
 afterEach(() => { global.fetch = fetchOriginal; localStorage.clear(); });
+
+function prepararMensualidadEditable(recargo = 3) {
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options = {}) => url.includes('/api/mensualidades') && !options.method
+    ? { ok: true, json: async () => [{ _id: 'm1', id_alumno: { _id: 'a1', nombres: 'Ana', apellidos: 'Raga' },
+      mes: new Date().getMonth() + 1, anio: new Date().getFullYear(), monto_base: 15,
+      monto_esperado: 15 + recargo, monto_sin_recargo_usd: 15, recargo_aplicado_usd: recargo,
+      monto_con_recargo_usd: 15 + recargo, estatus: 'Insolvente' }] }
+    : original(url, options));
+}
+
+test.each([[3, 17], [0, 14]])('editor separa la base del recargo de %s y anticipa el total %s', async (recargo, total) => {
+  prepararMensualidadEditable(recargo);
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Editar mensualidad', exact: true }));
+  const campo = screen.getByRole('spinbutton', { name: 'Monto base sin recargo (USD)' });
+  expect(campo).toHaveValue(15);
+  const alcance = screen.getByRole('note', { name: 'Alcance del ajuste' });
+  expect(alcance).toHaveTextContent('Solo se modifica el monto base');
+  expect(alcance).toHaveTextContent('Retirar recargo');
+  expect(campo).toHaveAccessibleDescription('El recargo se conserva y se suma a la base. Para quitarlo, usa Retirar recargo en el detalle de la mensualidad.');
+  const actual = screen.getByRole('group', { name: 'Desglose actual' });
+  expect(actual).toHaveTextContent('Base actual');
+  expect(actual).toHaveTextContent(`$${(15 + recargo).toFixed(2)} USD`);
+  fireEvent.change(campo, { target: { value: '14' } });
+  const preview = screen.getByRole('group', { name: 'Vista previa al guardar' });
+  expect(within(preview).getByText('Total final').nextElementSibling).toHaveTextContent(`$${total.toFixed(2)} USD`);
+  expect(within(preview).getByText('Recargo').nextElementSibling).toHaveTextContent(`$${recargo.toFixed(2)} USD`);
+  fireEvent.change(screen.getByRole('textbox', { name: /Nota del cambio/ }), { target: { value: '  Ajuste de base  ' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios', exact: true }));
+  await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(expect.stringMatching(/\/api\/mensualidades\/m1$/),
+    expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ monto_sin_recargo_usd: 14, nota: 'Ajuste de base' }) })));
+});
+
+test('editor permite cerrar desde el titulo sin guardar y limpia el formulario', async () => {
+  prepararMensualidadEditable();
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Editar mensualidad', exact: true }));
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'Monto base sin recargo (USD)' }), { target: { value: '14' } });
+  fireEvent.change(screen.getByRole('textbox', { name: /Nota del cambio/ }), { target: { value: 'Cambio sin guardar' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Cerrar edición de mensualidad' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(global.fetch.mock.calls.some(([, options]) => options?.method === 'PATCH')).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Editar mensualidad', exact: true }));
+  expect(screen.getByRole('spinbutton', { name: 'Monto base sin recargo (USD)' })).toHaveValue(15);
+  expect(screen.getByRole('textbox', { name: /Nota del cambio/ })).toHaveValue('');
+});
+
+test('editor no presenta un total valido sin base y explica la exoneracion completa', async () => {
+  prepararMensualidadEditable();
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Editar mensualidad', exact: true }));
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'Monto base sin recargo (USD)' }), { target: { value: '' } });
+  expect(screen.getByRole('button', { name: 'Guardar cambios', exact: true })).toBeDisabled();
+  expect(screen.getByRole('group', { name: 'Vista previa al guardar' })).toHaveTextContent('Ingresa un monto base valido');
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'Monto base sin recargo (USD)' }), { target: { value: '14' } });
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Estatus' }));
+  fireEvent.click(screen.getByRole('option', { name: 'Exonerado', exact: true }));
+  const preview = screen.getByRole('group', { name: 'Vista previa al guardar' });
+  expect(within(preview).getByText('Total final').nextElementSibling).toHaveTextContent('$0.00 USD');
+  expect(screen.getByRole('note', { name: 'Alcance del ajuste' })).toHaveTextContent('La exoneracion anula el monto base y el recargo');
+});
 
 test.each([false, true])('muestra en la confirmacion los pagos en conflicto (agrupado: %s)', async (esAgrupado) => {
   agrupado = esAgrupado;
@@ -412,6 +476,100 @@ test('registro administrativo envia pago completo sin aplicar el saldo a favor d
   expect(options.body.get('credito_a_aplicar')).toBe('0');
   expect(options.body.get('monto_pagado')).toBe('14');
   expect(options.body.get('id_mensualidad')).toBe('m1');
+});
+
+function prepararRegistroAdministrativo() {
+  agrupado = false;
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options = {}) => {
+    if (options.method === 'POST') return { ok: true, json: async () => ({ estatus: 'Pagado' }) };
+    if (url.includes('/api/pagos/m1')) return { ok: true, json: async () => [] };
+    const respuesta = await original(url, options);
+    if (!url.includes('/api/mensualidades')) return respuesta;
+    const [mensualidad] = await respuesta.json();
+    return { ok: true, json: async () => [{ ...mensualidad, estatus: 'Pendiente' }] };
+  });
+}
+
+async function seleccionarMonedaMonto(moneda) {
+  const selector = screen.getByRole('combobox', { name: 'Moneda del monto' });
+  await waitFor(() => expect(selector).not.toHaveAttribute('aria-disabled', 'true'));
+  fireEvent.mouseDown(selector);
+  fireEvent.click(await screen.findByRole('option', { name: moneda, exact: true }));
+}
+
+test.each(['admin', 'super_admin'])('registro administrativo de %s convierte Bs sin perder el importe al alternar monedas y omite telefono', async (rol) => {
+  prepararRegistroAdministrativo();
+  localStorage.setItem('rol', rol);
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Registrar pago' }));
+  await seleccionarMonedaMonto('Bs');
+  const monto = screen.getByRole('spinbutton', { name: 'Monto a pagar' });
+  expect(monto).toHaveValue(12213.46);
+  expect(screen.queryByLabelText('Telefono de pago')).not.toBeInTheDocument();
+  fireEvent.change(monto, { target: { value: '100.01' } });
+  await seleccionarMonedaMonto('USD');
+  expect(monto).toHaveValue(0.11);
+  await seleccionarMonedaMonto('Bs');
+  expect(monto).toHaveValue(100.01);
+  fireEvent.change(screen.getByLabelText('Referencia (mínimo 6 últimos dígitos)'), { target: { value: '123456' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Registrar', exact: true }));
+  await waitFor(() => expect(global.fetch.mock.calls.some(([, request]) => request?.method === 'POST')).toBe(true));
+  const [, options] = global.fetch.mock.calls.find(([, request]) => request?.method === 'POST');
+  expect(Number(options.body.get('monto_pagado'))).toBeCloseTo(100.01 / 872.39, 10);
+  expect(options.body.get('monto_pagado_bs')).toBe('100.01');
+  expect(options.body.get('telefono_pago')).toBeNull();
+  expect(options.body.get('credito_a_aplicar')).toBe('0');
+});
+
+test('registro administrativo actualiza la conversion al cambiar la fecha y bloquea el envio mientras carga', async () => {
+  prepararRegistroAdministrativo();
+  let resolverTasa;
+  obtenerTasaOficialPorFecha.mockImplementation(fecha => fecha === '2026-11-12'
+    ? new Promise(resolve => { resolverTasa = resolve; })
+    : Promise.resolve(500));
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Registrar pago' }));
+  await seleccionarMonedaMonto('Bs');
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'Monto a pagar' }), { target: { value: '1000' } });
+  fireEvent.change(screen.getByLabelText('¿Cuándo se realizó el pago?'), { target: { value: '2026-11-12' } });
+  const registrar = screen.getByRole('button', { name: 'Registrar', exact: true });
+  expect(registrar).toBeDisabled();
+  await waitFor(() => expect(resolverTasa).toBeDefined());
+  resolverTasa(1000);
+  await waitFor(() => expect(registrar).toBeEnabled());
+  expect(screen.getByRole('spinbutton', { name: 'Monto a pagar' })).toHaveValue(1000);
+  expect(screen.getByText('Equivalente en USD: 1.00 USD')).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Referencia (mínimo 6 últimos dígitos)'), { target: { value: '123456' } });
+  fireEvent.click(registrar);
+  await waitFor(() => expect(global.fetch.mock.calls.some(([, request]) => request?.method === 'POST')).toBe(true));
+  const [, options] = global.fetch.mock.calls.find(([, request]) => request?.method === 'POST');
+  expect(options.body.get('monto_pagado')).toBe('1');
+  expect(options.body.get('monto_pagado_bs')).toBe('1000.00');
+  expect(options.body.get('monto_esperado_bs')).toBe('14000.00');
+  expect(options.body.get('fecha_pago')).toBe('2026-11-12');
+});
+
+test.each(['invalida', 'fallida'])('registro administrativo muestra una tasa %s y no envia el pago', async (tipo) => {
+  prepararRegistroAdministrativo();
+  if (tipo === 'invalida') obtenerTasaOficialPorFecha.mockResolvedValue(0);
+  else obtenerTasaOficialPorFecha.mockRejectedValue(new Error('No se pudo consultar la tasa.'));
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Registrar pago' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(/tasa/);
+  expect(screen.getByRole('button', { name: 'Registrar', exact: true })).toBeDisabled();
+  expect(screen.getByRole('combobox', { name: 'Moneda del monto' })).toHaveAttribute('aria-disabled', 'true');
+  expect(global.fetch.mock.calls.some(([, request]) => request?.method === 'POST')).toBe(false);
+});
+
+test('registro de otro rol conserva telefono y el monto en divisa sin selector', async () => {
+  prepararRegistroAdministrativo();
+  localStorage.setItem('rol', 'representante');
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Registrar pago' }));
+  expect(screen.getByLabelText('Telefono de pago')).toBeInTheDocument();
+  expect(screen.queryByRole('combobox', { name: 'Moneda del monto' })).not.toBeInTheDocument();
+  expect(screen.getByRole('textbox', { name: 'Monto a pagar' })).toHaveValue('14');
 });
 
 test.each(['Zelle', 'PayPal', 'Binance'])('registro administrativo con proveedor %s conserva referencia y no inventa monto en Bs', async (nombre) => {

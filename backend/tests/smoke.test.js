@@ -696,9 +696,13 @@ describe('Backend smoke tests', () => {
     const mensualidad = { _id: 'm1', monto_esperado: 14, monto_sin_recargo_usd: 10, estatus: 'En revision', save: jest.fn() };
     Mensualidad.findById.mockResolvedValue(mensualidad);
     PagoDetalle.find.mockReturnValue({ select: jest.fn().mockResolvedValue([{ id_pago_agrupado: 'pa1' }]) });
-    for (const bloquear of [true, false]) {
+    for (const cambio of [
+      { monto_esperado: 10, bloquear_recargo_automatico: true },
+      { monto_esperado: 10, bloquear_recargo_automatico: false },
+      { monto_sin_recargo_usd: 10 }
+    ]) {
       const res = await request(app).patch('/api/mensualidades/m1').set('Authorization', `Bearer ${token}`)
-        .send({ monto_esperado: 10, bloquear_recargo_automatico: bloquear, nota: 'Prueba de proteccion agrupada' });
+        .send({ ...cambio, nota: 'Prueba de proteccion agrupada' });
       expect(res.status).toBe(409);
     }
     expect(mensualidad.save).not.toHaveBeenCalled();
@@ -1951,6 +1955,10 @@ describe('Backend smoke tests', () => {
 
   test('POST /api/pagos allows admin overpayment and generates saldo a favor', async () => {
     const token = makeToken({ id: 'admin1', rol: 'admin', nombre: 'Admin' });
+    Mensualidad.find.mockReturnValue({
+      populate: jest.fn().mockResolvedValue([]),
+      then: (resolve) => resolve([])
+    });
 
     const alumnoDoc = {
       _id: 'a1',

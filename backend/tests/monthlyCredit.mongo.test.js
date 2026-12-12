@@ -96,6 +96,47 @@ suite('credito mensual con transacciones Mongo reales en base temporal', () => {
 
   function respuesta() { return { status: jest.fn().mockReturnThis(), json: jest.fn() }; }
 
+  test.each([[14, 3, 17], [14, 0, 14], [0, 3, 3]])(
+    'editar base %s mantiene recargo %s y guarda total %s sin reaplicar la tarifa vigente',
+    async (base, recargo, total) => {
+      const fechaRecargo = new Date('2026-10-06T12:00:00Z');
+      await models.Mensualidad.updateOne({ _id: octubreIds[0] }, { $set: { monto_base: 15,
+        monto_esperado: 15 + recargo, monto_sin_recargo_usd: 15, recargo_aplicado_usd: recargo,
+        monto_con_recargo_usd: 15 + recargo, aplica_recargo: recargo > 0,
+        fecha_aplicacion_recargo: recargo ? fechaRecargo : null, bloqueo_recargo_automatico: recargo === 0 } });
+      const res = respuesta();
+      await mensualidades.editarMensualidadIndividual({ tenantId: 'qa-credit',
+        params: { id: String(octubreIds[0]) }, user: { id: String(usuarioId), rol: 'admin' },
+        body: { monto_sin_recargo_usd: base, nota: 'Ajuste de base sin alterar recargo' } }, res);
+      expect(res.status).not.toHaveBeenCalled();
+      let cuota = await models.Mensualidad.findById(octubreIds[0]);
+      expect(cuota.toObject()).toMatchObject({ monto_base: 15, monto_sin_recargo_usd: base,
+        ajuste_extraordinario: 15 - base, recargo_aplicado_usd: recargo,
+        monto_esperado: total, monto_con_recargo_usd: total, aplica_recargo: recargo > 0 });
+      expect(cuota.historial_ediciones.at(-1).nuevo.monto_esperado).toBe(total);
+      if (recargo) {
+        expect(cuota.fecha_aplicacion_recargo).toEqual(fechaRecargo);
+        await mensualidades.aplicarRecargoMensualidadSegunConfig(cuota, { models,
+          cobroConfig: { dia_cobro: 1, dia_vencimiento: 5, dias_gracia: 0, recargo_usd: 9 },
+          fechaReferencia: new Date('2026-12-11T12:00:00Z') });
+        cuota = await models.Mensualidad.findById(octubreIds[0]);
+        expect(cuota.recargo_aplicado_usd).toBe(recargo);
+        expect(cuota.monto_esperado).toBe(total);
+      }
+    }
+  );
+
+  test.each([{ monto_sin_recargo_usd: -1 }, { monto_sin_recargo_usd: 'invalido' },
+    { monto_sin_recargo_usd: 14, monto_esperado: 17 }])('editor rechaza importes invalidos o ambiguos sin cambios: %j', async (cambio) => {
+    const antes = await models.Mensualidad.findById(octubreIds[0]).lean();
+    const res = respuesta();
+    await mensualidades.editarMensualidadIndividual({ tenantId: 'qa-credit',
+      params: { id: String(octubreIds[0]) }, user: { id: String(usuarioId), rol: 'admin' },
+      body: { ...cambio, nota: 'Prueba validacion' } }, res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(await models.Mensualidad.findById(octubreIds[0]).lean()).toEqual(antes);
+  });
+
   test.each([[true, 30, 6, 18, 0], [false, 30, 6, 18, 0], [true, 48, 0, 6, 0], [true, 60, 0, 0, 6]])(
     'abono administrativo persiste el reparto sin cambiar la baja (baja=%s, pago=%s)',
     async (baja, monto, pendienteSeptiembre, pendienteOctubre, saldo) => {
