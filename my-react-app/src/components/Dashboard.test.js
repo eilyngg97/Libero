@@ -84,6 +84,28 @@ test.each([false, true])('el dashboard operativo=%s no ofrece Wrapped sin permis
   expect(screen.queryByRole('link', { name: 'Ver mi Wrapped' })).not.toBeInTheDocument();
 });
 
+test.each([false, true])('el dashboard operativo=%s muestra los cumpleaños por fecha ascendente sin cambiar el día por zona horaria', async (operativo) => {
+  const fetchAnterior = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation((url, options) => {
+    if (url.includes('/api/cumpleaneros/mes')) {
+      return Promise.resolve({
+        ok: true,
+        json: async () => [
+          { _id: 'b4', nombres: 'Atleta', apellidos: 'Cuatro', fecha_nacimiento: '1990-12-04T00:00:00.000Z' },
+          { _id: 'b3', nombres: 'Atleta', apellidos: 'Tres', fecha_nacimiento: '2010-12-03T23:00:00.000Z' }
+        ]
+      });
+    }
+    return fetchAnterior(url, options);
+  });
+
+  renderDashboard(operativo);
+  const atletaTres = await screen.findByText('Atleta Tres');
+  const atletaCuatro = screen.getByText('Atleta Cuatro');
+  expect(atletaTres.closest('li').compareDocumentPosition(atletaCuatro.closest('li')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(atletaCuatro.closest('li')).toHaveTextContent('04');
+});
+
 test.each(['datos', 'error'])('ignora una respuesta antigua de %s despues de recibir cero pendientes recientes', async (resultado) => {
   const consultas = controlarConsultasRecargo();
   renderDashboard();
