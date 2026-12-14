@@ -92,6 +92,19 @@ Pruebas: en `backend`, `npm test -- --runTestsByPath tests\wrapped.test.js`;
 en `my-react-app`, `npm test -- --watchAll=false --runInBand --runTestsByPath
 src\components\apex\AcademyWrapped.test.js`.
 
+## Excel de cargos de campanas
+
+En **Cobros adicionales > Cargos de la campana**, **Descargar Excel** genera un
+archivo `.xlsx` con todos los resultados de los filtros activos (busqueda de atleta,
+sede, condicion, estado y tipo de cobro), no solo la pagina visible.
+Incluye importes y saldos como numeros, moneda, nota interna y estado visible.
+La columna Estado conserva colores de fondo y texto: pagado/cubierto en verde,
+pendiente en naranja, en revision en amarillo, abono en marron, no aplica en azul
+y retirado en gris.
+Los cobros por representante incluyen responsable y atletas cubiertos, sin
+duplicar el importe por cada atleta. Sin coincidencias, la descarga se deshabilita;
+si falla, se muestra un error y se permite reintentar. Solo requiere desplegar el frontend.
+
 ## Inicio de sesion
 
 El login presenta la identidad APEX junto al nombre, logo y lema de la academia

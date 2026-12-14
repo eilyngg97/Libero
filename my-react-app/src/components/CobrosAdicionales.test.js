@@ -22,7 +22,9 @@ import ConciliacionBancaria from './ConciliacionBancaria';
 import CampaniaPagoAgrupadoDialog from './CampaniaPagoAgrupadoDialog';
 import { obtenerTasaOficialPorFecha, obtenerTasaEuroOficialPorFecha } from '../utils/dolarHistorico';
 import { normalizarImportePagoCampania } from '../utils/campaniaMontos';
+import { exportToExcel } from '../utils/exportExcel';
 
+jest.mock('../utils/exportExcel', () => ({ exportToExcel: jest.fn().mockResolvedValue(undefined) }));
 jest.mock('../context/DolarContext', () => ({ useDolar: () => ({ dolar: { promedio: 100, moneda: 'USD' } }) }));
 jest.mock('../utils/dolarHistorico', () => ({ obtenerTasaOficialPorFecha: jest.fn(async () => 100), obtenerTasaEuroOficialPorFecha: jest.fn(async () => 100) }));
 
@@ -2180,7 +2182,147 @@ describe('pagos individuales campania', () => {
   });
 });
 
+describe('Excel de cargos filtrados', () => {
+  const filas = Array.from({ length: 10 }, (_, indice) => ({
+    alumno: `atleta${indice}`, nombres: `Atleta ${indice}`, apellidos: 'QA',
+    sede: { _id: indice === 7 ? 'sur' : 'norte', nombre: indice === 7 ? 'Sur' : 'Norte' },
+    modalidad: indice === 8 ? 'general' : 'personalizado', monto: 30,
+    saldo_pendiente: indice === 9 ? 0 : 30, estado: indice === 9 ? 'pagado' : 'pendiente',
+    pago_en_revision: indice === 6, nota_interna: `Nota ${indice}`, incidencias: []
+  }));
+  const totales = { participantes: 10, generales: 1, personalizados: 9, no_aplica: 0, pendientes: 0,
+    con_observaciones: 0, subtotal_calculado: 300, total_esperado: 300 };
+  const publicada = { ...campania(1), estado: 'abierta', participantes: filas.map((fila) => fila.alumno), publicacion: totales };
+  const abrir = async () => {
+    window.fetch.mockImplementation(async (url) => ({ ok: true, json: async () => url.endsWith('/opciones')
+      ? { sedes: [{ _id: 'norte', nombre: 'Norte' }, { _id: 'sur', nombre: 'Sur' }] }
+      : { campania: publicada, filas, totales } }));
+    render(<CampaniaResumenDialog campania={publicada} onClose={jest.fn()} />);
+    await screen.findByRole('table', { name: 'Participantes del resumen' });
+  };
+  const seleccionar = async (label, opcion) => {
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: label }));
+    fireEvent.click(await screen.findByRole('option', { name: opcion, exact: true }));
+  };
+
+  test('exporta todas las paginas con los filtros combinados y valores numericos', async () => {
+    await abrir();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Buscar atleta' }), { target: { value: ' atleta ' } });
+    await seleccionar('Sede', 'Norte');
+    await seleccionar('Condición', 'Personalizado');
+    await seleccionar('Estado', 'Pendiente');
+    expect(screen.getByText('1-5 de 6')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Página siguiente' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Descargar Excel' }));
+    await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
+    expect(exportToExcel).toHaveBeenCalledWith(
+      filas.slice(0, 6).map((fila) => ({
+        Atleta: `${fila.nombres} QA`, Sede: 'Norte', Condición: 'Personalizado', Importe: 30,
+        Moneda: 'USD', 'Nota interna': fila.nota_interna, 'Saldo pendiente': 30, Estado: 'Pendiente'
+      })), 'cargos_Viaje 1.xlsx', [], expect.objectContaining({ numberColumns: ['Importe', 'Saldo pendiente'] }));
+    await seleccionar('Estado', 'En revisión');
+    fireEvent.click(screen.getByRole('button', { name: 'Descargar Excel' }));
+    await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(2));
+    expect(exportToExcel.mock.calls[1][0]).toEqual([expect.objectContaining({ Atleta: 'Atleta 6 QA', Estado: 'En revisión' })]);
+  });
+
+  test('deshabilita la descarga sin coincidencias e informa errores con reintento', async () => {
+    await abrir();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Buscar atleta' }), { target: { value: 'nadie' } });
+    expect(screen.getByRole('button', { name: 'Descargar Excel' })).toBeDisabled();
+    expect(exportToExcel).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Buscar atleta' }), { target: { value: '' } });
+    let rechazar;
+    exportToExcel.mockImplementationOnce(() => new Promise((resolve, reject) => { rechazar = reject; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Descargar Excel' }));
+    expect(screen.getByRole('button', { name: 'Descargando...' })).toBeDisabled();
+    await act(async () => rechazar(new Error('Error de escritura')));
+    expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo descargar el Excel. Intenta nuevamente.');
+    fireEvent.click(screen.getByRole('button', { name: 'Descargar Excel' }));
+    await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  test('exporta una sola fila por representante y respeta el tipo de cobro', async () => {
+    const atletas = filas.slice(0, 2).map((fila) => ({ ...fila, sede: 'norte', nombre_sede: 'Norte' }));
+    const familiares = [{ ...filas[0], tipo_cobro: 'representante', representante_cobro: 'maria',
+      nombre_representante: 'María QA', atletas_cubiertos: atletas },
+    { ...filas[2], tipo_cobro: 'individual_sin_representante',
+      atletas_cubiertos: [{ ...filas[2], sede: 'norte', nombre_sede: 'Norte' }] }];
+    const totalesFamilia = { ...totales, participantes: 3, generales: 0, personalizados: 2,
+      cobros: 2, representantes: 1, individuales: 1, subtotal_calculado: 60, total_esperado: 60 };
+    const familiar = { ...publicada, nombre: 'Viaje / familiar', unidad_cobro: 'representante',
+      participantes: filas.slice(0, 3).map((fila) => fila.alumno), publicacion: totalesFamilia };
+    window.fetch.mockResolvedValue({ ok: true, json: async () => ({ campania: familiar, filas: familiares, totales: totalesFamilia }) });
+    render(<CampaniaResumenDialog campania={familiar} onClose={jest.fn()} />);
+    await screen.findByRole('table', { name: 'Participantes del resumen' });
+    await seleccionar('Tipo de cobro', 'Representantes con varios atletas');
+    fireEvent.click(screen.getByRole('button', { name: 'Descargar Excel' }));
+    await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
+    expect(exportToExcel.mock.calls[0][0]).toEqual([{
+      Responsable: 'María QA', 'Tipo de cobro': 'Cobro compartido', 'Atletas cubiertos': 'Atleta 0 QA / Atleta 1 QA',
+      Sede: 'Norte', Condición: 'Personalizado', Importe: 30, Moneda: 'USD',
+      'Nota interna': 'Nota 0', 'Saldo pendiente': 30, Estado: 'Pendiente'
+    }]);
+    expect(exportToExcel.mock.calls[0][1]).toBe('cargos_Viaje _ familiar.xlsx');
+  });
+
+  test('el archivo Excel conserva el fondo y texto de cada estado visible', async () => {
+    const estados = [
+      { estado: 'pendiente', saldo_pendiente: 30, label: 'Pendiente', colores: ['FFFFF3DC', 'FFB45309'] },
+      { estado: 'abono', saldo_pendiente: 20, pago_en_revision: true, label: 'En revisión', colores: ['FFFFF6CC', 'FFB45309'] },
+      { estado: 'abono', saldo_pendiente: 20, label: 'Abono', colores: ['FFEFE9E7', 'FF6D4C41'] },
+      { estado: 'pagado', saldo_pendiente: 0, label: 'Pagado', colores: ['FFDFF7EA', 'FF0F7A4A'] },
+      { estado: 'no_aplica', saldo_pendiente: 0, modalidad: 'no_aplica', monto: 0, label: 'No aplica', colores: ['FFE3F2FD', 'FF0288D1'] },
+      { estado: 'no_aplica', saldo_pendiente: 0, modalidad: 'no_aplica', monto: 0, retirado: true, label: 'Retirado', colores: ['FFF1F5F9', 'FF64748B'] }
+    ];
+    const exportadas = estados.map((estado, indice) => ({ ...filas[indice], ...estado }));
+    const totalesEstados = { ...totales, participantes: 6, generales: 0, personalizados: 4, no_aplica: 2,
+      subtotal_calculado: 120, total_esperado: 120 };
+    const actual = { ...publicada, participantes: exportadas.map((fila) => fila.alumno), publicacion: totalesEstados };
+    window.fetch.mockResolvedValue({ ok: true, json: async () => ({ campania: actual, filas: exportadas, totales: totalesEstados }) });
+    const ExcelJS = require('exceljs');
+    let workbook;
+    const addWorksheet = ExcelJS.Workbook.prototype.addWorksheet;
+    const spyWorksheet = jest.spyOn(ExcelJS.Workbook.prototype, 'addWorksheet').mockImplementation(function (...args) {
+      workbook = this;
+      return addWorksheet.apply(this, args);
+    });
+    const click = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const createUrl = URL.createObjectURL;
+    const revokeUrl = URL.revokeObjectURL;
+    URL.createObjectURL = jest.fn(() => 'blob:excel-cargos-qa');
+    URL.revokeObjectURL = jest.fn();
+    exportToExcel.mockImplementationOnce(jest.requireActual('../utils/exportExcel').exportToExcel);
+    try {
+      render(<CampaniaResumenDialog campania={actual} onClose={jest.fn()} />);
+      await screen.findByRole('table', { name: 'Participantes del resumen' });
+      fireEvent.click(screen.getByRole('button', { name: 'Descargar Excel' }));
+      await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
+      const buffer = await workbook.xlsx.writeBuffer();
+      spyWorksheet.mockRestore();
+      const archivo = new ExcelJS.Workbook();
+      await archivo.xlsx.load(buffer);
+      const hoja = archivo.worksheets[0];
+      const columnaEstado = hoja.getRow(1).values.indexOf('Estado');
+      expect(hoja.rowCount).toBe(estados.length + 1);
+      estados.forEach(({ label, colores: [fondo, texto] }, indice) => {
+        const celda = hoja.getRow(indice + 2).getCell(columnaEstado);
+        expect(celda.value).toBe(label);
+        expect(celda.fill.fgColor.argb).toBe(fondo);
+        expect(celda.font).toMatchObject({ bold: true, color: { argb: texto } });
+      });
+    } finally {
+      spyWorksheet.mockRestore();
+      click.mockRestore();
+      URL.createObjectURL = createUrl;
+      URL.revokeObjectURL = revokeUrl;
+    }
+  });
+});
+
 beforeEach(() => {
+  exportToExcel.mockClear();
   cacheEstilos = createCache({ key: 'campanias-qa' });
   localStorage.clear();
   localStorage.setItem('token', 'qa');
