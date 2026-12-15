@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import PanelOpcionesUsuario from './PanelOpcionesUsuario';
 
@@ -70,6 +70,50 @@ test('al volver muestra la foto actual del servidor en lugar de los datos antigu
   fireEvent.click(screen.getByText('Mis datos', { exact: true }));
   await screen.findByText('Formulario QA');
   expect(router.state.location.state).toMatchObject({ alumno, sede: alumno.sede });
+});
+
+test('muestra las iniciales y categoria del atleta cuando no tiene foto', async () => {
+  alumno.foto = null;
+  alumno.categoria = 'U13/MINI';
+  mostrarPanel();
+  await screen.findByText('Bienvenido de nuevo, QA');
+  expect(screen.getByText('QA Atleta')).toBeInTheDocument();
+  expect(screen.getByText('QA', { selector: '.MuiAvatar-root' })).toBeInTheDocument();
+  expect(screen.getByText('Categoria U13/MINI')).toBeInTheDocument();
+});
+
+test('muestra las opciones en el orden del panel', async () => {
+  mostrarPanel();
+  await screen.findByText('Bienvenido de nuevo, QA');
+  const opciones = ['Pagos', 'Cobros adicionales', 'Mis datos', 'Constancias', 'Solicitar uniforme']
+    .map((nombre) => screen.getByText(nombre, { exact: true }));
+  for (let index = 0; index < opciones.length - 1; index += 1) {
+    expect(opciones[index].compareDocumentPosition(opciones[index + 1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
+});
+
+test.each([false, true])('muestra los indicadores junto a los iconos con pagos pendientes=%s', async (pendientes) => {
+  const fetchAnterior = global.fetch;
+  global.fetch = jest.fn(async (url, options) => {
+    const pathname = new URL(url, 'http://localhost').pathname;
+    if (pendientes && pathname.endsWith('/pedidos/mis')) {
+      return { ok: true, json: async () => [{ estado: 'esperando_pago' }] };
+    }
+    if (pendientes && pathname.endsWith('/mis-cargos')) {
+      return { ok: true, json: async () => ({ cargos: [{ alumno: 'a1', campania: { estado: 'abierta' },
+        estado: 'pendiente', saldo_pendiente: 10, disponible: 10, pago_en_revision: false }] }) };
+    }
+    return fetchAnterior(url, options);
+  });
+  mostrarPanel();
+  const cobros = (await screen.findByText('Cobros adicionales', { exact: true })).closest('button');
+  const uniforme = screen.getByText('Solicitar uniforme', { exact: true }).parentElement;
+  const etiqueta = pendientes ? 'Pago pendiente' : 'Sin pendientes';
+  for (const [tarjeta, icono] of [[cobros, 'CampaignOutlinedIcon'], [uniforme, 'ShoppingBagIcon']]) {
+    const indicador = await within(tarjeta).findByText(etiqueta);
+    const encabezadoIcono = within(tarjeta).getAllByTestId(icono)[0].parentElement.parentElement;
+    expect(encabezadoIcono).toBe(indicador.parentElement.parentElement);
+  }
 });
 
 test('un fallo de carga no muestra acciones ni usa datos antiguos y permite reintentar', async () => {
