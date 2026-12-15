@@ -272,7 +272,8 @@ describe('Backend smoke tests', () => {
     Mensualidad.find.mockReturnValue({
       select: jest.fn().mockReturnValue({
         lean: jest.fn().mockResolvedValue([])
-      })
+      }),
+      then: (resolve) => resolve([])
     });
     Mensualidad.aggregate.mockResolvedValue([]);
     Mensualidad.deleteMany.mockResolvedValue({ deletedCount: 0 });
@@ -402,7 +403,7 @@ describe('Backend smoke tests', () => {
     });
     PagoDetalle.find
       .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ _id: 'p1', monto_pagado: 100 }]);
+      .mockResolvedValueOnce([{ _id: 'p1', monto_pagado: 100, verificacion_manual: { actor: 'admin1' } }]);
     PagoDetalle.create.mockResolvedValue({ _id: 'p1' });
 
     const response = await request(app)
@@ -636,7 +637,7 @@ describe('Backend smoke tests', () => {
     const token = makeToken({ id: 'u1', rol: 'usuario', permisos: [] });
     const fecha = '2026-10-06T00:00:00.000Z';
     const grupo = { _id: 'pa1', representante: 'r1', estado: 'En revision', cantidad_atletas: 2,
-      monto_total: 28, monto_total_bs: 24427, updatedAt: fecha, __v: 0, ediciones: [], increment: jest.fn(), save: jest.fn().mockResolvedValue(undefined) };
+      monto_total: 28, monto_total_bs: 24427, fecha_pago: fecha, updatedAt: fecha, __v: 0, ediciones: [], increment: jest.fn(), save: jest.fn().mockResolvedValue(undefined) };
     const detalles = ['1', '2'].map((numero) => ({ _id: `p${numero}`, id_pago_agrupado: 'pa1', id_mensualidad: `m${numero}`,
       monto_pagado: 14, monto_pagado_bs: 12213.5, save: jest.fn().mockResolvedValue(undefined) }));
     const mensualidades = Object.fromEntries(['1', '2'].map((numero) => [`m${numero}`, { _id: `m${numero}`,
@@ -767,7 +768,10 @@ describe('Backend smoke tests', () => {
       withTransaction: jest.fn(async (operacion) => operacion()),
       endSession: jest.fn().mockResolvedValue(undefined)
     }) };
-    PagoAgrupado.find.mockResolvedValue([pagoAgrupado]);
+    PagoAgrupado.find.mockReturnValue({
+      select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([pagoAgrupado]) }),
+      then: (resolve) => resolve([pagoAgrupado])
+    });
     PagoAgrupado.findById.mockResolvedValue(pagoAgrupado);
     Mensualidad.findById.mockImplementation((id) => Promise.resolve(mensualidades[id]));
     PagoDetalle.find.mockImplementation((filtro) => {
@@ -776,7 +780,7 @@ describe('Backend smoke tests', () => {
             { _id: 'pd1', id_mensualidad: 'm1', id_pago_agrupado: 'pa1' },
             { _id: 'pd2', id_mensualidad: 'm2', id_pago_agrupado: 'pa1' }
           ]
-        : [{ id_pago_agrupado: 'pa1', monto_pagado: filtro.id_mensualidad === 'm1' ? 40 : 60 }];
+        : [{ _id: filtro.id_mensualidad === 'm1' ? 'pd1' : 'pd2', id_pago_agrupado: 'pa1', monto_pagado: filtro.id_mensualidad === 'm1' ? 40 : 60 }];
       return { select: jest.fn().mockResolvedValue(resultado), then: (resolve) => resolve(resultado) };
     });
 
@@ -1981,7 +1985,7 @@ describe('Backend smoke tests', () => {
     Alumno.findById.mockResolvedValue(alumnoDoc);
     PagoDetalle.find
       .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ _id: 'p1', monto_pagado: 150 }]);
+      .mockResolvedValueOnce([{ _id: 'p1', monto_pagado: 150, verificacion_manual: { actor: 'admin1' } }]);
     PagoDetalle.create.mockResolvedValue({ _id: 'p1' });
 
     const response = await request(app)
@@ -2010,6 +2014,9 @@ describe('Backend smoke tests', () => {
       _id: 'p1',
       id_mensualidad: 'm1',
       monto_pagado: 50,
+      fecha_pago: '2026-03-06',
+      metodo_pago: 'Transferencia',
+      referencia: '123456',
       comprobante_url: null,
       save: jest.fn().mockResolvedValue(true)
     };
@@ -2028,7 +2035,7 @@ describe('Backend smoke tests', () => {
     });
     PagoDetalle.find
       .mockResolvedValueOnce([{ _id: 'p1', monto_pagado: 50 }])
-      .mockResolvedValueOnce([{ _id: 'p1', monto_pagado: 100 }]);
+      .mockResolvedValueOnce([{ _id: 'p1', monto_pagado: 100, verificacion_pendiente: true }]);
 
     const response = await request(app)
       .patch('/api/pagos/p1')
@@ -2039,7 +2046,7 @@ describe('Backend smoke tests', () => {
       .field('referencia', '123456');
 
     expect(response.status).toBe(200);
-    expect(response.body.estatus).toBe('Pagado');
+    expect(response.body.estatus).toBe('En revision');
   });
 
   test('GET /api/pagos/:id_mensualidad completa monto esperado usd para pagos historicos sin inferir bs', async () => {

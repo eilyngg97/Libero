@@ -31,7 +31,7 @@ async function pagosConfirmados(models, fechas, session) {
   const PagoCampania = getTenantModel(models.connection, 'PagoCampania');
   const consultas = [
     () => aplicarSession(models.PagoDetalle.find({ ...consultaFecha(), id_pago_agrupado: null })
-      .select('id_mensualidad metodo_pago referencia telefono_pago cedula_titular fecha_pago monto_pagado_bs'), session).lean(),
+      .select('id_mensualidad metodo_pago referencia telefono_pago cedula_titular fecha_pago monto_pagado_bs verificacion_manual verificacion_historica verificacion_pendiente'), session).lean(),
     () => aplicarSession(models.PagoAgrupado.find({ estado: 'Conciliado', ...consultaFecha() })
       .select('metodo_pago referencia telefono_pago cedula_titular fecha_pago monto_total_bs'), session).lean(),
     () => aplicarSession(models.UniformePedido.find({ pagos_historial: { $elemMatch: consultaFecha() } })
@@ -48,7 +48,14 @@ async function pagosConfirmados(models, fechas, session) {
     ? await aplicarSession(models.Mensualidad.find({ _id: { $in: detalles.map((pago) => pago.id_mensualidad) },
       estatus: { $in: ['Pagado', 'Abono'] }, pago_en_revision: { $ne: true } }).select('_id'), session).lean() : [];
   const ids = new Set(mensualidades.map((item) => String(item._id)));
-  const confirmados = detalles.filter((pago) => ids.has(String(pago.id_mensualidad)))
+  const movimientos = detalles.length
+    ? await aplicarSession(getTenantModel(models.connection, 'MovimientoConciliado').find({
+      tipo_conciliacion: 'mensualidades', pago_id: { $in: detalles.map((pago) => String(pago._id)) }
+    }).select('pago_id'), session).lean() : [];
+  const conciliados = new Set(movimientos.map((movimiento) => movimiento.pago_id));
+  const confirmados = detalles.filter((pago) => conciliados.has(String(pago._id))
+    || (!pago.verificacion_pendiente && (ids.has(String(pago.id_mensualidad))
+      || pago.verificacion_manual || pago.verificacion_historica)))
     .map((pago) => ({ ...pago, registro_tipo: 'mensualidades' }));
   confirmados.push(...grupos.map((pago) => ({ ...pago, registro_tipo: 'mensualidades',
     agrupado_mensualidad: true, monto_pagado_bs: pago.monto_total_bs })));

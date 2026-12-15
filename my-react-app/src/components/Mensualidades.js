@@ -8,6 +8,7 @@ import CloseIcon from '@mui/icons-material/Close';
 import EditIcon from '@mui/icons-material/Edit';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
+import CheckCircleOutlineRoundedIcon from '@mui/icons-material/CheckCircleOutlineRounded';
 import HistoryRoundedIcon from '@mui/icons-material/HistoryRounded';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
@@ -104,6 +105,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	const [searchParams, setSearchParams] = useSearchParams();
 	const filtroRevisionRecargo = searchParams.get('revision_recargo') === 'true';
 	const filtroAlumnoId = searchParams.get('id_alumno') || '';
+	const mensualidadSolicitada = searchParams.get('id_mensualidad') || '';
 	const { sedeSeleccionada } = useSede();
 	const { dolar } = useDolar();
 	const theme = useTheme();
@@ -114,8 +116,8 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	const esAdmin = rolActual === 'admin' || rolActual === 'super_admin';
 	const [mensualidades, setMensualidades] = useState([]);
 	const [mensualidadesBD, setMensualidadesBD] = useState([]);
-	const [filtroMes, setFiltroMes] = useState(() => filtroRevisionRecargo || searchParams.get('mes') === 'todos' ? '' : (new Date().getMonth() + 1).toString());
-	const [filtroAnio, setFiltroAnio] = useState(() => filtroRevisionRecargo ? '' : String(new Date().getFullYear()));
+	const [filtroMes, setFiltroMes] = useState(() => mensualidadSolicitada || filtroRevisionRecargo || searchParams.get('mes') === 'todos' ? '' : (new Date().getMonth() + 1).toString());
+	const [filtroAnio, setFiltroAnio] = useState(() => mensualidadSolicitada || filtroRevisionRecargo ? '' : String(new Date().getFullYear()));
 	const anioActual = new Date().getFullYear();
 	const aniosDisponibles = [...new Set([anioActual - 1, anioActual, anioActual + 1,
 		...(filtroAnio ? [Number(filtroAnio)] : []),
@@ -146,6 +148,8 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	const [detallePago, setDetallePago] = useState(null);
 	const [pagosDetalle, setPagosDetalle] = useState([]);
 	const [mensualidadDetalle, setMensualidadDetalle] = useState(null);
+	const mensualidadAbiertaRef = React.useRef('');
+	const [errorMensualidadSolicitada, setErrorMensualidadSolicitada] = useState('');
 	const [successMessage, setSuccessMessage] = useState('');
 	const [errorMessage, setErrorMessage] = useState('');
 	const [comprobanteDialogOpen, setComprobanteDialogOpen] = useState(false);
@@ -184,6 +188,9 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	const [confirmarPagoOpen, setConfirmarPagoOpen] = useState(false);
 	const [confirmandoMensualidad, setConfirmandoMensualidad] = useState(false);
 	const [conflictoConfirmacion, setConflictoConfirmacion] = useState(null);
+	const [pagoAConfirmar, setPagoAConfirmar] = useState(null);
+	const [confirmandoPagoIndividual, setConfirmandoPagoIndividual] = useState(false);
+	const [errorConfirmacionIndividual, setErrorConfirmacionIndividual] = useState(null);
 	const [confirmarRetiroRecargoOpen, setConfirmarRetiroRecargoOpen] = useState(false);
 	const [retiroRecargoGrupo, setRetiroRecargoGrupo] = useState(null);
 	const [corrigiendoRecargo, setCorrigiendoRecargo] = useState(false);
@@ -437,13 +444,15 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 
 	const cargarMensualidades = React.useCallback(async () => {
 		try {
+			if (mensualidadSolicitada) setErrorMensualidadSolicitada('');
 			const token = localStorage.getItem('token');
 			const endpointBase = esVistaInscripciones
 				? `${process.env.REACT_APP_API_URL}/api/mensualidades/inscripciones`
 				: `${process.env.REACT_APP_API_URL}/api/mensualidades`;
 			let url = endpointBase;
 			const params = [];
-			if (sedeSeleccionada && sedeSeleccionada._id) params.push(`id_sede=${sedeSeleccionada._id}`);
+			if (mensualidadSolicitada) params.push(`id_mensualidad=${encodeURIComponent(mensualidadSolicitada)}`);
+			else if (sedeSeleccionada && sedeSeleccionada._id) params.push(`id_sede=${sedeSeleccionada._id}`);
 			if (filtroAlumnoId) params.push(`id_alumno=${encodeURIComponent(filtroAlumnoId)}`);
 			if (filtroMes) params.push(`mes=${filtroMes}`);
 			if (filtroRevisionRecargo && !esVistaInscripciones) params.push('revision_recargo=true');
@@ -451,13 +460,17 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			const res = await fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
 			const data = await res.json();
 			if (!res.ok) throw new Error(data?.error || 'Error al obtener mensualidades');
+			if (mensualidadSolicitada && !data.some((m) => String(m._id) === mensualidadSolicitada)) {
+				setErrorMensualidadSolicitada('No se encontró la mensualidad solicitada. Es posible que haya sido eliminada.');
+			}
 			setMensualidadesBD(data);
 			setMensualidades(data);
-		} catch {
+		} catch (error) {
+			if (mensualidadSolicitada) setErrorMensualidadSolicitada(error.message || 'No se pudo cargar la mensualidad solicitada.');
 			setMensualidadesBD([]);
 			setMensualidades([]);
 		}
-	}, [sedeSeleccionada, filtroMes, esVistaInscripciones, filtroRevisionRecargo, filtroAlumnoId]);
+	}, [sedeSeleccionada, filtroMes, esVistaInscripciones, filtroRevisionRecargo, filtroAlumnoId, mensualidadSolicitada]);
 
 	const cargarPagosMensualidad = async (mensualidadId) => {
 		const res = await fetch(`${process.env.REACT_APP_API_URL}/api/pagos/${mensualidadId}`, {
@@ -540,12 +553,28 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 				setDetallePago(null);
 				setPagosDetalle([]);
 			}
-		} catch {
+		} catch (error) {
 			setDetallePago(null);
 			setPagosDetalle([]);
+			if (mensualidadSolicitada === String(mensualidad._id)) {
+				setErrorMessage(error.message || 'No se pudieron cargar los pagos de la mensualidad.');
+			}
 		}
 		if (abrirModal) setModalDetalle(true);
 	};
+
+	React.useEffect(() => {
+		if (!mensualidadSolicitada) {
+			mensualidadAbiertaRef.current = '';
+			return;
+		}
+		if (mensualidadAbiertaRef.current === mensualidadSolicitada) return;
+		const mensualidad = mensualidadesBD.find((item) => String(item._id) === mensualidadSolicitada);
+		if (mensualidad) {
+			mensualidadAbiertaRef.current = mensualidadSolicitada;
+			actualizarDetalleMensualidad(mensualidad);
+		}
+	});
 
 	// Cargar mensualidades de la sede y mes actual o mes filtrado
 	React.useEffect(() => {
@@ -558,6 +587,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	// Filtros
 	React.useEffect(() => {
 		let filtradas = mensualidadesBD;
+		if (mensualidadSolicitada) filtradas = filtradas.filter((m) => String(m._id) === mensualidadSolicitada);
 		if (esVistaInscripciones) {
 			filtradas = filtradas.filter((m) => Number(m?.monto_inscripcion || m?.monto_reingreso || 0) > 0);
 		}
@@ -598,7 +628,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		});
 
 		setMensualidades(filtradasOrdenadas);
-	}, [filtroMes, filtroAnio, filtroAlumno, filtroAlumnoId, filtroEstado, filtroEstadoAlumno, mensualidadesBD, onlyInsolventes, esVistaInscripciones]);
+	}, [filtroMes, filtroAnio, filtroAlumno, filtroAlumnoId, filtroEstado, filtroEstadoAlumno, mensualidadesBD, onlyInsolventes, esVistaInscripciones, mensualidadSolicitada]);
 
 	React.useEffect(() => {
 		if (!onlyInsolventes) return;
@@ -697,6 +727,32 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		if (!mensualidadDetalle?._id || confirmandoMensualidad || editandoUltimoPagoInline) return;
 		setConflictoConfirmacion(null);
 		setConfirmarPagoOpen(true);
+	};
+
+	const confirmarPagoIndividual = async () => {
+		if (!pagoAConfirmar?._id || !mensualidadDetalle?._id || confirmandoPagoIndividual) return;
+		try {
+			setConfirmandoPagoIndividual(true);
+			setErrorConfirmacionIndividual(null);
+			const res = await fetch(`${process.env.REACT_APP_API_URL}/api/pagos/${pagoAConfirmar._id}/confirmar`, {
+				method: 'PATCH',
+				headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
+				body: JSON.stringify({ revision: pagoAConfirmar.revision_confirmacion })
+			});
+			const data = await res.json();
+			if (!res.ok) {
+				setErrorConfirmacionIndividual({ mensaje: data?.error || 'No se pudo confirmar el pago.', pagos: data?.conflictos || [] });
+				return;
+			}
+			setPagoAConfirmar(null);
+			await actualizarDetalleMensualidad({ ...mensualidadDetalle, ...data.mensualidad, id_alumno: mensualidadDetalle.id_alumno }, false);
+			await cargarMensualidades();
+			setSuccessMessage('Pago confirmado manualmente.');
+		} catch (error) {
+			setErrorConfirmacionIndividual({ mensaje: error.message || 'No se pudo confirmar el pago.', pagos: [] });
+		} finally {
+			setConfirmandoPagoIndividual(false);
+		}
 	};
 
 	// eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1132,7 +1188,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			const data = await res.json();
 			if (!res.ok) throw new Error(data?.error || 'No se pudo cargar el pago agrupado.');
 			if (!data.transacciones_disponibles) throw new Error('La eliminacion agrupada requiere MongoDB con transacciones.');
-			if (data.pago?.estado !== 'En revision') throw new Error('Solo se pueden eliminar pagos agrupados en revision.');
+			if (!['En revision', 'Conciliado'].includes(data.pago?.estado)) throw new Error('Solo se pueden eliminar pagos agrupados en revision o conciliados.');
 			if (!data.version || !data.asignaciones?.length
 				|| !data.asignaciones.some((item) => String(item.id_mensualidad) === String(mensualidadDetalle?._id))
 				|| data.asignaciones.some((item) => !item.id_mensualidad || !item.version_mensualidad)) {
@@ -2129,6 +2185,20 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	return (
 		<div>
 			<Typography variant="h5" sx={{ mb: 2, fontWeight: 'bold' }}>{pageTitle}</Typography>
+			{mensualidadSolicitada && (
+				<Alert severity="info" sx={{ mb: 2 }} action={
+					<Button color="inherit" size="small" onClick={() => {
+						const params = new URLSearchParams(searchParams);
+						params.delete('id_mensualidad');
+						setSearchParams(params);
+					}}>Ver todas</Button>
+				}>
+					Mostrando la mensualidad solicitada, independientemente de la sede seleccionada.
+				</Alert>
+			)}
+			{mensualidadSolicitada && errorMensualidadSolicitada && (
+				<Alert severity="error" sx={{ mb: 2 }}>{errorMensualidadSolicitada}</Alert>
+			)}
 			{reportePagosOpen && filtroMes && filtroAnio && <ReportePagosMensuales mes={Number(filtroMes)} anioInicial={Number(filtroAnio)} sede={sedeSeleccionada} onClose={() => setReportePagosOpen(false)} />}
 			<Box className="mensualidades-filters-row" sx={{ display: 'grid', gap: 1.5, mb: 1, gridTemplateColumns: { xs: 'minmax(0, 1fr) 100px', sm: 'repeat(2, minmax(0, 1fr))', md: 'minmax(120px, 1fr) 100px minmax(180px, 1fr) minmax(120px, 1fr) minmax(150px, 1fr)' }, '& > .MuiTextField-root:nth-of-type(n+3)': { gridColumn: { xs: '1 / -1', sm: 'auto' } } }}>
 				<TextField select label="Mes" value={filtroMes} SelectProps={{ displayEmpty: true }} InputLabelProps={{ shrink: true }} onChange={e => setFiltroMes(e.target.value)} sx={{ minWidth: 120, width: '100%' }}>
@@ -2659,13 +2729,13 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 														{editandoUltimoPagoInline ? 'Cancelar' : 'Editar'}
 													</Button>
 												)}
-													{pagoAgrupadoDetalle?.estado === 'En revision' && hasPermission('mensualidades.manage') && (
+													{['En revision', 'Conciliado'].includes(pagoAgrupadoDetalle?.estado) && hasPermission('mensualidades.manage') && (
 														<Button variant="contained" startIcon={<EditIcon fontSize="small" />} onClick={() => setEditorGrupoOpen(true)}
 															disabled={confirmandoMensualidad || corrigiendoRecargo} sx={{ borderRadius: 999, px: 2, minWidth: 108, textTransform: 'none', fontWeight: 800, bgcolor: '#0b2a57', color: '#ffffff', borderColor: '#93a7c7', '&:hover': { bgcolor: '#103469' } }}>
 															Editar grupo
 														</Button>
 													)}
-												{hasPermission('mensualidades.manage') && (!pagoAgrupadoDetalle || pagoAgrupadoDetalle.estado === 'En revision') && (
+												{hasPermission('mensualidades.manage') && (!pagoAgrupadoDetalle || ['En revision', 'Conciliado'].includes(pagoAgrupadoDetalle.estado)) && (
 													<Tooltip title={pagoAgrupadoDetalle ? 'Eliminar pago para todos los atletas' : 'Eliminar pago'}>
 														<span><IconButton aria-label={pagoAgrupadoDetalle ? 'Eliminar pago agrupado' : 'Eliminar pago'} onClick={() => solicitarEliminarPago(detallePago)}
 															disabled={cargandoGrupoEliminar || !!eliminandoPagoId || guardandoUltimoPagoInline || confirmandoMensualidad || corrigiendoRecargo}
@@ -2676,6 +2746,11 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 												)}
 													</Box>
 															</Box>
+											{editandoUltimoPagoInline && detallePago?.estado_verificacion && detallePago.estado_verificacion !== 'pendiente' && (
+												<Alert severity="warning" sx={{ mt: 1.5 }}>
+													Cambiar el monto, la fecha o el método devolverá el pago a revisión. Corregir solo la referencia conserva su verificación.
+												</Alert>
+											)}
 											{	detalleEsMixto && (
 												<Alert severity="info" sx={{ mt: 1.75, mb: 1.4 }}>
 													Este es un pago mixto: se registra en una sola transacción que combina mensualidad e inscripción. Es decir, es un pago de mensualidad que incluye inscripción y viceversa.
@@ -3237,7 +3312,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 											px: 1.7,
 											py: 1.2,
 											display: 'grid',
-											gridTemplateColumns: { xs: '1fr', md: '1.05fr 1.15fr 0.85fr 0.85fr 1fr minmax(140px, 0.8fr) auto' },
+											gridTemplateColumns: { xs: '1fr', md: '1.05fr 1.15fr 0.85fr 0.85fr 1fr minmax(140px, 0.8fr) 136px' },
 											alignItems: 'center',
 											gap: 1.3
 										}}
@@ -3245,6 +3320,11 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 										<Box>
 											<Typography sx={{ fontSize: 11, letterSpacing: '0.14em', textTransform: 'uppercase', color: '#6b7280', fontWeight: 800 }}>Pago #{idx + 1}</Typography>
 											<Typography sx={{ fontWeight: 800, color: '#0b2a57', mt: 0.25 }}>{pago.metodo_pago || '-'}</Typography>
+											{pago.estado_verificacion && (
+												<Chip size="small" sx={{ mt: 0.5 }} color={pago.estado_verificacion === 'pendiente' ? 'warning' : 'success'}
+													label={{ pendiente: 'Pendiente de verificación', conciliado: 'Conciliado',
+														confirmado_manual: 'Confirmado manualmente', historico: 'Histórico' }[pago.estado_verificacion]} />
+											)}
 										</Box>
 										<Box>
 											<Typography sx={{ fontSize: 11, letterSpacing: '0.14em', textTransform: 'uppercase', color: '#6b7280', fontWeight: 800 }}>Monto</Typography>
@@ -3326,15 +3406,27 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 											)}
 										</Box>
 										<Box sx={{ display: 'flex', gap: 0.6, flexWrap: 'nowrap', justifyContent: { xs: 'flex-start', md: 'flex-end' }, alignItems: 'center', height: '100%' }}>
+											{hasPermission('mensualidades.manage') && pago.estado_verificacion === 'pendiente' && !pago.id_pago_agrupado && (
+												<Tooltip title="Confirmar pago">
+													<span><IconButton size="small" aria-label={`Confirmar pago #${idx + 1}`}
+														disabled={confirmandoMensualidad || confirmandoPagoIndividual || corrigiendoRecargo || editandoUltimoPagoInline}
+														onClick={() => { setErrorConfirmacionIndividual(null); setPagoAConfirmar(pago); }}
+														sx={{ bgcolor: '#e4f6e8', color: '#15803d', '&:hover': { bgcolor: '#cef0d5' } }}>
+														<CheckCircleOutlineRoundedIcon fontSize="small" />
+													</IconButton></span>
+												</Tooltip>
+											)}
 											{pago.comprobante_url && (
 												<IconButton size="small" onClick={() => handleVerComprobante(pago.comprobante_url)} sx={{ bgcolor: '#f3f4f6', '&:hover': { bgcolor: '#e9edf3' } }}>
 													<InsertDriveFileIcon fontSize="small" sx={{ color: '#4b5563' }} />
 												</IconButton>
 											)}
-											<IconButton size="small" onClick={() => handleEditarPago(pago)} sx={{ bgcolor: '#e0f1fb', '&:hover': { bgcolor: '#d1e9f8' } }}>
-												<EditIcon fontSize="small" sx={{ color: '#0a78b8' }} />
-											</IconButton>
-											{hasPermission('mensualidades.manage') && (!pago.id_pago_agrupado || pagoAgrupadoDetalle?.estado === 'En revision') && (
+											<Tooltip title="Editar pago">
+												<IconButton size="small" aria-label="Editar pago" onClick={() => handleEditarPago(pago)} sx={{ bgcolor: '#e0f1fb', '&:hover': { bgcolor: '#d1e9f8' } }}>
+													<EditIcon fontSize="small" sx={{ color: '#0a78b8' }} />
+												</IconButton>
+											</Tooltip>
+											{hasPermission('mensualidades.manage') && (!pago.id_pago_agrupado || ['En revision', 'Conciliado'].includes(pagoAgrupadoDetalle?.estado)) && (
 												<Tooltip title={pago.id_pago_agrupado ? 'Eliminar pago para todos los atletas' : 'Eliminar pago'}>
 													<span><IconButton aria-label={pago.id_pago_agrupado ? 'Eliminar grupo desde historial' : 'Eliminar pago desde historial'} size="small" onClick={() => solicitarEliminarPago(pago)} disabled={cargandoGrupoEliminar || !!eliminandoPagoId || confirmandoMensualidad || corrigiendoRecargo} sx={{ bgcolor: '#fdecec', '&:hover': { bgcolor: '#fbdede' } }}>
 														<DeleteOutlineIcon fontSize="small" sx={{ color: '#d32727' }} />
@@ -3359,7 +3451,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 							disabled={editandoUltimoPagoInline}
 							sx={{ bgcolor: '#0e1334', color: '#fff', boxShadow: 'none', '&:hover': { bgcolor: '#0b102b', boxShadow: 'none' }, borderRadius: 999, px: 2.2, fontWeight: 800 }}
 						>
-							{pagoAgrupadoDetalle ? 'Confirmar pago agrupado' : 'Confirmar'}
+							{pagoAgrupadoDetalle ? 'Confirmar pago agrupado' : 'Confirmar mensualidad'}
 						</Button>
 					)}
 				</DialogActions>
@@ -3413,13 +3505,68 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 				</DialogActions>
 			</Dialog>
 			<Dialog
+				open={Boolean(pagoAConfirmar)}
+				onClose={() => !confirmandoPagoIndividual && setPagoAConfirmar(null)}
+				maxWidth="xs"
+				fullWidth
+				aria-labelledby="confirmar-pago-individual-titulo"
+				PaperProps={{ sx: { borderRadius: 3 } }}
+			>
+				<DialogTitle id="confirmar-pago-individual-titulo" sx={{ fontWeight: 800, color: '#0f172a' }}>
+					Confirmar pago individual
+				</DialogTitle>
+				<DialogContent>
+					<Typography sx={{ color: '#334155' }}>
+						¿Deseas confirmar manualmente este pago?
+					</Typography>
+					<Box sx={{ mt: 1.5, p: 1.5, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#f8fafc', overflowWrap: 'anywhere' }}>
+						<Typography variant="body2" sx={{ color: '#475569' }}>
+							<strong>Método:</strong> {pagoAConfirmar?.metodo_pago || '-'}
+						</Typography>
+						<Typography variant="body2" sx={{ color: '#475569', mt: 0.5 }}>
+							<strong>Monto:</strong> {formatMontoConBs(pagoAConfirmar)}
+						</Typography>
+						<Typography variant="body2" sx={{ color: '#475569', mt: 0.5 }}>
+							<strong>Referencia:</strong> {pagoAConfirmar?.referencia || '-'}
+						</Typography>
+					</Box>
+					<Alert severity="warning" sx={{ mt: 1.5 }}>
+						Los demás pagos pendientes no se confirmarán.
+					</Alert>
+					{errorConfirmacionIndividual && (
+						<Alert severity="error" sx={{ mt: 2 }}>
+							{errorConfirmacionIndividual.mensaje}
+							{errorConfirmacionIndividual.pagos.length > 0 && (
+								<Box component="ul" sx={{ pl: 2, mb: 0 }}>
+									{errorConfirmacionIndividual.pagos.map((pago, indice) => (
+										<li key={`${pago.registro_tipo || 'restringido'}-${pago.pago_id || indice}`}>
+											{pago.alumno}{pago.contexto ? ` — ${pago.contexto}` : ''}
+										</li>
+									))}
+								</Box>
+							)}
+						</Alert>
+					)}
+				</DialogContent>
+				<DialogActions sx={{ px: 3, pb: 2 }}>
+					<Button variant="outlined" autoFocus onClick={() => setPagoAConfirmar(null)} disabled={confirmandoPagoIndividual}
+						sx={{ borderColor: '#94a3b8', color: '#475569', '&:hover': { borderColor: '#64748b', bgcolor: '#f8fafc' } }}>
+						Cancelar
+					</Button>
+					<Button variant="contained" onClick={confirmarPagoIndividual} disabled={confirmandoPagoIndividual}
+						sx={{ bgcolor: '#0e1334', color: '#fff', boxShadow: 'none', '&:hover': { bgcolor: '#0b102b', boxShadow: 'none' } }}>
+						{confirmandoPagoIndividual ? 'Confirmando...' : 'Confirmar manualmente'}
+					</Button>
+				</DialogActions>
+			</Dialog>
+			<Dialog
 				open={confirmarPagoOpen}
 				onClose={() => !confirmandoMensualidad && setConfirmarPagoOpen(false)}
 				maxWidth="xs"
 				fullWidth
 			>
 				<DialogTitle sx={{ fontWeight: 800, color: '#0f172a' }}>
-					{pagoAgrupadoDetalle ? 'Confirmar pago agrupado' : 'Confirmar pago'}
+					{pagoAgrupadoDetalle ? 'Confirmar pago agrupado' : 'Confirmar mensualidad'}
 				</DialogTitle>
 				<DialogContent>
 					{conflictoConfirmacion && (
@@ -3436,11 +3583,11 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 					)}
 					{pagoAgrupadoDetalle ? (
 						<Alert severity="warning" sx={{ mt: 0.5 }}>
-							Confirmarás manualmente la transferencia completa de {simboloMonedaCobro}{formatMoney(pagoAgrupadoDetalle.monto_total)}. Las {pagoAgrupadoDetalle.cantidad_atletas} mensualidades vinculadas pasarán juntas a Pagado, aunque la operación no haya coincidido en Conciliación.
+							Confirmarás manualmente la transferencia completa de {simboloMonedaCobro}{formatMoney(pagoAgrupadoDetalle.monto_total)}. Se actualizarán las {pagoAgrupadoDetalle.cantidad_atletas} mensualidades vinculadas; solo pasarán a pagadas si cumplen las condiciones de pago y verificación.
 						</Alert>
 					) : (
 						<Typography sx={{ color: '#334155' }}>
-							¿Estas seguro de confirmar este pago?
+							Se confirmarán manualmente los pagos individuales de esta mensualidad, no solo uno. Esto no registra una conciliación bancaria.
 						</Typography>
 					)}
 				</DialogContent>
@@ -3657,6 +3804,9 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 						{pagoAEliminar?.id_pago_agrupado
 							? 'Se eliminara la transferencia completa para todos los atletas indicados. Se recalcularan sus mensualidades y saldos a favor. No se puede deshacer esta accion.'
 							: '¿Seguro que deseas eliminar este pago? Esta acción recalculará el estado de la mensualidad y no se puede deshacer.'}
+					</Typography>
+					<Typography sx={{ mt: 1.5, color: '#92400e' }}>
+						Si existe un recibo, se anulará. Si el pago estaba conciliado, su movimiento bancario quedará disponible nuevamente.
 					</Typography>
 					{cargandoGrupoEliminar && <Typography role="status" sx={{ mt: 1.5 }}>Cargando pago agrupado...</Typography>}
 					{pagoAEliminar?.grupo && (
@@ -4107,6 +4257,11 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 					</Box>
 				</DialogTitle>
 				<DialogContent sx={{ p: 3, pt: 1.5, bgcolor: '#f8fafc' }}>
+					{pagoEnEdicion?.estado_verificacion && pagoEnEdicion.estado_verificacion !== 'pendiente' && (
+						<Alert severity="warning" sx={{ mb: 2 }}>
+							Cambiar el monto, la fecha o el método devolverá el pago a revisión. Corregir solo la referencia conserva su verificación.
+						</Alert>
+					)}
 					{(pagoInfo?.estatus || '').toLowerCase() === 'abono' && (
 						<Button
 							variant="text"

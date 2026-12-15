@@ -27,6 +27,7 @@ const PagoAgrupadoSchema = new mongoose.Schema({
   },
   conciliado_por: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   conciliado_en: { type: Date },
+  verificacion_manual: { type: Boolean, default: false },
   rechazado_por: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   rechazado_en: { type: Date },
   motivo_rechazo: { type: String, default: '' },

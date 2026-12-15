@@ -153,6 +153,7 @@ export default function ConciliacionBancaria() {
   const [parcialesSeleccionados, setParcialesSeleccionados] = useState([]);
   const [dialogConfirmParcialesOpen, setDialogConfirmParcialesOpen] = useState(false);
   const [conflictoActivo, setConflictoActivo] = useState(null);
+  const [bloqueoMensualidad, setBloqueoMensualidad] = useState(null);
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(10);
   const theme = useTheme();
@@ -296,7 +297,12 @@ export default function ConciliacionBancaria() {
       });
 
       const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Error al confirmar pagos');
+      if (!res.ok) {
+        if (data?.codigo === 'MENSUALIDAD_PAGOS_PENDIENTES') {
+          setBloqueoMensualidad(data.detalle);
+        }
+        throw new Error(data?.error || 'Error al confirmar pagos');
+      }
 
       const actualizados = data.registros_actualizados ?? data.mensualidades_actualizadas ?? data.pedidos_actualizados ?? 0;
       setSuccess(`Se actualizaron ${actualizados} ${etiquetaRegistros}.`);
@@ -373,7 +379,12 @@ export default function ConciliacionBancaria() {
       });
 
       const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Error al confirmar parciales');
+      if (!res.ok) {
+        if (data?.codigo === 'MENSUALIDAD_PAGOS_PENDIENTES') {
+          setBloqueoMensualidad(data.detalle);
+        }
+        throw new Error(data?.error || 'Error al confirmar parciales');
+      }
 
       const actualizados = data.registros_actualizados ?? data.mensualidades_actualizadas ?? data.pedidos_actualizados ?? 0;
       setSuccess(`Se confirmaron ${actualizados} ${etiquetaRegistros} desde match parcial.`);
@@ -408,6 +419,7 @@ export default function ConciliacionBancaria() {
     const total = (resultado.match_total || []).map((row) => ({
       tipo: 'match_total',
       pagoId: row.sistema?.pago_id || '',
+      mensualidadId: row.sistema?.mensualidad_id || '',
       pagoAgrupadoId: row.sistema?.pago_agrupado_id || '',
       alumno: row.sistema?.alumno || '-',
       contextoSistema: row.sistema?.contexto || '',
@@ -436,6 +448,7 @@ export default function ConciliacionBancaria() {
     ].map((row) => ({
       tipo: row.tipoVisible,
       pagoId: row.sistema?.pago_id || '',
+      mensualidadId: row.sistema?.mensualidad_id || '',
       pagoAgrupadoId: row.sistema?.pago_agrupado_id || '',
       conflictoCon: Array.isArray(row.conflicto_con) ? row.conflicto_con : [],
       alumno: row.sistema?.alumno || '-',
@@ -462,6 +475,7 @@ export default function ConciliacionBancaria() {
     const noSistema = (resultado.sin_coincidencia_sistema || []).map((row) => ({
       tipo: 'sin_coincidencia',
       pagoId: row.sistema?.pago_id || '',
+      mensualidadId: row.sistema?.mensualidad_id || '',
       pagoAgrupadoId: row.sistema?.pago_agrupado_id || '',
       alumno: row.sistema?.alumno || '-',
       contextoSistema: row.sistema?.contexto || '',
@@ -484,31 +498,7 @@ export default function ConciliacionBancaria() {
       motivo: row.motivo || 'Existe en sistema pero no aparece en banco'
     }));
 
-    const noExcel = (resultado.sin_coincidencia_excel || []).map((row) => ({
-      tipo: 'sin_coincidencia',
-      pagoId: '',
-      pagoAgrupadoId: '',
-      alumno: '-',
-      contextoSistema: '',
-      referenciaSistema: '-',
-      referenciaExcel: row.excel?.referencia || '-',
-      telefonoSistema: '-',
-      telefonoExcel: row.excel?.telefono || '-',
-      cedulaSistema: '-',
-      cedulaExcel: row.excel?.cedula || '-',
-      matchPor: '-',
-      identificadorSistema: '-',
-      identificadorExcel: '-',
-      montoSistema: null,
-      montoEsperadoSistemaBs: null,
-      montoEsperadoSistemaUsd: null,
-      montoExcel: row.excel?.monto_bs,
-      fechaSistema: '-',
-      fechaExcel: row.excel?.fecha || '-',
-      motivo: 'Existe en banco pero no fue reportado en sistema'
-    }));
-
-    return [...total, ...parcial, ...noSistema, ...noExcel];
+    return [...total, ...parcial, ...noSistema];
   }, [resultado, monedaActiva]);
 
   const filasPaginadas = useMemo(() => {
@@ -541,7 +531,7 @@ export default function ConciliacionBancaria() {
   const totalMatch = summary.match_total || 0;
   const totalParcial = summary.match_parcial || 0;
   const totalBloqueados = summary.movimientos_bloqueados || 0;
-  const totalSinMatch = (summary.sin_coincidencia_excel || 0) + (summary.sin_coincidencia_sistema || 0);
+  const totalSinMatch = summary.sin_coincidencia_sistema || 0;
 
   return (
     <div className="conciliacionPage">
@@ -732,16 +722,11 @@ export default function ConciliacionBancaria() {
             Hay pagos bloqueados porque el movimiento ya fue conciliado o no se puede identificar con seguridad.
             Varios pagos pueden estar vinculados al mismo movimiento; revisa el conflicto y el motivo de cada fila.
           </Alert>}
-          <Alert severity="info" sx={{ mb: 2 }}>
-            La conciliación registra los movimientos bancarios confirmados desde su activación.
-            También compara pagos confirmados anteriormente, incluso manualmente; esos pagos no prueban por sí solos el movimiento bancario.
-            Las referencias de pagos confirmados se comparan con la fecha del banco y la fecha reportada, con hasta un día de diferencia.
-            Se bloquean reportes en revisión que compartan los últimos seis dígitos de la referencia, incluso entre bancos.
-            En Provincial se comparan cédula o teléfono, fecha y monto; los movimientos o reportes ambiguos se bloquean.
-            La protección no utiliza el saldo para distinguir movimientos que tienen los mismos datos.
-          </Alert>
           <Typography variant="body2" sx={{ color: '#475569', mb: 1.5, fontWeight: 600 }}>
             Criterio actual: se compara el monto pagado registrado en el sistema con el monto del banco, no con el monto esperado. Si la diferencia es menor o igual a Bs {MONTO_TOLERANCIA_BS.toFixed(2)}, el monto se considera coincidente.
+          </Typography>
+          <Typography variant="body2" sx={{ color: '#475569', mb: 1.5 }}>
+            Se muestran los pagos reportados en el sistema. Los movimientos bancarios sin un pago reportado no se muestran; siguen incluidos en el total del archivo.
           </Typography>
 
           {isMobile ? (
@@ -767,6 +752,10 @@ export default function ConciliacionBancaria() {
                     <span className="label">Alumno</span>
                     <span className="value">{fila.alumno}</span>
                   </div>
+                  {fila.mensualidadId && hasPermission('mensualidades.view') && (
+                    <Button component="a" size="small"
+                      href={`/mensualidades?id_mensualidad=${encodeURIComponent(fila.mensualidadId)}`}>Ver mensualidad</Button>
+                  )}
                   {!!fila.conflictoCon?.length && (
                     <div className="conciliacionMobileRow">
                       <span className="label">Conflicto</span>
@@ -921,6 +910,10 @@ export default function ConciliacionBancaria() {
                       <TableCell className="conciliacionAlumnoColumn">
                         <div className="conciliacionAlumnoCell">
                           <span className="conciliacionAlumnoNombre">{fila.alumno}</span>
+                          {fila.mensualidadId && hasPermission('mensualidades.view') && (
+                            <Button component="a" size="small"
+                              href={`/mensualidades?id_mensualidad=${encodeURIComponent(fila.mensualidadId)}`}>Ver mensualidad</Button>
+                          )}
                           {!!fila.contextoSistema && (
                             <Chip size="small" label={fila.contextoSistema} className="conciliacionContextChip" />
                           )}
@@ -993,6 +986,60 @@ export default function ConciliacionBancaria() {
       <Snackbar open={!!success} autoHideDuration={2800} onClose={() => setSuccess('')} anchorOrigin={{ vertical: 'top', horizontal: 'center' }}>
         <Alert severity="success" onClose={() => setSuccess('')} sx={{ width: '100%' }}>{success}</Alert>
       </Snackbar>
+
+      <Dialog
+        open={Boolean(bloqueoMensualidad)}
+        onClose={() => setBloqueoMensualidad(null)}
+        fullWidth
+        maxWidth="sm"
+      >
+        <DialogTitle sx={{ fontWeight: 800, color: '#991b1b' }}>
+          No se puede confirmar esta mensualidad
+        </DialogTitle>
+        <DialogContent>
+          {bloqueoMensualidad && (
+            <>
+              <Alert severity="warning" sx={{ mb: 2 }}>
+                Esta mensualidad tiene varios pagos registrados y aún falta conciliar uno o más de ellos.
+              </Alert>
+              <Typography sx={{ mb: 1 }}>
+                <strong>Alumno:</strong> {bloqueoMensualidad.alumno}
+              </Typography>
+              {(bloqueoMensualidad.mes || bloqueoMensualidad.anio) && (
+                <Typography sx={{ mb: 2 }}>
+                  <strong>Periodo:</strong> {bloqueoMensualidad.mes || '-'} / {bloqueoMensualidad.anio || '-'}
+                </Typography>
+              )}
+              {bloqueoMensualidad.pagos_pendientes.map((pago, index) => (
+                <div className="conciliacionConflictCard" key={`${pago.pago_id || index}`}>
+                  <strong>{pago.tipo_pago === 'agrupado' ? 'Pago agrupado pendiente' : 'Pago individual pendiente'}</strong>
+                  <div className="conciliacionConflictDetails">
+                    {pago.referencia !== '-' && <span>Ref. {pago.referencia}</span>}
+                    {pago.monto_bs != null && <span>Bs {formatMoney(pago.monto_bs)}</span>}
+                    {pago.fecha && <span>{pago.fecha}</span>}
+                  </div>
+                  <Typography variant="body2" sx={{ mt: 1, color: '#475569' }}>
+                    {pago.accion}
+                  </Typography>
+                </div>
+              ))}
+            </>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          {hasPermission('mensualidades.view') && bloqueoMensualidad?.mensualidad_id && (
+            <Button
+              component="a"
+              href={`/mensualidades?id_mensualidad=${encodeURIComponent(bloqueoMensualidad.mensualidad_id)}`}
+            >
+              Ver mensualidad
+            </Button>
+          )}
+          <Button variant="contained" onClick={() => setBloqueoMensualidad(null)}>
+            Entendido
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       <Dialog
         open={Boolean(conflictoActivo)}

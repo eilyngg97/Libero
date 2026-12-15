@@ -1,6 +1,9 @@
 process.env.JWT_SECRET_CURRENT = 'qa-conciliacion-movimiento-secret';
 jest.mock('../config/tenantBusinessConnection', () => ({ getTenantBusinessConnection: jest.fn() }));
 jest.mock('../services/operacionService', () => ({ registrarOperacion: jest.fn().mockResolvedValue(undefined) }));
+jest.mock('../services/paymentExchangeRate', () => ({
+  obtenerTasaPagoPorFecha: jest.fn().mockResolvedValue({ tasa: 935.48, fecha_tasa: '2026-12-06', moneda: 'USD' })
+}));
 
 const mongoose = require('mongoose');
 const XLSX = require('xlsx');
@@ -8,6 +11,7 @@ const { getTenantBusinessConnection } = require('../config/tenantBusinessConnect
 const { getTenantModel } = require('../services/tenantModelService');
 const conciliacion = require('../controllers/conciliacionController');
 const mensualidadesController = require('../controllers/mensualidadController');
+const pagosController = require('../controllers/pagoDetalleController');
 const { identificarMovimiento, crearPrueba } = require('../services/conciliacionMovimiento');
 
 const suite = process.env.RUN_MONGO_CREDIT_TESTS === '1' ? describe : describe.skip;
@@ -51,6 +55,15 @@ suite('movimientos conciliados en Mongo aislado', () => {
       params: { id: String(cuota._id) } }, res);
     return { status: res.status.mock.calls[0]?.[0] || 200, body: res.json.mock.calls[0][0] };
   };
+  const confirmarPagoManual = async (cuota, pago) => {
+    const listado = respuesta();
+    await pagosController.getPagosPorMensualidad({ tenantId: 'qa', params: { id_mensualidad: String(cuota._id) } }, listado);
+    const revision = listado.json.mock.calls[0][0].find((item) => String(item._id) === String(pago._id)).revision_confirmacion;
+    const res = respuesta();
+    await pagosController.confirmarPagoIndividual({ tenantId: 'qa', user: actor,
+      params: { id_pago: String(pago._id) }, body: { revision } }, res);
+    return { status: res.status.mock.calls[0]?.[0] || 200, body: res.json.mock.calls[0][0], revision };
+  };
   const mensualidad = async (mes = 10, atleta = alumno) => {
     const cuota = await models.Mensualidad.create({ id_alumno: atleta._id, mes, anio: 2026,
       monto_esperado: 20, fecha_vencimiento: new Date('2026-10-05'), estatus: 'En revision', pago_en_revision: true });
@@ -78,6 +91,158 @@ suite('movimientos conciliados en Mongo aislado', () => {
       try { await connection.dropDatabase(); } finally { await connection.close(); }
     }
   });
+
+  test('concilia pagos de una mensualidad por separado y la paga al completar la verificacion', async () => {
+    const cuota = await models.Mensualidad.create({
+      id_alumno: alumno._id, mes: 10, anio: 2026, monto_esperado: 20,
+      fecha_vencimiento: new Date('2026-10-05'), estatus: 'En revision', pago_en_revision: true
+    });
+    const pagoPrincipal = await models.PagoDetalle.create({
+      id_mensualidad: cuota._id, monto_pagado: 15, monto_pagado_bs: 14032.23,
+      fecha_pago: new Date('2026-12-06T12:00:00Z'), metodo_pago: 'Pago movil', referencia: '262626'
+    });
+    const segundoPago = await models.PagoDetalle.create({
+      id_mensualidad: cuota._id, monto_pagado: 5, monto_pagado_bs: 4677.41,
+      fecha_pago: new Date('2026-12-07T12:00:00Z'), metodo_pago: 'Pago movil', referencia: '999999'
+    });
+
+    const preview = await previsualizar();
+    expect(preview.body.match_total).toHaveLength(1);
+    expect(preview.body.match_total[0].sistema.pago_id).toBe(String(pagoPrincipal._id));
+
+    const confirmado = await confirmar(preview.body);
+    expect(confirmado.status).toBe(200);
+    expect(await models.MovimientoConciliado.countDocuments({ pago_id: String(pagoPrincipal._id) })).toBe(1);
+    expect((await models.Mensualidad.findById(cuota._id)).estatus).toBe('En revision');
+    const estados = respuesta();
+    await pagosController.getPagosPorMensualidad({ tenantId: 'qa', params: { id_mensualidad: String(cuota._id) } }, estados);
+    expect(estados.json.mock.calls[0][0]).toEqual(expect.arrayContaining([
+      expect.objectContaining({ _id: pagoPrincipal._id, estado_verificacion: 'conciliado' }),
+      expect.objectContaining({ _id: segundoPago._id, estado_verificacion: 'pendiente' })
+    ]));
+
+    const segundaVista = await previsualizar('mensualidades', archivo([['999999', 4677.41, '07/12/2026']]));
+    expect(segundaVista.body.match_total).toHaveLength(1);
+    expect(segundaVista.body.match_total[0].sistema.pago_id).toBe(String(segundoPago._id));
+    expect(segundaVista.body.sin_coincidencia_sistema).toHaveLength(0);
+    expect((await confirmar(segundaVista.body)).status).toBe(200);
+    expect((await models.Mensualidad.findById(cuota._id)).estatus).toBe('Pagado');
+  });
+
+  test('un pago historico sin prueba bancaria conserva su estado sin aparecer conciliado', async () => {
+    const { cuota, pago } = await mensualidad();
+    await models.Mensualidad.updateOne({ _id: cuota._id }, { $set: { estatus: 'Abono', pago_en_revision: false } });
+    const res = respuesta();
+    await pagosController.getPagosPorMensualidad({ tenantId: 'qa', params: { id_mensualidad: String(cuota._id) } }, res);
+    expect(res.json.mock.calls[0][0]).toEqual(expect.arrayContaining([
+      expect.objectContaining({ _id: pago._id, estado_verificacion: 'historico' })
+    ]));
+  });
+
+  test('confirma manualmente un pago sin verificar los demas y paga la mensualidad al completar la cobertura', async () => {
+    const { cuota, pago } = await mensualidad();
+    const pendiente = await models.PagoDetalle.create({ id_mensualidad: cuota._id, monto_pagado: 5, monto_pagado_bs: 4677.41,
+      fecha_pago: new Date('2026-12-07'), metodo_pago: 'Pago movil', referencia: '999999' });
+    expect((await confirmarPagoManual(cuota, pago)).status).toBe(200);
+    expect((await models.Mensualidad.findById(cuota._id)).estatus).toBe('En revision');
+    const estados = respuesta();
+    await pagosController.getPagosPorMensualidad({ tenantId: 'qa', params: { id_mensualidad: String(cuota._id) } }, estados);
+    expect(estados.json.mock.calls[0][0]).toEqual(expect.arrayContaining([
+      expect.objectContaining({ _id: pago._id, estado_verificacion: 'confirmado_manual' }),
+      expect.objectContaining({ _id: pendiente._id, estado_verificacion: 'pendiente' })
+    ]));
+    expect(await models.MovimientoConciliado.countDocuments()).toBe(0);
+    expect((await confirmar((await previsualizar('mensualidades', archivo([['999999', 4677.41, '07/12/2026']]))).body)).status).toBe(200);
+    expect((await models.Mensualidad.findById(cuota._id)).estatus).toBe('Pagado');
+  });
+
+  test('confirmar un pago aislado conserva el abono si no cubre la mensualidad', async () => {
+    const { cuota, pago } = await mensualidad();
+    expect((await confirmarPagoManual(cuota, pago)).status).toBe(200);
+    expect((await models.Mensualidad.findById(cuota._id)).estatus).toBe('Abono');
+  });
+
+  test('rechaza la confirmacion individual cuando el pago cambio tras abrir el detalle', async () => {
+    const { cuota, pago } = await mensualidad();
+    const listado = respuesta();
+    await pagosController.getPagosPorMensualidad({ tenantId: 'qa', params: { id_mensualidad: String(cuota._id) } }, listado);
+    const revision = listado.json.mock.calls[0][0][0].revision_confirmacion;
+    await models.PagoDetalle.updateOne({ _id: pago._id }, { $set: { referencia: '999999' } });
+    const res = respuesta();
+    await pagosController.confirmarPagoIndividual({ tenantId: 'qa', user: actor,
+      params: { id_pago: String(pago._id) }, body: { revision } }, res);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect((await models.PagoDetalle.findById(pago._id)).verificacion_manual).toBeUndefined();
+  });
+
+  test('no confirma individualmente una asignacion agrupada ni una referencia duplicada', async () => {
+    const primero = await mensualidad(10);
+    const segundo = await mensualidad(11);
+    expect((await confirmarPagoManual(primero.cuota, primero.pago)).status).toBe(200);
+    expect((await confirmarPagoManual(segundo.cuota, segundo.pago)).status).toBe(409);
+    const grupo = await models.PagoAgrupado.create({ codigo: 'QA-INDIVIDUAL', monto_total: 15, monto_total_bs: 14032.23,
+      tasa_aplicada: 935.48, fecha_pago: new Date('2026-12-06'), metodo_pago: 'Pago movil',
+      referencia: '262626', cantidad_atletas: 2, estado: 'En revision' });
+    await models.PagoDetalle.updateOne({ _id: segundo.pago._id }, { $set: { id_pago_agrupado: grupo._id } });
+    expect((await confirmarPagoManual(segundo.cuota, segundo.pago)).status).toBe(409);
+  });
+
+  test('confirmaciones individuales simultaneas no verifican dos pagos de la misma referencia', async () => {
+    const primero = await mensualidad(10);
+    const segundo = await mensualidad(11);
+    const resultados = await Promise.all([
+      confirmarPagoManual(primero.cuota, primero.pago), confirmarPagoManual(segundo.cuota, segundo.pago)
+    ]);
+    expect(resultados.map((item) => item.status).sort()).toEqual([200, 409]);
+    expect(await models.PagoDetalle.countDocuments({ verificacion_manual: { $exists: true } })).toBe(1);
+  });
+
+  test('eliminar un pago conciliado revierte el movimiento y anula el recibo', async () => {
+    const { cuota, pago } = await mensualidad();
+    await models.Mensualidad.updateOne({ _id: cuota._id }, { $set: { monto_esperado: 15 } });
+    expect((await confirmar((await previsualizar()).body)).status).toBe(200);
+    const pagada = await models.Mensualidad.findById(cuota._id);
+    expect(pagada.estatus).toBe('Pagado');
+    const numero = pagada.recibo.numero;
+    const res = respuesta();
+    await pagosController.eliminarPago({ tenantId: 'qa', user: actor, params: { id_pago: String(pago._id) } }, res);
+    expect(res.status.mock.calls[0]?.[0] || 200).toBe(200);
+    const actual = await models.Mensualidad.findById(cuota._id);
+    expect(actual.estatus).not.toBe('Pagado');
+    expect(actual.recibo).toBeUndefined();
+    expect(await models.MovimientoConciliado.countDocuments({ pago_id: String(pago._id) })).toBe(0);
+    expect(await connection.collection('conciliaciones_revertidas').countDocuments({ pago_id: String(pago._id) })).toBe(1);
+    expect(await connection.collection('recibos_anulados').countDocuments({ 'recibo.numero': numero })).toBe(1);
+    await models.PagoDetalle.create({ id_mensualidad: cuota._id, monto_pagado: 15, monto_pagado_bs: 14032.23,
+      fecha_pago: new Date('2026-12-06T12:00:00Z'), metodo_pago: 'Pago movil', referencia: '262626' });
+    await models.Mensualidad.updateOne({ _id: cuota._id }, { $set: { estatus: 'En revision', pago_en_revision: true } });
+    expect((await confirmar((await previsualizar()).body)).status).toBe(200);
+    expect((await models.Mensualidad.findById(cuota._id)).recibo.numero).not.toBe(numero);
+  });
+
+  test.each([
+    ['referencia', { referencia: '333333' }, 'Pagado', true],
+    ['importe', { monto_pagado: 14, monto_pagado_bs: 13000 }, 'En revision', false]
+  ])('editar %s de un pago conciliado conserva o revierte la verificacion apropiadamente',
+    async (campo, cambio, estado, conservaMovimiento) => {
+      const { cuota, pago } = await mensualidad();
+      await models.Mensualidad.updateOne({ _id: cuota._id }, { $set: { monto_esperado: 15 } });
+      expect((await confirmar((await previsualizar()).body)).status).toBe(200);
+      const numero = (await models.Mensualidad.findById(cuota._id)).recibo.numero;
+      const res = respuesta();
+      await pagosController.editarPago({
+        tenantId: 'qa', user: actor, params: { id_pago: String(pago._id) },
+        body: { monto_pagado: 15, monto_pagado_bs: 14032.23, fecha_pago: '2026-12-06',
+          metodo_pago: 'Pago movil', referencia: '262626', ...cambio }
+      }, res);
+      expect(res.status.mock.calls[0]?.[0] || 200).toBe(200);
+      const actual = await models.Mensualidad.findById(cuota._id);
+      expect(actual.estatus).toBe(estado);
+      expect(actual.recibo.numero).toBe(numero);
+      expect(await models.MovimientoConciliado.countDocuments({ pago_id: String(pago._id) }))
+        .toBe(conservaMovimiento ? 1 : 0);
+      if (campo === 'referencia') expect(actual.recibo.datos.pagos[0].referencia).toBe('333333');
+    });
 
   test('bloquea pagos duplicados antes de confirmar y no guarda un movimiento', async () => {
     const otra = await models.Alumno.create({ nombres: 'Segunda', apellidos: 'Atleta', sede: alumno.sede,
@@ -117,7 +282,7 @@ suite('movimientos conciliados en Mongo aislado', () => {
     const primero = await mensualidad(10);
     const segundo = await mensualidad(11, otra);
     expect((await confirmarManual(primero.cuota)).status).toBe(200);
-    expect((await models.Mensualidad.findById(primero.cuota._id)).estatus).toBe('Pagado');
+    expect((await models.Mensualidad.findById(primero.cuota._id)).estatus).toBe('Abono');
     const preview = await previsualizar();
     expect(preview.status).toBe(200);
     expect(preview.body.match_total).toHaveLength(0);
@@ -424,6 +589,97 @@ suite('movimientos conciliados en Mongo aislado', () => {
     expect(await models.MovimientoConciliado.countDocuments()).toBe(1);
     expect((await models.PagoAgrupado.findById(grupo._id)).estado).toBe('Conciliado');
     expect(await models.Mensualidad.countDocuments({ _id: { $in: cuotas.map((item) => item._id) }, estatus: 'Abono' })).toBe(2);
+  });
+
+  test('un grupo conciliado no confirma otro pago pendiente de una de sus mensualidades', async () => {
+    const otro = await models.Alumno.create({ nombres: 'QA', apellidos: 'Hermana', sede: alumno.sede,
+      fecha_inicio_cobro: new Date('2026-01-01') });
+    const cuotas = await models.Mensualidad.create([alumno, otro].map((atleta) => ({
+      id_alumno: atleta._id, mes: 10, anio: 2026, monto_esperado: 10,
+      fecha_vencimiento: new Date('2026-10-05'), estatus: 'En revision', pago_en_revision: true
+    })));
+    const grupo = await models.PagoAgrupado.create({ codigo: 'QA-MIXTO', monto_total: 15, monto_total_bs: 14032.23,
+      tasa_aplicada: 935.48, fecha_pago: new Date('2026-12-06T12:00:00Z'), metodo_pago: 'Pago movil',
+      referencia: '262626', cantidad_atletas: 2, estado: 'En revision' });
+    await models.PagoDetalle.create(cuotas.map((cuota) => ({ id_mensualidad: cuota._id, id_pago_agrupado: grupo._id,
+      monto_pagado: 7.5, monto_pagado_bs: 7016.12, fecha_pago: grupo.fecha_pago, metodo_pago: 'Pago movil', referencia: '262626' })));
+    await models.PagoDetalle.create({ id_mensualidad: cuotas[0]._id, monto_pagado: 2.5, monto_pagado_bs: 2338,
+      fecha_pago: new Date('2026-12-07'), metodo_pago: 'Pago movil', referencia: '999999' });
+    expect((await confirmar((await previsualizar()).body)).status).toBe(200);
+    expect((await models.Mensualidad.findById(cuotas[0]._id)).estatus).toBe('En revision');
+    expect((await models.Mensualidad.findById(cuotas[1]._id)).estatus).toBe('Abono');
+    expect((await confirmar((await previsualizar('mensualidades', archivo([['999999', 2338, '07/12/2026']]))).body)).status).toBe(200);
+    expect((await models.Mensualidad.findById(cuotas[0]._id)).estatus).toBe('Pagado');
+  });
+
+  test('eliminar un grupo conciliado revierte ambas mensualidades y el movimiento', async () => {
+    const representante = new mongoose.Types.ObjectId();
+    await models.Alumno.updateOne({ _id: alumno._id }, { $set: { representante } });
+    const otro = await models.Alumno.create({ nombres: 'QA', apellidos: 'Hermana', sede: alumno.sede,
+      representante, fecha_inicio_cobro: new Date('2026-01-01') });
+    const cuotas = await models.Mensualidad.create([alumno, otro].map((atleta) => ({
+      id_alumno: atleta._id, mes: 10, anio: 2026, monto_esperado: 7.5,
+      fecha_vencimiento: new Date('2026-10-05'), estatus: 'En revision', pago_en_revision: true
+    })));
+    const grupo = await models.PagoAgrupado.create({ codigo: 'QA-ELIMINAR', representante, monto_total: 15,
+      monto_total_bs: 14032.23, tasa_aplicada: 935.48, fecha_pago: new Date('2026-12-06T12:00:00Z'),
+      metodo_pago: 'Pago movil', referencia: '262626', cantidad_atletas: 2, estado: 'En revision' });
+    await models.PagoDetalle.create(cuotas.map((cuota, index) => ({ id_mensualidad: cuota._id, id_pago_agrupado: grupo._id,
+      monto_pagado: 7.5, monto_pagado_bs: index ? 7016.11 : 7016.12, fecha_pago: grupo.fecha_pago,
+      metodo_pago: 'Pago movil', referencia: '262626' })));
+    expect((await confirmar((await previsualizar()).body)).status).toBe(200);
+    const detalle = respuesta();
+    await pagosController.getPagoAgrupado({ tenantId: 'qa', user: actor, params: { id: String(grupo._id) } }, detalle);
+    const data = detalle.json.mock.calls[0][0];
+    expect(detalle.status.mock.calls[0]?.[0] || 200).toBe(200);
+    const res = respuesta();
+    await pagosController.eliminarPagoAgrupado({ tenantId: 'qa', user: actor, params: { id: String(grupo._id) },
+      body: { version: data.version, mensualidades: data.asignaciones.map((item) => ({
+        id_mensualidad: item.id_mensualidad, version: item.version_mensualidad
+      })) } }, res);
+    expect(res.status.mock.calls[0]?.[0] || 200).toBe(200);
+    for (const cuota of cuotas) {
+      const actual = await models.Mensualidad.findById(cuota._id);
+      expect(actual.estatus).not.toBe('Pagado');
+      expect(actual.recibo).toBeUndefined();
+    }
+    expect(await models.MovimientoConciliado.countDocuments({ pago_id: String(grupo._id) })).toBe(0);
+    expect(await connection.collection('conciliaciones_revertidas').countDocuments({ pago_id: String(grupo._id) })).toBe(1);
+  });
+
+  test('corregir referencia de un grupo conciliado conserva el movimiento y ambos recibos', async () => {
+    const representante = new mongoose.Types.ObjectId();
+    await models.Alumno.updateOne({ _id: alumno._id }, { $set: { representante } });
+    const otro = await models.Alumno.create({ nombres: 'QA', apellidos: 'Hermana', sede: alumno.sede,
+      representante, fecha_inicio_cobro: new Date('2026-01-01') });
+    const cuotas = await models.Mensualidad.create([alumno, otro].map((atleta) => ({
+      id_alumno: atleta._id, mes: 10, anio: 2026, monto_esperado: 7.5,
+      fecha_vencimiento: new Date('2026-10-05'), estatus: 'En revision', pago_en_revision: true
+    })));
+    const grupo = await models.PagoAgrupado.create({ codigo: 'QA-EDITAR', representante, monto_total: 15,
+      monto_total_bs: 14032.23, tasa_aplicada: 935.48, fecha_pago: new Date('2026-12-06T12:00:00Z'),
+      metodo_pago: 'Pago movil', referencia: '262626', cantidad_atletas: 2, estado: 'En revision' });
+    const pagos = await models.PagoDetalle.create(cuotas.map((cuota, index) => ({
+      id_mensualidad: cuota._id, id_pago_agrupado: grupo._id, monto_pagado: 7.5,
+      monto_pagado_bs: index ? 7016.11 : 7016.12, fecha_pago: grupo.fecha_pago,
+      metodo_pago: 'Pago movil', referencia: '262626'
+    })));
+    expect((await confirmar((await previsualizar()).body)).status).toBe(200);
+    const detalle = respuesta();
+    await pagosController.getPagoAgrupado({ tenantId: 'qa', user: actor, params: { id: String(grupo._id) } }, detalle);
+    const res = respuesta();
+    await pagosController.editarPagoAgrupado({ tenantId: 'qa', user: actor, params: { id: String(grupo._id) },
+      body: { version: detalle.json.mock.calls[0][0].version, monto_total: 15, monto_total_bs: 14032.23,
+        fecha_pago: '2026-12-06', metodo_pago: 'Pago movil', referencia: '333333',
+        asignaciones: pagos.map((pago) => ({ id_pago: String(pago._id), monto_pagado: 7.5 })) } }, res);
+    expect(res.status.mock.calls[0]?.[0] || 200).toBe(200);
+    expect(await models.MovimientoConciliado.countDocuments({ pago_id: String(grupo._id), referencia: '262626' })).toBe(1);
+    expect((await models.PagoAgrupado.findById(grupo._id)).ediciones).toHaveLength(1);
+    for (const cuota of cuotas) {
+      const actual = await models.Mensualidad.findById(cuota._id);
+      expect(actual.estatus).toBe('Pagado');
+      expect(actual.recibo.datos.pagos[0].referencia).toBe('333333');
+    }
   });
 
   test('muestra a todos los atletas de un pago agrupado en conflicto con otro concepto', async () => {

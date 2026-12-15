@@ -9,9 +9,14 @@ const { resolveRequestTenantId } = require('../services/tenantFallbackService');
 const { aplicarRecargoMensualidadSegunConfig, prepararRetiroRecargoAgrupado } = require('./mensualidadController');
 const { aplicarSession, ejecutarConTransaccion } = require('../services/financeTransaction');
 const { obtenerTasaPagoPorFecha } = require('../services/paymentExchangeRate');
-const { cotizarCreditosAlumno, aplicarCreditoMensualidad, actualizarRevisionCredito, liberarCreditoOrigen } = require('../services/monthlyCredit');
+const { cotizarCreditosAlumno, aplicarCreditoMensualidad, actualizarRevisionCredito, liberarCreditoOrigen, sincronizarCreditoAlumno } = require('../services/monthlyCredit');
 const { userRepresentsAlumno } = require('../services/paymentOwnership');
 const { guardarMensualidadConRecibo } = require('../services/paymentReceipt');
+const { estadosVerificacion } = require('../services/verificacionPagoMensualidad');
+const { liberarMovimientoPago, anularReciboMensualidad } = require('../services/reversionPagoMensualidad');
+const { serializarConfirmacion, verificarConfirmacionManual } = require('../services/conciliacionHistorial');
+const { respuestaConflictoManual } = require('../services/conciliacionConflictos');
+const { revisionRegistro } = require('../services/conciliacionMovimiento');
 
 const { MONTO_TOLERANCIA_BS, ordenarPagos, obtenerCoberturaMensualidad } = require('../services/monthlyPaymentCoverage');
 
@@ -116,11 +121,28 @@ function resolveTenantId(req) {
   return resolveRequestTenantId(req);
 }
 
+function revisionConfirmacionPago(pago) {
+  const fecha = pago.fecha_pago ? new Date(pago.fecha_pago) : null;
+  return revisionRegistro({ id: pago._id, referencia: pago.referencia,
+    fecha: fecha && Number.isFinite(fecha.getTime()) ? fecha.toISOString().slice(0, 10) : null,
+    monto: pago.monto_pagado_bs ?? null, telefono: pago.telefono_pago,
+    cedula: pago.cedula_titular, actualizado: pago.updatedAt });
+}
+
+async function preservarVerificacionHistorica(mensualidad, PagoDetalleModel, session) {
+  if (!['Pagado', 'Abono'].includes(mensualidad.estatus) || mensualidad.pago_en_revision) return;
+  await aplicarSession(PagoDetalleModel.updateMany({
+    id_mensualidad: mensualidad._id, id_pago_agrupado: null,
+    verificacion_manual: { $exists: false }, verificacion_historica: { $exists: false }
+  }, { $set: { verificacion_historica: true } }), session);
+}
+
 async function getTenantFinanceModels(req) {
   const tenantConfig = req.tenant || { tenantId: req.tenantId };
   const connection = await getTenantBusinessConnection(tenantConfig);
 
   return {
+    connection,
     PagoDetalle: getTenantModel(connection, 'PagoDetalle'),
     PagoAgrupado: getTenantModel(connection, 'PagoAgrupado'),
     Mensualidad: getTenantModel(connection, 'Mensualidad'),
@@ -141,6 +163,7 @@ async function recalcularMensualidad(mensualidad, actorRol, estatusAnterior, mod
   });
 
   const pagos = await aplicarSession(PagoDetalleModel.find({ id_mensualidad: mensualidad._id }), session);
+  const estadosPago = await estadosVerificacion(pagos, models, { session, mensualidad });
   const { totalPagado, montoEsperado, cubreEsperadoConTolerancia } = obtenerCoberturaMensualidad(mensualidad.monto_esperado, pagos);
   const restante = cubreEsperadoConTolerancia
     ? 0
@@ -148,9 +171,8 @@ async function recalcularMensualidad(mensualidad, actorRol, estatusAnterior, mod
   const saldoGeneradoPrevio = redondearMonto(mensualidad.saldo_a_favor_generado || 0);
   const saldoGeneradoNuevo = redondearMonto(Math.max(0, totalPagado - montoEsperado));
   const deltaSaldo = redondearMonto(saldoGeneradoNuevo - saldoGeneradoPrevio);
-  const requiereRevisionPagoCompleto = (mensualidad.pago_en_revision
-    ?? (estatusAnterior === 'En revision')) || actorRol === 'usuario';
-  mensualidad.pago_en_revision = totalPagado > 0 && (requiereRevisionPagoCompleto || actorRol === 'usuario');
+  const requiereRevisionPagoCompleto = pagos.some((pago) => estadosPago.get(String(pago._id)) === 'pendiente');
+  mensualidad.pago_en_revision = requiereRevisionPagoCompleto;
   const estatusAnteriorNormalizado = String(estatusAnterior || '').toLowerCase();
   const estaVencida = mensualidad.fecha_vencimiento ? new Date(mensualidad.fecha_vencimiento) < new Date() : false;
 
@@ -180,6 +202,8 @@ async function recalcularMensualidad(mensualidad, actorRol, estatusAnterior, mod
   } else if (totalPagado <= 0) {
     mensualidad.estatus = mensualidad.credito_aplicado > 0 ? 'Abono'
       : ((esEstatusInsolvente(estatusAnteriorNormalizado) || estaVencida) ? 'Insolvente' : 'Pendiente');
+  } else if (requiereRevisionPagoCompleto) {
+    mensualidad.estatus = 'En revision';
   } else if (cubreEsperadoConTolerancia) {
     mensualidad.estatus = requiereRevisionPagoCompleto ? 'En revision' : 'Pagado';
   } else {
@@ -442,6 +466,7 @@ exports.registrarPagoAgrupado = async (req, res) => {
         const credito = cotizacion.proyecciones.get(String(vigente._id))?.credito_a_aplicar || 0;
         validarCreditoDeclarado(item.credito, credito);
         await aplicarCreditoMensualidad(vigente, cotizacion, { session, actor: req.user });
+        await preservarVerificacionHistorica(vigente, TenantPagoDetalle, session);
         item.mensualidad = vigente;
       }
       const [cabecera] = await PagoAgrupado.create([{
@@ -646,10 +671,12 @@ exports.editarPagoAgrupado = async (req, res) => {
       throw errorPagoAgrupado(400, 'El total convertido no coincide con la tasa oficial de la fecha de pago. Actualiza el editor.');
     }
     const resultado = await ejecutarConTransaccion(models.PagoAgrupado, async (session) => {
+      await serializarConfirmacion(models.connection, session);
       const grupo = await aplicarSession(models.PagoAgrupado.findById(req.params.id), session);
       if (!grupo) throw errorPagoAgrupado(404, 'Pago agrupado no encontrado.');
       await validarPropietarioPagoAgrupado(req, grupo, models, session);
-      if (grupo.estado !== 'En revision') throw errorPagoAgrupado(409, 'Solo se pueden editar pagos agrupados en revision.');
+      if (!['En revision', 'Conciliado'].includes(grupo.estado)) throw errorPagoAgrupado(409, 'Este pago agrupado no se puede editar.');
+      if (grupo.estado === 'Conciliado' && req.user?.rol === 'usuario') throw errorPagoAgrupado(409, 'Solo administracion puede editar un pago agrupado conciliado.');
       if (body.version !== versionPagoAgrupado(grupo)) {
         throw errorPagoAgrupado(409, 'El grupo cambio desde que lo abriste. Cierra y vuelve a abrir el editor.');
       }
@@ -714,11 +741,27 @@ exports.editarPagoAgrupado = async (req, res) => {
         tasa_aplicada: grupo.tasa_aplicada,
         asignaciones: detalles.map((detalle) => ({ id_pago: detalle._id, monto_pagado: detalle.monto_pagado, monto_pagado_bs: detalle.monto_pagado_bs }))
       };
+      const estabaConciliado = grupo.estado === 'Conciliado';
+      const cambioComprobacion = Number(grupo.monto_total) !== totalCentavos / 100
+        || Number(grupo.monto_total_bs) !== totalBsCentavos / 100
+        || new Date(grupo.fecha_pago).toISOString().slice(0, 10) !== fecha
+        || String(grupo.metodo_pago || '') !== metodo;
+      if (estabaConciliado && cambioComprobacion) {
+        await liberarMovimientoPago(models, grupo._id, req.user.id, 'edicion_pago_agrupado', session);
+        grupo.estado = 'En revision';
+        grupo.verificacion_manual = false;
+        grupo.conciliado_por = undefined;
+        grupo.conciliado_en = undefined;
+      }
       Object.assign(grupo, campos, {
         monto_total: totalCentavos / 100,
         monto_total_bs: totalBsCentavos / 100,
         tasa_aplicada: cotizacion.tasa
       });
+      if (estabaConciliado && String(antes.referencia || '') !== String(grupo.referencia || '')) {
+        models.UniformePedido = getTenantModel(models.connection, 'UniformePedido');
+        await verificarConfirmacionManual(models, [grupo.toObject()], session);
+      }
       grupo.ediciones = grupo.ediciones || [];
       grupo.ediciones.push({
         usuario: req.user?.id,
@@ -745,8 +788,10 @@ exports.editarPagoAgrupado = async (req, res) => {
         await detalle.save({ session });
       }
       for (const mensualidad of mensualidades) {
-        await recalcularMensualidad(mensualidad, 'usuario', 'En revision', models, { session });
+        await recalcularMensualidad(mensualidad, req.user?.rol, mensualidad.estatus, models,
+          { session, revertirCreditoConsumido: true });
         await aplicarCreditoMesesPosteriores(mensualidad, models, session, req.user);
+        await sincronizarCreditoAlumno(mensualidad.id_alumno?._id || mensualidad.id_alumno, models, { session });
       }
       return { id: grupo._id, codigo: grupo.codigo, mensualidades_actualizadas: mensualidades.length };
     }, { obligatoria: true });
@@ -899,6 +944,7 @@ exports.registrarPago = async (req, res) => {
     if (!session && validacion.montoARegistrar > validacion.restante) {
       throw errorPagoAgrupado(503, 'Un pago con saldo a favor requiere MongoDB con transacciones. No se guardaron cambios.');
     }
+    await preservarVerificacionHistorica(mensualidad, TenantPagoDetalle, session);
 
     const datosPago = {
       id_mensualidad,
@@ -918,6 +964,9 @@ exports.registrarPago = async (req, res) => {
       telefono_pago: normalizarTelefonoPago(telefono_pago),
       cedula_titular: String(cedula_titular || '').trim(),
       comprobante_url,
+      ...(req.user?.rol !== 'usuario'
+        ? { verificacion_manual: { actor: String(req.user.id), fecha: new Date() } }
+        : { verificacion_pendiente: true }),
       registrado_por: construirRegistradoPor(req)
     };
     if (session) await TenantPagoDetalle.create([datosPago], { session });
@@ -1000,6 +1049,7 @@ exports.editarPago = async (req, res) => {
     const montoEsperadoBs = normalizarMontoBs(monto_esperado_bs);
     const comprobanteAnterior = pago.comprobante_url;
     const resultado = await ejecutarConTransaccion(TenantPagoDetalle, async (session) => {
+      await serializarConfirmacion(tenantModels.connection, session);
       const actual = await aplicarSession(TenantPagoDetalle.findById(req.params.id_pago), session);
       if (!actual) throw errorPagoAgrupado(404, 'Pago no encontrado');
       if (actual.id_pago_agrupado) throw errorPagoAgrupado(409, 'Las asignaciones de un pago agrupado no pueden editarse individualmente');
@@ -1010,6 +1060,24 @@ exports.editarPago = async (req, res) => {
       const validacion = await validarPago({ mensualidad, monto, montoBs, pagoIdExcluir: actual._id,
         actorRol: req.user?.rol, solicitaRevisionRecargo, models: tenantModels, session });
       if (validacion.error) throw errorPagoAgrupado(validacion.error.status, validacion.error.payload.error);
+
+      const estados = await estadosVerificacion([actual], tenantModels, { session, mensualidad });
+      const estabaVerificado = estados.get(String(actual._id)) !== 'pendiente';
+      if (estabaVerificado && req.user?.rol === 'usuario') throw errorPagoAgrupado(409, 'Solo administracion puede editar un pago verificado.');
+      const antes = { referencia: actual.referencia, monto_pagado: actual.monto_pagado,
+        monto_pagado_bs: actual.monto_pagado_bs, fecha_pago: actual.fecha_pago, metodo_pago: actual.metodo_pago };
+      const cambioImporte = Number(actual.monto_pagado) !== validacion.montoARegistrar
+        || Number(actual.monto_pagado_bs || 0) !== Number(montoBs || 0);
+      const fechaAnterior = new Date(actual.fecha_pago);
+      const cambioFecha = !Number.isFinite(fechaAnterior.getTime())
+        || fechaAnterior.toISOString().slice(0, 10) !== String(fecha_pago).slice(0, 10);
+      const cambioMetodo = String(actual.metodo_pago || '') !== String(metodo_pago || '');
+      if (estabaVerificado && (cambioImporte || cambioFecha || cambioMetodo)) {
+        await liberarMovimientoPago(tenantModels, actual._id, req.user.id, 'edicion_pago', session);
+        actual.verificacion_manual = undefined;
+        actual.verificacion_historica = undefined;
+        actual.verificacion_pendiente = true;
+      }
 
       actual.monto_pagado = validacion.montoARegistrar;
       actual.monto_pagado_bs = montoBs;
@@ -1031,9 +1099,19 @@ exports.editarPago = async (req, res) => {
       } else if (eliminar_comprobante === 'true') {
         actual.comprobante_url = null;
       }
+      if (estabaVerificado && String(antes.referencia || '') !== String(actual.referencia || '')) {
+        tenantModels.UniformePedido = getTenantModel(tenantModels.connection, 'UniformePedido');
+        await verificarConfirmacionManual(tenantModels, [actual.toObject()], session);
+        await tenantModels.connection.collection('correcciones_pagos_conciliados').insertOne({
+          pago_id: String(actual._id), mensualidad_id: mensualidad._id, actor: String(req.user.id),
+          fecha: new Date(), antes, referencia_nueva: actual.referencia
+        }, { session });
+      }
       await actual.save(session ? { session } : undefined);
-      const resumen = await recalcularMensualidad(mensualidad, req.user?.rol, mensualidad.estatus, tenantModels, { session });
+      const resumen = await recalcularMensualidad(mensualidad, req.user?.rol, mensualidad.estatus, tenantModels,
+        { session, revertirCreditoConsumido: true });
       await aplicarCreditoMesesPosteriores(mensualidad, tenantModels, session, req.user);
+      await sincronizarCreditoAlumno(mensualidad.id_alumno?._id || mensualidad.id_alumno, tenantModels, { session });
       return { ...resumen, pago: actual };
     }, { obligatoria: true });
     guardado = true;
@@ -1060,10 +1138,12 @@ exports.eliminarPagoAgrupado = async (req, res) => {
   try {
     const models = await getTenantFinanceModels(req);
     const resultado = await ejecutarConTransaccion(models.PagoAgrupado, async (session) => {
+      await serializarConfirmacion(models.connection, session);
       const grupo = await aplicarSession(models.PagoAgrupado.findById(req.params.id), session);
       if (!grupo) throw errorPagoAgrupado(404, 'Pago agrupado no encontrado.');
       await validarPropietarioPagoAgrupado(req, grupo, models, session);
-      if (grupo.estado !== 'En revision') throw errorPagoAgrupado(409, 'Solo se pueden eliminar pagos agrupados en revision.');
+      if (!['En revision', 'Conciliado'].includes(grupo.estado)) throw errorPagoAgrupado(409, 'Este pago agrupado no se puede eliminar.');
+      if (grupo.estado === 'Conciliado' && req.user?.rol === 'usuario') throw errorPagoAgrupado(409, 'Solo administracion puede eliminar un pago agrupado conciliado.');
       if (req.body?.version !== versionPagoAgrupado(grupo)) {
         throw errorPagoAgrupado(409, 'El grupo cambio. Actualiza el detalle antes de eliminarlo.');
       }
@@ -1097,9 +1177,14 @@ exports.eliminarPagoAgrupado = async (req, res) => {
         mensualidades.push(mensualidad);
       }
       if (atletas.size !== grupo.cantidad_atletas) throw errorPagoAgrupado(409, 'Las atletas del grupo no coinciden con sus asignaciones.');
+      await liberarMovimientoPago(models, grupo._id, req.user.id, 'eliminacion_pago_agrupado', session);
+      for (const mensualidad of mensualidades) {
+        await anularReciboMensualidad(models, mensualidad, req.user.id, 'eliminacion_pago_agrupado', session);
+      }
       await aplicarSession(models.PagoDetalle.deleteMany({ id_pago_agrupado: grupo._id }), session);
       for (const mensualidad of mensualidades) {
         await recalcularMensualidad(mensualidad, req.user?.rol, mensualidad.estatus, models, { session, revertirCreditoConsumido: true });
+        await sincronizarCreditoAlumno(mensualidad.id_alumno?._id || mensualidad.id_alumno, models, { session });
       }
       await aplicarSession(models.PagoAgrupado.deleteMany({ _id: grupo._id }), session);
       return { mensualidades_actualizadas: mensualidades.length,
@@ -1124,13 +1209,22 @@ exports.eliminarPago = async (req, res) => {
 
     const comprobanteAnterior = pago.comprobante_url;
     const resultado = await ejecutarConTransaccion(TenantPagoDetalle, async (session) => {
+      await serializarConfirmacion(tenantModels.connection, session);
       const actual = await aplicarSession(TenantPagoDetalle.findById(req.params.id_pago), session);
       if (!actual) throw errorPagoAgrupado(404, 'Pago no encontrado');
       if (actual.id_pago_agrupado) throw errorPagoAgrupado(409, 'Las asignaciones de un pago agrupado no pueden eliminarse individualmente');
       const mensualidad = await aplicarSession(tenantModels.Mensualidad.findById(actual.id_mensualidad).populate('id_alumno'), session);
+      const estados = await estadosVerificacion([actual], tenantModels, { session, mensualidad });
+      if (estados.get(String(actual._id)) !== 'pendiente' && req.user?.rol === 'usuario') {
+        throw errorPagoAgrupado(409, 'Solo administracion puede eliminar un pago verificado.');
+      }
+      await liberarMovimientoPago(tenantModels, actual._id, req.user.id, 'eliminacion_pago', session);
+      await anularReciboMensualidad(tenantModels, mensualidad, req.user.id, 'eliminacion_pago', session);
       await actual.deleteOne({ session });
-      return recalcularMensualidad(mensualidad, req.user?.rol, mensualidad.estatus, tenantModels,
+      const resumen = await recalcularMensualidad(mensualidad, req.user?.rol, mensualidad.estatus, tenantModels,
         { session, revertirCreditoConsumido: true });
+      await sincronizarCreditoAlumno(mensualidad.id_alumno?._id || mensualidad.id_alumno, tenantModels, { session });
+      return resumen;
     }, { obligatoria: true });
     eliminarArchivoComprobante(comprobanteAnterior);
 
@@ -1145,6 +1239,55 @@ exports.eliminarPago = async (req, res) => {
   }
 };
 
+exports.confirmarPagoIndividual = async (req, res) => {
+  let models;
+  try {
+    models = await getTenantFinanceModels(req);
+    models.UniformePedido = getTenantModel(models.connection, 'UniformePedido');
+    const resultado = await ejecutarConTransaccion(models.PagoDetalle, async (session) => {
+      await serializarConfirmacion(models.connection, session);
+      const pago = await aplicarSession(models.PagoDetalle.findById(req.params.id_pago), session);
+      if (!pago) throw errorPagoAgrupado(404, 'Pago no encontrado.');
+      if (pago.id_pago_agrupado) throw errorPagoAgrupado(409, 'El pago agrupado debe confirmarse completo desde su detalle.');
+      if (!req.body?.revision || req.body.revision !== revisionConfirmacionPago(pago)) {
+        throw errorPagoAgrupado(409, 'El pago cambió. Actualiza el detalle antes de confirmarlo.');
+      }
+      const mensualidad = await aplicarSession(models.Mensualidad.findById(pago.id_mensualidad), session);
+      if (!mensualidad) throw errorPagoAgrupado(404, 'Mensualidad no encontrada.');
+      const estado = (await estadosVerificacion([pago], models, { session, mensualidad })).get(String(pago._id));
+      if (estado !== 'pendiente') throw errorPagoAgrupado(409, 'Este pago ya fue verificado. Actualiza el detalle.');
+      await verificarConfirmacionManual(models, [pago.toObject()], session);
+      pago.verificacion_manual = { actor: String(req.user.id), fecha: new Date() };
+      pago.verificacion_pendiente = undefined;
+      await pago.save({ session });
+      const pagos = await aplicarSession(models.PagoDetalle.find({ id_mensualidad: mensualidad._id }), session);
+      const estados = await estadosVerificacion(pagos, models, { session, mensualidad });
+      const pendientes = pagos.some((item) => estados.get(String(item._id)) === 'pendiente');
+      const { totalPagado, cubreEsperadoConTolerancia } = obtenerCoberturaMensualidad(mensualidad.monto_esperado, pagos);
+      mensualidad.pago_en_revision = pendientes;
+      mensualidad.estatus = pendientes ? 'En revision'
+        : (totalPagado <= 0 ? 'Pendiente' : (cubreEsperadoConTolerancia ? 'Pagado' : 'Abono'));
+      await actualizarRevisionCredito(mensualidad, models, { session });
+      if (mensualidad.credito_en_revision > 0) mensualidad.estatus = 'En revision';
+      await guardarMensualidadConRecibo(mensualidad, { session });
+      await sincronizarCreditoAlumno(mensualidad.id_alumno, models, { session });
+      return mensualidad;
+    }, { obligatoria: true });
+    return res.json({ message: 'Pago confirmado manualmente', mensualidad: resultado });
+  } catch (error) {
+    if (error.conflictos) {
+      try {
+        const conflictos = await respuestaConflictoManual(req, models, error.conflictos, error.movimientos);
+        return res.status(error.status).json({ error: error.message, conflictos });
+      } catch (detalleError) {
+        console.error('Error al consultar el conflicto de confirmacion:', detalleError);
+        return res.status(500).json({ error: 'No se pudo consultar el conflicto. No se confirmó el pago.' });
+      }
+    }
+    return res.status(error.status || 500).json({ error: error.message });
+  }
+};
+
 // Consultar pagos por mensualidad
 exports.getPagosPorMensualidad = async (req, res) => {
   try {
@@ -1152,11 +1295,16 @@ exports.getPagosPorMensualidad = async (req, res) => {
     const { PagoDetalle: TenantPagoDetalle, Mensualidad: TenantMensualidad } = tenantModels;
     const [pagos, mensualidad] = await Promise.all([
       TenantPagoDetalle.find({ id_mensualidad: req.params.id_mensualidad }),
-      TenantMensualidad.findById(req.params.id_mensualidad).select('monto_esperado')
+      TenantMensualidad.findById(req.params.id_mensualidad).select('monto_esperado estatus pago_en_revision')
     ]);
 
+    const estados = await estadosVerificacion(pagos, tenantModels, { mensualidad });
     res.json(
-      ordenarPagos(pagos).map((pago) => enriquecerPagoConMontoEsperado(pago, mensualidad))
+      ordenarPagos(pagos).map((pago) => ({
+        ...enriquecerPagoConMontoEsperado(pago, mensualidad),
+        estado_verificacion: estados.get(String(pago._id)),
+        revision_confirmacion: revisionConfirmacionPago(pago)
+      }))
     );
   } catch (err) {
     res.status(500).json({ error: err.message });

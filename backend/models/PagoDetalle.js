@@ -28,6 +28,15 @@ const PagoDetalleSchema = new mongoose.Schema({
   telefono_pago: { type: String, default: '' },
   cedula_titular: { type: String, default: '' },
   comprobante_url: { type: String },
+  verificacion_manual: {
+    type: new mongoose.Schema({
+      actor: { type: String, required: true },
+      fecha: { type: Date, required: true }
+    }, { _id: false }),
+    default: undefined
+  },
+  verificacion_historica: { type: Boolean, default: undefined },
+  verificacion_pendiente: { type: Boolean, default: undefined },
   registrado_por: {
     id_usuario: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     nombre: { type: String, default: '' },

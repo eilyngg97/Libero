@@ -2663,6 +2663,13 @@ exports.getMensualidades = async (req, res) => {
       }
     }
 
+    if (req.query.id_mensualidad) {
+      if (!mongoose.isValidObjectId(req.query.id_mensualidad)) {
+        return res.status(400).json({ error: 'id_mensualidad invalido' });
+      }
+      if (filtro._id) filtro.$and = [{ _id: req.query.id_mensualidad }];
+      else filtro._id = req.query.id_mensualidad;
+    }
     if (req.query.id_alumno) filtro.id_alumno = req.query.id_alumno;
     if (req.query.mes) filtro.mes = Number(req.query.mes);
     if (req.query.anio) filtro.anio = Number(req.query.anio);
@@ -2966,17 +2973,27 @@ exports.confirmarMensualidad = async (req, res) => {
       const actual = await aplicarSession(models.Mensualidad.findById(req.params.id), session);
       if (!actual) throw Object.assign(new Error('Mensualidad no encontrada'), { status: 404 });
       const pagos = await aplicarSession(models.PagoDetalle.find({ id_mensualidad: actual._id })
-        .select('_id id_mensualidad id_pago_agrupado metodo_pago referencia fecha_pago'), session).lean();
+        .select('_id id_mensualidad id_pago_agrupado metodo_pago referencia fecha_pago monto_pagado monto_pagado_bs createdAt'), session).lean();
       const grupos = await aplicarSession(models.PagoAgrupado.find({
         _id: { $in: pagos.map((pago) => pago.id_pago_agrupado).filter(Boolean) }
-      }).select('_id metodo_pago referencia fecha_pago'), session).lean();
+      }).select('_id metodo_pago referencia fecha_pago estado'), session).lean();
       await verificarConfirmacionManual(models, [...pagos.filter((pago) => !pago.id_pago_agrupado), ...grupos], session);
+      if (pagos.some((pago) => pago.id_pago_agrupado)
+        && grupos.some((grupo) => grupo.estado === 'En revision')) {
+        throw Object.assign(new Error('Confirma primero el pago agrupado desde su detalle.'), { status: 409 });
+      }
       await actualizarRevisionCredito(actual, models, { session });
       if (actual.credito_en_revision > 0) {
         throw Object.assign(new Error('El credito aplicado depende de un pago que sigue en revision. Confirma primero el pago de origen.'), { status: 409 });
       }
       actual.pago_en_revision = false;
-      actual.estatus = 'Pagado';
+      const { totalPagado, cubreEsperadoConTolerancia } = obtenerCoberturaMensualidad(actual.monto_esperado, pagos);
+      actual.estatus = Number(actual.monto_esperado) <= 0 || cubreEsperadoConTolerancia
+        ? 'Pagado' : (totalPagado > 0 ? 'Abono' : 'Pendiente');
+      await aplicarSession(models.PagoDetalle.updateMany({
+        _id: { $in: pagos.filter((pago) => !pago.id_pago_agrupado).map((pago) => pago._id) }
+      }, { $set: { verificacion_manual: { actor: String(req.user.id), fecha: new Date() } },
+        $unset: { verificacion_pendiente: 1 } }), session);
       await guardarMensualidadConRecibo(actual, { session });
       await sincronizarCreditoAlumno(actual.id_alumno?._id || actual.id_alumno, models, { session });
       return actual;

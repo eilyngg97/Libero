@@ -225,6 +225,51 @@ describe('getRevisionesRecargo', () => {
     expect(res.status).not.toHaveBeenCalled();
   });
 
+  test('el filtro de mensualidad identifica una cuota sin anular el filtro de revision', async () => {
+    const id = '507f1f77bcf86cd799439011';
+    const find = jest.fn().mockReturnValue(queryPopulate([]));
+    const distinct = jest.fn().mockResolvedValue([id]);
+    getTenantModel.mockImplementation((connection, name) => ({
+      Mensualidad: { find }, PagoDetalle: { distinct }
+    }[name] || {}));
+    const res = { json: jest.fn(), status: jest.fn().mockReturnThis() };
+    await mensualidadController.getMensualidades({
+      tenantId: 'academia-qa', user: { rol: 'admin' },
+      query: { id_mensualidad: id, revision_recargo: 'true' }
+    }, res);
+    expect(find).toHaveBeenCalledWith(expect.objectContaining({
+      _id: { $in: [id] }, $and: [{ _id: id }], recargo_aplicado_usd: { $gt: 0 }
+    }));
+    expect(res.json).toHaveBeenCalledWith([]);
+  });
+
+  test('rechaza un identificador de mensualidad invalido', async () => {
+    const find = jest.fn();
+    getTenantModel.mockImplementation((connection, name) => name === 'Mensualidad' ? { find } : {});
+    const res = { json: jest.fn(), status: jest.fn().mockReturnThis() };
+    await mensualidadController.getMensualidades({
+      tenantId: 'academia-qa', user: { rol: 'admin' }, query: { id_mensualidad: 'invalido' }
+    }, res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(find).not.toHaveBeenCalled();
+  });
+
+  test('el identificador no omite la restriccion de mensualidades propias del usuario', async () => {
+    const id = '507f1f77bcf86cd799439011';
+    const find = jest.fn().mockReturnValue(queryPopulate([]));
+    getTenantModel.mockImplementation((connection, name) => ({
+      Mensualidad: { find },
+      Representante: { find: jest.fn().mockReturnValue(querySelect([])) },
+      Alumno: { find: jest.fn().mockReturnValue(querySelect([{ _id: 'alumno-propio' }])) }
+    }[name] || {}));
+    const res = { json: jest.fn(), status: jest.fn().mockReturnThis() };
+    await mensualidadController.getMensualidades({
+      tenantId: 'academia-qa', user: { rol: 'usuario', id: 'usuario' }, query: { id_mensualidad: id }
+    }, res);
+    expect(find).toHaveBeenCalledWith({ _id: id, id_alumno: { $in: ['alumno-propio'] } });
+    expect(res.json).toHaveBeenCalledWith([]);
+  });
+
   test('expone errores de consulta sin devolver un falso cero de pendientes', async () => {
     getTenantModel.mockImplementation((connection, name) => name === 'PagoDetalle'
       ? { distinct: jest.fn().mockRejectedValue(new Error('Consulta no disponible')) } : {});

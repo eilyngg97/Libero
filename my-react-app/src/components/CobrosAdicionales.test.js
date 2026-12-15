@@ -1068,6 +1068,74 @@ describe('conciliacion de cobros adicionales', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Confirmar Todo' })).toBeDisabled());
   });
 
+  test('muestra pagos del sistema sin coincidencia y oculta movimientos solo del banco', async () => {
+    const data = preview('mensualidades', true);
+    data.summary = { ...data.summary, total_excel: 3, total_sistema_en_revision: 3,
+      sin_coincidencia_excel: 1, sin_coincidencia_sistema: 1 };
+    data.sin_coincidencia_sistema = [{ sistema: { pago_id: 'p3', alumno: 'Sofia QA',
+      referencia: '654321', monto_bs: 500, fecha: '2026-11-10' } }];
+    data.sin_coincidencia_excel = [{ excel: { referencia: '987654321', monto_bs: 700, fecha: '2026-11-10' } }];
+    montar(data);
+    await procesar();
+    expect(screen.getByText('Sofia QA')).toBeInTheDocument();
+    expect(screen.getByText('654321')).toBeInTheDocument();
+    expect(screen.queryByText('987654321')).not.toBeInTheDocument();
+    expect(screen.getByText('SIN MATCH: 1')).toBeInTheDocument();
+    expect(screen.getByText('PARCIAL: 1')).toBeInTheDocument();
+    expect(screen.getByText('TOTAL: 1')).toBeInTheDocument();
+    expect(screen.getByText(/siguen incluidos en el total del archivo/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirmar Todo' })).toBeEnabled();
+  });
+
+  test('si solo hay movimientos bancarios no reportados no muestra filas ni los cuenta como sin match', async () => {
+    const data = preview('mensualidades');
+    data.summary = { total_excel: 1, total_sistema_en_revision: 0, match_total: 0, match_parcial: 0,
+      sin_coincidencia_excel: 1, sin_coincidencia_sistema: 0 };
+    data.match_total = [];
+    data.pago_ids_confirmables = [];
+    data.sin_coincidencia_excel = [{ excel: { referencia: '987654321', monto_bs: 700, fecha: '2026-11-10' } }];
+    montar(data);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Banco', exact: true })).toHaveTextContent('0102'));
+    fireEvent.change(screen.getByLabelText('Archivo de conciliacion'), { target: { files: [new File(['Referencia;Monto;Fecha'], 'banco.txt', { type: 'text/plain' })] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Procesar conciliacion' }));
+    expect(await screen.findByText('No hay filas para mostrar.')).toBeInTheDocument();
+    expect(screen.getByText('SIN MATCH: 0')).toBeInTheDocument();
+    expect(screen.queryByText('987654321')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirmar Todo' })).toBeDisabled();
+  });
+
+  test('el bloqueo de mensualidad ofrece acceso a la cuota exacta', async () => {
+    montar(preview('mensualidades'));
+    window.fetch.mockImplementation(async (url) => {
+      if (url.includes('/configuracion/pagos')) return json({ pagos: { pago_movil: { codigo_banco: '0102' } } });
+      if (url.includes('/confirmar-match-total')) return json({
+        error: 'Pagos pendientes', codigo: 'MENSUALIDAD_PAGOS_PENDIENTES',
+        detalle: { mensualidad_id: 'mensualidad-123', alumno: 'Ana QA', mes: 12, anio: 2026,
+          pagos_pendientes: [{ pago_id: 'p2', referencia: '023989', monto_bs: 9166.48, fecha: '2026-12-02' }] }
+      }, false);
+      return json(preview('mensualidades'));
+    });
+    await procesar();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar Todo' }));
+    const enlace = await screen.findByRole('link', { name: 'Ver mensualidad' });
+    expect(enlace).toHaveAttribute('href', '/mensualidades?id_mensualidad=mensualidad-123');
+    expect(enlace).not.toHaveAttribute('target', '_blank');
+    expect(screen.getByText('Esta mensualidad tiene varios pagos registrados y aún falta conciliar uno o más de ellos.')).toBeInTheDocument();
+  });
+
+  test('una coincidencia permite abrir su mensualidad en la misma pestaña', async () => {
+    const data = preview('mensualidades');
+    data.match_total[0].sistema.mensualidad_id = 'mensualidad-123';
+    montar(data);
+    await procesar();
+    const enlaces = screen.getAllByRole('link', { name: 'Ver mensualidad' });
+    expect(enlaces.length).toBeGreaterThan(0);
+    enlaces.forEach((enlace) => {
+      expect(enlace).toHaveAttribute('href', '/mensualidades?id_mensualidad=mensualidad-123');
+      expect(enlace).not.toHaveAttribute('target', '_blank');
+    });
+  });
+
   test('parciales exigen seleccion y confirmacion explicitas sin incluir otras filas', async () => {
     montar(preview('campanias', true)); seleccionar('Cobros adicionales'); await procesar();
     expect(window.fetch.mock.calls.some(([url]) => url.includes('/confirmar-match-total'))).toBe(false);

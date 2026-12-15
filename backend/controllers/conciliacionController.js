@@ -17,6 +17,7 @@ const { resolveRequestTenantId } = require('../services/tenantFallbackService');
 const { identificarMovimiento, revisionRegistro, crearPrueba, verificarPrueba, errorConciliacion } = require('../services/conciliacionMovimiento');
 const { pagosConfirmados, serializarConfirmacion, verificarConfirmacionManual } = require('../services/conciliacionHistorial');
 const { detallesConflictosExternos, respuestaConflictoManual } = require('../services/conciliacionConflictos');
+const { estadosVerificacion } = require('../services/verificacionPagoMensualidad');
 
 function grupoModificado() {
   const error = new Error('El pago agrupado cambio. Actualiza la vista antes de continuar.');
@@ -769,9 +770,10 @@ exports.previsualizarConciliacion = async (req, res) => {
           { id_pago_agrupado: null },
           { id_pago_agrupado: { $exists: false } }
         ]
-      }).select('_id id_mensualidad referencia telefono_pago cedula_titular monto_pagado monto_pagado_bs monto_original_usd monto_original_bs monto_esperado_bs monto_esperado_usd fecha_pago updatedAt');
+      }).select('_id id_mensualidad referencia telefono_pago cedula_titular monto_pagado monto_pagado_bs monto_original_usd monto_original_bs monto_esperado_bs monto_esperado_usd fecha_pago updatedAt verificacion_manual verificacion_historica verificacion_pendiente');
 
-      sistemaRows = pagosSistema.map((pago) => {
+      const estados = await estadosVerificacion(pagosSistema, tenantModels, { mensualidades: mensualidadMap });
+      sistemaRows = pagosSistema.filter((pago) => estados.get(String(pago._id)) === 'pendiente').map((pago) => {
         const mensualidad = mensualidadMap.get(String(pago.id_mensualidad));
         const alumnoNombre = mensualidad?.id_alumno
           ? `${mensualidad.id_alumno.nombres || ''} ${mensualidad.id_alumno.apellidos || ''}`.trim()
@@ -1461,6 +1463,7 @@ exports.confirmarMatchTotal = async (req, res) => {
           throw grupoModificado();
         }
         grupo.estado = 'Conciliado';
+        grupo.verificacion_manual = !MovimientoConciliado;
         grupo.conciliado_por = req.user?.id;
         grupo.conciliado_en = new Date();
         grupo.increment();
@@ -1472,6 +1475,14 @@ exports.confirmarMatchTotal = async (req, res) => {
       if (pagosIndividuales.length !== idsIndividuales.length || (MovimientoConciliado
         && pagosIndividuales.some((pago) => revisionDocumento(pago, pago.monto_pagado_bs) !== revisionEsperada(pago._id)))) {
         throw errorConciliacion('Un pago cambio. Procesa nuevamente el archivo.');
+      }
+      if (!MovimientoConciliado && pagosIndividuales.length) {
+        await verificarConfirmacionManual(tenantModels, pagosIndividuales, session);
+        for (const pago of pagosIndividuales) {
+          pago.verificacion_manual = { actor: String(req.user.id), fecha: new Date() };
+          pago.verificacion_pendiente = undefined;
+          await pago.save({ session });
+        }
       }
       const detallesAgrupados = pagosAgrupados.length
         ? await aplicarSession(TenantPagoDetalle.find({ id_pago_agrupado: { $in: pagosAgrupados.map((pago) => pago._id) } })
@@ -1500,22 +1511,13 @@ exports.confirmarMatchTotal = async (req, res) => {
         const tieneCredito = mensualidad.credito_aplicado > 0 || mensualidad.saldo_a_favor_generado > 0;
         if (tieneCredito && !session) throw Object.assign(new Error('Confirmar saldo a favor requiere una transaccion.'), { status: 503 });
         const pagosMensualidad = await aplicarSession(TenantPagoDetalle.find({ id_mensualidad: mensualidad._id })
-          .select('id_pago_agrupado monto_pagado monto_pagado_bs fecha_pago createdAt'), session);
-        if (MovimientoConciliado) {
-          const otros = [...new Set(pagosMensualidad.map((pago) => String(pago.id_pago_agrupado || pago._id))
-            .filter((id) => !pagoIds.includes(id)))];
-          if (otros.length) {
-            const conciliados = await aplicarSession(MovimientoConciliado.find({
-              tipo_conciliacion: tipoConciliacion, pago_id: { $in: otros }
-            }).select('pago_id'), session).lean();
-            if (otros.some((id) => !conciliados.some((movimiento) => movimiento.pago_id === id))) {
-              throw errorConciliacion('La mensualidad tiene otros pagos sin conciliacion comprobable. Revisalos antes de continuar.');
-            }
-          }
-        }
+          .select('id_pago_agrupado monto_pagado monto_pagado_bs fecha_pago createdAt verificacion_manual verificacion_historica verificacion_pendiente'), session);
+        const estados = await estadosVerificacion(pagosMensualidad, tenantModels, { session, mensualidad });
+        const pendientes = pagosMensualidad.some((pago) => estados.get(String(pago._id)) === 'pendiente');
         const { totalPagado, cubreEsperadoConTolerancia } = obtenerCoberturaMensualidad(mensualidad.monto_esperado, pagosMensualidad);
-        mensualidad.pago_en_revision = false;
-        mensualidad.estatus = totalPagado <= 0 ? 'Pendiente' : (cubreEsperadoConTolerancia ? 'Pagado' : 'Abono');
+        mensualidad.pago_en_revision = pendientes;
+        mensualidad.estatus = pendientes ? 'En revision'
+          : (totalPagado <= 0 ? 'Pendiente' : (cubreEsperadoConTolerancia ? 'Pagado' : 'Abono'));
         await actualizarRevisionCredito(mensualidad, tenantModels, { session });
         if (mensualidad.credito_en_revision > 0) mensualidad.estatus = 'En revision';
         await guardarMensualidadConRecibo(mensualidad, { session });

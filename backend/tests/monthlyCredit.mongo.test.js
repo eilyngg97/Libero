@@ -732,10 +732,25 @@ suite('credito mensual con transacciones Mongo reales en base temporal', () => {
     expect(bloqueada.status).toHaveBeenCalledWith(409);
     const res = respuesta();
     if (via === 'manual') {
-      await mensualidades.confirmarMensualidad({ tenantId: 'qa-credit', params: { id: String(origen._id) } }, res);
+      await mensualidades.confirmarMensualidad({ tenantId: 'qa-credit', user: { id: 'qa', rol: 'admin' },
+        params: { id: String(origen._id) } }, res);
     } else {
       await confirmarConciliacion(pago, res);
     }
+    expect(res.status).not.toHaveBeenCalled();
+    expect(await models.Mensualidad.findById(noviembre._id)).toMatchObject({ estatus: 'Pagado', credito_en_revision: 0 });
+    expect((await models.Alumno.findById(alumno._id)).saldo_a_favor_mensualidades).toBe(16);
+  });
+
+  test('confirmar un pago individual libera el credito provisional en cuotas posteriores', async () => {
+    const { alumno, origen, pago } = await prepararExcedenteProvisional();
+    const noviembre = await generarNoviembre(alumno);
+    const listado = respuesta();
+    await controller.getPagosPorMensualidad({ tenantId: 'qa-credit', params: { id_mensualidad: String(origen._id) } }, listado);
+    const revision = listado.json.mock.calls[0][0].find((item) => String(item._id) === String(pago._id)).revision_confirmacion;
+    const res = respuesta();
+    await controller.confirmarPagoIndividual({ tenantId: 'qa-credit', user: { id: 'qa', rol: 'admin' },
+      params: { id_pago: String(pago._id) }, body: { revision } }, res);
     expect(res.status).not.toHaveBeenCalled();
     expect(await models.Mensualidad.findById(noviembre._id)).toMatchObject({ estatus: 'Pagado', credito_en_revision: 0 });
     expect((await models.Alumno.findById(alumno._id)).saldo_a_favor_mensualidades).toBe(16);

@@ -87,7 +87,7 @@ beforeEach(() => {
       m2: { _id: 'm2', id_alumno: alumno('a2'), monto_esperado: 14, estatus: 'En revision', saldo_a_favor_generado: 0, updatedAt: fechaOriginal }
     },
     Alumno: { a1: alumno('a1'), a2: alumno('a2') },
-    Representante: {}, TenantConfig: {}, UniformePedido: {}, PagoCampania: {}
+    Representante: {}, TenantConfig: {}, UniformePedido: {}, PagoCampania: {}, MovimientoConciliado: {}
   };
   models = Object.fromEntries(Object.keys(datos).map((nombre) => [nombre, {
     findById: jest.fn((id) => consulta(nombre, (store) => store[id])),
@@ -122,11 +122,13 @@ beforeEach(() => {
     };
     return session;
   }), db: { admin: () => ({ command: jest.fn().mockResolvedValue({ setName: 'test' }) }) } };
-  models.MovimientoConciliado = {
-    init: jest.fn().mockResolvedValue(undefined),
-    find: jest.fn(() => ({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]) })),
-    create: jest.fn().mockResolvedValue([])
-  };
+  models.MovimientoConciliado.init = jest.fn().mockResolvedValue(undefined);
+  models.MovimientoConciliado.find = jest.fn((filter) => consulta('MovimientoConciliado', (store) =>
+    Object.values(store).filter((value) => filter.$or
+      ? filter.$or.some((condicion) => Object.entries(condicion).some(([key, esperado]) =>
+        esperado.$in.some((id) => (Array.isArray(value[key]) ? value[key] : [value[key]]).includes(id))))
+      : Object.entries(filter).every(([key, esperado]) => esperado?.$in
+        ? esperado.$in.includes(value[key]) : value[key] === esperado))));
   getTenantModel.mockImplementation((connection, nombre) => models[nombre]);
 });
 
@@ -268,7 +270,7 @@ test('elimina el grupo completo y recalcula ambas atletas conservando pagos ajen
   expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ mensualidades_actualizadas: 2 }));
   expect(datos.PagoAgrupado).toEqual({});
   expect(Object.keys(datos.PagoDetalle)).toEqual(['otro']);
-  expect(datos.Mensualidad.m1.estatus).toBe('Abono');
+  expect(datos.Mensualidad.m1.estatus).toBe('En revision');
   expect(datos.Mensualidad.m2.estatus).toBe('Pendiente');
   expect((await eliminarGrupo()).status).toHaveBeenCalledWith(404);
 });
@@ -285,7 +287,7 @@ test('eliminar revierte los excedentes de todas las atletas', async () => {
   expect(datos.Alumno.a2.saldo_a_favor_mensualidades).toBe(0);
 });
 
-test.each(['fallo segunda atleta', 'saldo consumido', 'grupo conciliado', 'version grupo', 'version mensualidad', 'asignacion faltante', 'sin permiso', 'sin transacciones'])('no elimina nada ante %s', async (caso) => {
+test.each(['fallo segunda atleta', 'saldo consumido', 'version grupo', 'version mensualidad', 'asignacion faltante', 'sin permiso', 'sin transacciones'])('no elimina nada ante %s', async (caso) => {
   let body = {};
   let usuario;
   if (caso === 'fallo segunda atleta') falloGuardado = 'm2';
@@ -293,7 +295,6 @@ test.each(['fallo segunda atleta', 'saldo consumido', 'grupo conciliado', 'versi
     datos.Mensualidad.m2.saldo_a_favor_generado = 4;
     datos.Alumno.a2.saldo_a_favor_mensualidades = 0;
   }
-  if (caso === 'grupo conciliado') datos.PagoAgrupado.g1.estado = 'Conciliado';
   if (caso === 'version grupo') body = { version: 'antigua' };
   if (caso === 'version mensualidad') datos.Mensualidad.m2.__v = 1;
   if (caso === 'asignacion faltante') delete datos.PagoDetalle.p2;
@@ -451,12 +452,11 @@ test('edicion sin transacciones no guarda cambios', async () => {
   expect(datos).toEqual(originales);
 });
 
-test('reducir un excedente ya consumido no guarda parcialmente el pago', async () => {
+test('reducir un excedente ya consumido revierte el credito aplicado', async () => {
   prepararEdicionSeptiembre();
   await editarSeptiembre();
-  const originales = copiar(datos);
-  expect((await editarSeptiembre(24)).status).toHaveBeenCalledWith(500);
-  expect(datos).toEqual(originales);
+  expect((await editarSeptiembre(24)).status).not.toHaveBeenCalled();
+  expect(datos.Mensualidad.oct).toMatchObject({ monto_esperado: 20, credito_aplicado: 0 });
 });
 
 function prepararOctubreConCredito() {
@@ -1021,7 +1021,7 @@ test.each([
   expect(datos).toEqual(originales);
 });
 
-test.each(['Conciliado', 'Rechazado', 'Anulado'])('no modifica un grupo %s', async (estado) => {
+test.each(['Rechazado', 'Anulado'])('no modifica un grupo %s', async (estado) => {
   datos.PagoAgrupado.g1.estado = estado;
   const originales = copiar(datos);
   expect((await editar()).status).toHaveBeenCalledWith(409);

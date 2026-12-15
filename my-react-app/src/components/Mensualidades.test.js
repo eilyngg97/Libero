@@ -12,7 +12,8 @@ const render = (component, entry = '/mensualidades') => renderComponent(
   </MemoryRouter>
 );
 
-jest.mock('../context/SedeContext', () => ({ useSede: () => ({ sedeSeleccionada: null }) }));
+let mockSedeSeleccionada = null;
+jest.mock('../context/SedeContext', () => ({ useSede: () => ({ sedeSeleccionada: mockSedeSeleccionada }) }));
 jest.mock('../context/DolarContext', () => ({ useDolar: () => ({ dolar: { promedio: 872.39, moneda: 'USD' } }) }));
 jest.mock('../utils/permissions', () => ({ hasPermission: jest.fn(() => true) }));
 jest.mock('../utils/exportExcel', () => ({ exportToExcel: jest.fn() }));
@@ -27,6 +28,7 @@ let segundaVersion;
 let estadoGrupo;
 
 beforeEach(() => {
+  mockSedeSeleccionada = null;
   obtenerTasaOficialPorFecha.mockReset().mockResolvedValue(872.39);
   hasPermission.mockImplementation(() => true);
   transacciones = true;
@@ -144,7 +146,7 @@ test.each([false, true])('muestra en la confirmacion los pagos en conflicto (agr
   ));
   render(<Mensualidades />);
   fireEvent.click(await screen.findByRole('button', { name: 'Ver detalle' }));
-  fireEvent.click(await screen.findByRole('button', { name: esAgrupado ? 'Confirmar pago agrupado' : 'Confirmar', exact: true }));
+  fireEvent.click(await screen.findByRole('button', { name: esAgrupado ? 'Confirmar pago agrupado' : 'Confirmar mensualidad', exact: true }));
   fireEvent.click(screen.getByRole('button', { name: 'Si, confirmar' }));
   const alerta = (await screen.findByText(/Ángel Atleta/)).closest('[role="alert"]');
   expect(alerta).toHaveTextContent('Ángel Atleta');
@@ -260,6 +262,39 @@ test('sin permiso de consulta no ofrece reporte de pagos', async () => {
   render(<Mensualidades />);
   await screen.findByRole('button', { name: 'Ver detalle' });
   expect(screen.queryByRole('button', { name: 'Reporte de pagos', exact: true })).not.toBeInTheDocument();
+});
+
+test('abre por identificador el detalle de una mensualidad de otro periodo', async () => {
+  mockSedeSeleccionada = { _id: 'otra-sede' };
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options) => url.includes('/api/mensualidades') && !options?.method
+    ? { ok: true, json: async () => [
+      { _id: 'm1', id_alumno: { _id: 'a1', nombres: 'Ana', apellidos: 'Raga' },
+        mes: 2, anio: 2020, monto_esperado: 14, estatus: 'En revision' },
+      { _id: 'm2', id_alumno: { _id: 'a2', nombres: 'Otra', apellidos: 'Persona' },
+        mes: 2, anio: 2020, monto_esperado: 14, estatus: 'En revision' }
+    ] } : original(url, options));
+  render(<Mensualidades />, '/mensualidades?id_mensualidad=m1');
+  await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(
+    expect.stringMatching(/\/api\/pagos\/m1$/), expect.any(Object)));
+  expect(await screen.findByText(/Detalle del pago -/)).toBeInTheDocument();
+  expect(screen.getByText(/Mostrando la mensualidad solicitada/)).toBeInTheDocument();
+  expect(screen.queryByText('Otra')).not.toBeInTheDocument();
+  const [url] = global.fetch.mock.calls.find(([ruta]) => ruta.includes('/api/mensualidades'));
+  expect(new URL(url, 'http://localhost').searchParams.get('id_mensualidad')).toBe('m1');
+  expect(new URL(url, 'http://localhost').searchParams.has('mes')).toBe(false);
+  expect(new URL(url, 'http://localhost').searchParams.has('id_sede')).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: /Cerrar detalle/i }));
+  await waitFor(() => expect(screen.queryByText(/Detalle del pago -/)).not.toBeInTheDocument());
+});
+
+test('avisa cuando la mensualidad solicitada ya no existe', async () => {
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options) => url.includes('/api/mensualidades') && !options?.method
+    ? { ok: true, json: async () => [] } : original(url, options));
+  render(<Mensualidades />, '/mensualidades?id_mensualidad=m1');
+  expect(await screen.findByText(/No se encontró la mensualidad solicitada/)).toBeInTheDocument();
+  expect(global.fetch.mock.calls.some(([url]) => url.includes('/api/pagos/m1'))).toBe(false);
 });
 
 test('desde billeteras filtra al alumno exacto y todos los meses, y permite limpiar la seleccion', async () => {
@@ -742,13 +777,117 @@ test.each(['sin transacciones', 'sin version'])('no elimina grupo %s ni ofrece r
   expect(global.fetch.mock.calls.some(([, opciones]) => opciones?.method === 'DELETE')).toBe(false);
 });
 
-test('grupo conciliado no ofrece eliminacion ni arriba ni en historial', async () => {
+test('admin puede eliminar un grupo conciliado desde el detalle y el historial', async () => {
   estadoGrupo = 'Conciliado';
   render(<Mensualidades />);
   fireEvent.click(await screen.findByRole('button', { name: 'Ver detalle' }));
   await screen.findByText('Último Pago Registrado');
-  expect(screen.queryByRole('button', { name: 'Eliminar pago agrupado' })).not.toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Eliminar grupo desde historial' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Eliminar pago agrupado' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Eliminar grupo desde historial' })).toBeInTheDocument();
+});
+
+test('el historial muestra el estado individual de cada pago', async () => {
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options) => {
+    if (url.includes('/api/pagos/m1')) return { ok: true, json: async () => [
+      { _id: 'p1', metodo_pago: 'Pago movil', monto_pagado: 10, estado_verificacion: 'conciliado' },
+      { _id: 'p2', metodo_pago: 'Transferencia', monto_pagado: 4, estado_verificacion: 'pendiente' }
+    ] };
+    return original(url, options);
+  });
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Ver detalle' }));
+  expect(await screen.findByText('Conciliado')).toBeInTheDocument();
+  expect(screen.getByText('Pendiente de verificación')).toBeInTheDocument();
+});
+
+test('confirma manualmente solo el pago seleccionado y actualiza el historial', async () => {
+  agrupado = false;
+  const original = global.fetch.getMockImplementation();
+  let confirmado = false;
+  global.fetch.mockImplementation(async (url, options = {}) => {
+    if (url.endsWith('/api/pagos/p1/confirmar')) {
+      confirmado = true;
+      return { ok: true, json: async () => ({ mensualidad: { _id: 'm1', estatus: 'En revision' } }) };
+    }
+    if (url.includes('/api/pagos/m1')) return { ok: true, json: async () => [
+      { _id: 'p1', metodo_pago: 'Pago movil', referencia: '262626', monto_pagado: 10,
+        estado_verificacion: confirmado ? 'confirmado_manual' : 'pendiente', revision_confirmacion: 'revision-p1' },
+      { _id: 'p2', metodo_pago: 'Transferencia', referencia: '999999', monto_pagado: 4,
+        estado_verificacion: 'pendiente', revision_confirmacion: 'revision-p2' }
+    ] };
+    return original(url, options);
+  });
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Ver detalle' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirmar pago #1' }));
+  const dialogo = screen.getByRole('dialog', { name: 'Confirmar pago individual' });
+  expect(dialogo).toHaveTextContent('Método: Pago movil');
+  expect(dialogo).toHaveTextContent('Referencia: 262626');
+  expect(dialogo).toHaveTextContent('$10.00 USD');
+  expect(dialogo).toHaveTextContent('Los demás pagos pendientes no se confirmarán');
+  fireEvent.click(within(dialogo).getByRole('button', { name: 'Confirmar manualmente' }));
+  expect(await screen.findByText('Confirmado manualmente')).toBeInTheDocument();
+  expect(screen.getByText('Pendiente de verificación')).toBeInTheDocument();
+  const [url, options] = global.fetch.mock.calls.find(([ruta]) => ruta.endsWith('/api/pagos/p1/confirmar'));
+  expect(url).toContain('/api/pagos/p1/confirmar');
+  expect(JSON.parse(options.body)).toEqual({ revision: 'revision-p1' });
+});
+
+test('cancelar la confirmacion individual no confirma el pago', async () => {
+  agrupado = false;
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options) => url.includes('/api/pagos/m1')
+    ? { ok: true, json: async () => [{ _id: 'p1', metodo_pago: 'Pago movil', referencia: '262626',
+      monto_pagado: 10, estado_verificacion: 'pendiente', revision_confirmacion: 'revision-p1' }] }
+    : original(url, options));
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Ver detalle' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirmar pago #1' }));
+  fireEvent.click(within(screen.getByRole('dialog', { name: 'Confirmar pago individual' })).getByRole('button', { name: 'Cancelar' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Confirmar pago individual' })).not.toBeInTheDocument());
+  expect(global.fetch.mock.calls.some(([url]) => url.endsWith('/api/pagos/p1/confirmar'))).toBe(false);
+  expect(screen.getByText('Pendiente de verificación')).toBeInTheDocument();
+});
+
+test.each([true, false])('no ofrece confirmacion individual para grupos y respeta permisos (gestion=%s)', async (permisoGestion) => {
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options) => url.includes('/api/pagos/m1')
+    ? { ok: true, json: async () => [
+      { _id: 'p1', id_pago_agrupado: 'g1', metodo_pago: 'Pago movil', monto_pagado: 10, estado_verificacion: 'pendiente' },
+      { _id: 'p2', metodo_pago: 'Pago movil', monto_pagado: 4, estado_verificacion: 'pendiente' }
+    ] } : original(url, options));
+  hasPermission.mockImplementation((permiso) => permiso !== 'mensualidades.manage' || permisoGestion);
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Ver detalle' }));
+  await screen.findAllByText('Pendiente de verificación');
+  expect(screen.queryByRole('button', { name: 'Confirmar pago #1' })).not.toBeInTheDocument();
+  if (permisoGestion) expect(screen.getByRole('button', { name: 'Confirmar pago #2' })).toBeInTheDocument();
+  else expect(screen.queryByRole('button', { name: /Confirmar pago #/ })).not.toBeInTheDocument();
+});
+
+test('mantiene el dialogo abierto e informa conflictos al confirmar un pago individual', async () => {
+  agrupado = false;
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options) => {
+    if (url.endsWith('/api/pagos/p1/confirmar')) return { ok: false, json: async () => ({
+      error: 'La referencia coincide con otro pago.', conflictos: [{ alumno: 'Ángel Atleta', contexto: 'Mensualidad' }]
+    }) };
+    if (url.includes('/api/pagos/m1')) return { ok: true, json: async () => [
+      { _id: 'p1', metodo_pago: 'Pago movil', referencia: '262626', monto_pagado: 10,
+        estado_verificacion: 'pendiente', revision_confirmacion: 'revision-p1' }
+    ] };
+    return original(url, options);
+  });
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Ver detalle' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirmar pago #1' }));
+  const dialogo = screen.getByRole('dialog', { name: 'Confirmar pago individual' });
+  fireEvent.click(within(dialogo).getByRole('button', { name: 'Confirmar manualmente' }));
+  const alerta = (await within(dialogo).findByText('La referencia coincide con otro pago.')).closest('[role="alert"]');
+  expect(alerta).toHaveTextContent('La referencia coincide con otro pago.');
+  expect(alerta).toHaveTextContent('Ángel Atleta');
+  expect(within(dialogo).getByRole('button', { name: 'Confirmar manualmente' })).toBeEnabled();
 });
 
 test('sin permiso de gestion no ofrece eliminacion del grupo en ninguna ubicacion', async () => {
