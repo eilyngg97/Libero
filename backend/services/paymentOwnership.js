@@ -7,4 +7,10 @@ async function userRepresentsAlumno(userId, alumno, RepresentanteModel, session)
   return Boolean(representante?.usuario && String(representante.usuario) === String(userId));
 }
 
-module.exports = { userRepresentsAlumno };
+async function userOwnsAlumno(userId, alumno, RepresentanteModel, session) {
+  if (!userId || !alumno) return false;
+  if (alumno.usuario && String(alumno.usuario) === String(userId)) return true;
+  return userRepresentsAlumno(userId, alumno, RepresentanteModel, session);
+}
+
+module.exports = { userOwnsAlumno, userRepresentsAlumno };

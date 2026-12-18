@@ -10,7 +10,7 @@ const { aplicarRecargoMensualidadSegunConfig, prepararRetiroRecargoAgrupado } = 
 const { aplicarSession, ejecutarConTransaccion } = require('../services/financeTransaction');
 const { obtenerTasaPagoPorFecha } = require('../services/paymentExchangeRate');
 const { cotizarCreditosAlumno, aplicarCreditoMensualidad, actualizarRevisionCredito, liberarCreditoOrigen, sincronizarCreditoAlumno } = require('../services/monthlyCredit');
-const { userRepresentsAlumno } = require('../services/paymentOwnership');
+const { userOwnsAlumno, userRepresentsAlumno } = require('../services/paymentOwnership');
 const { guardarMensualidadConRecibo } = require('../services/paymentReceipt');
 const { estadosVerificacion } = require('../services/verificacionPagoMensualidad');
 const { liberarMovimientoPago, anularReciboMensualidad } = require('../services/reversionPagoMensualidad');
@@ -324,6 +324,11 @@ function mensualidadEsAnterior(candidata, seleccionada) {
 async function usuarioPuedePagarMensualidad(req, mensualidad, RepresentanteModel, session) {
   if (req.user?.rol !== 'usuario') return true;
   return userRepresentsAlumno(req.user.id, mensualidad?.id_alumno, RepresentanteModel, session);
+}
+
+async function usuarioPuedePagarMensualidadIndividual(req, mensualidad, RepresentanteModel, session) {
+  if (req.user?.rol !== 'usuario') return true;
+  return userOwnsAlumno(req.user.id, mensualidad?.id_alumno, RepresentanteModel, session);
 }
 
 async function validarPropietarioPagoAgrupado(req, grupo, models, session) {
@@ -919,7 +924,7 @@ exports.registrarPago = async (req, res) => {
       || monto > Number(inicial.monto_esperado);
     const resultado = await ejecutarConTransaccion(tenantModels.PagoAgrupado, async (session) => {
     const mensualidad = session ? await aplicarSession(tenantModels.Mensualidad.findById(id_mensualidad).populate('id_alumno'), session) : inicial;
-    if (!mensualidad || !(await usuarioPuedePagarMensualidad(req, mensualidad, tenantModels.Representante, session))) {
+    if (!mensualidad || !(await usuarioPuedePagarMensualidadIndividual(req, mensualidad, tenantModels.Representante, session))) {
       throw errorPagoAgrupado(403, 'No tienes permiso para esta mensualidad');
     }
     await aplicarRecargoMensualidadSegunConfig(mensualidad, { models: tenantModels, persistir: false });
@@ -999,7 +1004,7 @@ exports.aplicarCreditoSinTransferencia = async (req, res) => {
     const resultado = await ejecutarConTransaccion(models.PagoAgrupado, async (session) => {
       const mensualidad = await aplicarSession(models.Mensualidad.findById(req.body.id_mensualidad).populate('id_alumno'), session);
       if (!mensualidad) throw errorPagoAgrupado(404, 'Mensualidad no encontrada');
-      if (!(await usuarioPuedePagarMensualidad(req, mensualidad, models.Representante, session))) {
+      if (!(await usuarioPuedePagarMensualidadIndividual(req, mensualidad, models.Representante, session))) {
         throw errorPagoAgrupado(403, 'No tienes permiso para esta mensualidad');
       }
       await aplicarRecargoMensualidadSegunConfig(mensualidad, { models, persistir: false });

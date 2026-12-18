@@ -428,6 +428,35 @@ describe('Backend smoke tests', () => {
     })], { session });
   });
 
+  test('POST /api/pagos permite al atleta vinculado registrar su propia mensualidad', async () => {
+    const token = makeToken({ id: 'u1', rol: 'usuario' });
+    const session = { withTransaction: async (operacion) => operacion(), endSession: async () => {} };
+    PagoAgrupado.db = { startSession: async () => session };
+    const mensualidad = {
+      _id: 'm1', monto_esperado: 100, estatus: 'Pendiente',
+      id_alumno: { usuario: 'u1', representante: 'r1', habilitar_pago_cuotas: true },
+      save: jest.fn().mockResolvedValue(true)
+    };
+    Representante.findById.mockReturnValue({ select: jest.fn().mockResolvedValue({ usuario: 'otro' }) });
+    Mensualidad.findById.mockReturnValue({ populate: jest.fn().mockResolvedValue(mensualidad) });
+    PagoDetalle.find.mockResolvedValueOnce([]).mockResolvedValueOnce([{ _id: 'p1', monto_pagado: 100 }]);
+    PagoDetalle.create.mockResolvedValue({ _id: 'p1' });
+
+    const response = await request(app).post('/api/pagos')
+      .set('Authorization', `Bearer ${token}`)
+      .field('id_mensualidad', 'm1')
+      .field('monto_pagado', '100')
+      .field('monto_pagado_bs', '7075')
+      .field('fecha_pago', '2026-03-06')
+      .field('metodo_pago', 'Pago movil')
+      .field('referencia', 'ABC123');
+
+    expect(response.status).toBe(200);
+    expect(PagoDetalle.create).toHaveBeenCalledWith([expect.objectContaining({
+      id_mensualidad: 'm1', verificacion_pendiente: true
+    })], { session });
+  });
+
   test('POST /api/pagos/agrupado registers one transfer for two athletes', async () => {
     const session = {
       withTransaction: jest.fn(async (operacion) => operacion()),
@@ -523,12 +552,12 @@ describe('Backend smoke tests', () => {
     ['get', '/api/pagos/m1', null],
     ['patch', '/api/pagos/p1', { monto_pagado: 20 }],
     ['delete', '/api/pagos/p1', null]
-  ])('HTTP %s %s rechaza usuario directo que no es representante', async (metodo, ruta, body) => {
+  ])('HTTP %s %s rechaza una cuenta sin vinculo con el atleta ni su representante', async (metodo, ruta, body) => {
     const token = makeToken({ id: 'u1', rol: 'usuario', permisos: [] });
     Representante.findById.mockReturnValue({ select: jest.fn().mockResolvedValue({ _id: 'r1', usuario: 'otro' }) });
     Mensualidad.findById.mockReturnValue({ populate: jest.fn().mockResolvedValue({
       _id: 'm1', monto_esperado: 20, estatus: 'Pendiente',
-      id_alumno: { _id: 'a1', usuario: 'u1', representante: 'r1' }
+      id_alumno: { _id: 'a1', usuario: 'otro', representante: 'r1' }
     }) });
     PagoDetalle.findById.mockReturnValue({ select: jest.fn().mockResolvedValue({ _id: 'p1', id_mensualidad: 'm1' }) });
     const llamada = request(app)[metodo](ruta).set('Authorization', `Bearer ${token}`);

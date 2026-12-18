@@ -481,43 +481,64 @@ async function registrarConCredito(agrupado = false, credito = 1.03) {
   return res;
 }
 
-test.each([false, true])('registrar pago no acepta el usuario directo de atletas de otro representante (agrupado=%s)', async (agrupado) => {
+test('registrar pago agrupado no acepta el usuario directo de atletas de otro representante', async () => {
   prepararOctubreConCredito();
   datos.Representante.r1.usuario = 'otro';
   for (const mensualidad of [datos.Mensualidad.oct1, datos.Mensualidad.oct2]) mensualidad.id_alumno.usuario = 'u1';
   const originales = copiar(datos);
 
-  expect((await registrarConCredito(agrupado)).status).toHaveBeenCalledWith(403);
+  expect((await registrarConCredito(true)).status).toHaveBeenCalledWith(403);
   expect(datos).toEqual(originales);
   expect(models.PagoDetalle.create).not.toHaveBeenCalled();
   expect(models.PagoAgrupado.create).not.toHaveBeenCalled();
 });
 
-test('aplicar credito exige ser representante aunque la atleta este vinculada directamente al usuario', async () => {
+test('el usuario directo registra un pago individual aunque el representante sea otra cuenta', async () => {
   prepararOctubreConCredito();
   datos.Representante.r1.usuario = 'otro';
   datos.Mensualidad.oct1.id_alumno.usuario = 'u1';
-  const originales = copiar(datos);
+  const res = await registrarConCredito();
+  expect(res.status).not.toHaveBeenCalled();
+  expect(Object.values(datos.PagoDetalle).filter((pago) => pago.id_mensualidad === 'oct1')).toHaveLength(1);
+  expect(datos.Alumno.a1.saldo_a_favor_mensualidades).toBe(0);
+});
+
+test('el usuario directo aplica credito a su propia mensualidad', async () => {
+  prepararOctubreConCredito();
+  datos.Representante.r1.usuario = 'otro';
+  datos.Mensualidad.oct1.id_alumno.usuario = 'u1';
+  datos.Alumno.a1.saldo_a_favor_mensualidades = 19;
+  datos.Mensualidad.oct1.id_alumno.saldo_a_favor_mensualidades = 19;
   const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
   await controller.aplicarCreditoSinTransferencia({
-    ...solicitud({ id_mensualidad: 'oct1', credito_a_aplicar: 1.03 }), user: { id: 'u1', rol: 'usuario' }
+    ...solicitud({ id_mensualidad: 'oct1', credito_a_aplicar: 19 }), user: { id: 'u1', rol: 'usuario' }
   }, res);
-  expect(res.status).toHaveBeenCalledWith(403);
-  expect(datos).toEqual(originales);
+  expect(res.status).not.toHaveBeenCalled();
+  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ credito_aplicado: 19, restante: 0 }));
+});
+
+test('el pago individual revalida el usuario directo dentro de la transaccion', async () => {
+  prepararOctubreConCredito();
+  datos.Representante.r1.usuario = 'otro';
+  datos.Mensualidad.oct1.id_alumno.usuario = 'u1';
+  antesDeTransaccion = () => { datos.Mensualidad.oct1.id_alumno.usuario = 'otro'; };
+  expect((await registrarConCredito()).status).toHaveBeenCalledWith(403);
+  expect(models.PagoDetalle.create).not.toHaveBeenCalled();
+  expect(datos.Alumno.a1.saldo_a_favor_mensualidades).toBe(1.03);
 });
 
 test.each([
   ['ensureMensualidadOwnershipFromBody', { body: { id_mensualidad: 'm1' } }],
   ['ensureMensualidadOwnershipFromParam', { params: { id_mensualidad: 'm1' } }],
   ['ensurePagoOwnershipFromParam', { params: { id_pago: 'p1' } }]
-])('%s no autoriza pagos por usuario directo de la atleta', async (metodo, datosReq) => {
+])('%s autoriza al usuario directo de la atleta', async (metodo, datosReq) => {
   datos.Representante.r1 = { _id: 'r1', usuario: 'otro' };
   datos.Mensualidad.m1.id_alumno.usuario = 'u1';
   const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
   const next = jest.fn();
   await ownership[metodo]()({ ...datosReq, user: { id: 'u1', rol: 'usuario' } }, res, next);
-  expect(res.status).toHaveBeenCalledWith(403);
-  expect(next).not.toHaveBeenCalled();
+  expect(res.status).not.toHaveBeenCalled();
+  expect(next).toHaveBeenCalledTimes(1);
 });
 
 test.each(['sin representante', 'representante inexistente', 'representante sin usuario', 'usuario sin id'])(
