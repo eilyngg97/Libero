@@ -6,7 +6,8 @@ const { getTenantModel } = require('./services/tenantModelService');
 const { listActiveTenants } = require('./services/tenantResolverService');
 const {
   generarMensualidadesMesCore,
-  actualizarRetrasadosCore
+  actualizarRetrasadosCore,
+  aplicarSaldosPendientesCore
 } = require('./controllers/mensualidadController');
 const { generarReporteConciliacionCore } = require('./controllers/conciliacionController');
 const { app, logWithTime } = require('./app');
@@ -117,6 +118,13 @@ async function runJobForTenants(jobName, worker) {
   return total;
 }
 
+async function actualizarMensualidadesConSaldo(options = {}) {
+  const actualizadas = await actualizarRetrasadosCore(options);
+  const aplicadas = await aplicarSaldosPendientesCore(options);
+  logWithTime(`Cuotas con saldo a favor aplicado automaticamente: ${aplicadas}`);
+  return actualizadas;
+}
+
 async function bootstrap() {
   try {
     const mongoUri = getMongoUri();
@@ -138,9 +146,9 @@ async function bootstrap() {
       try {
         const actualizadas = isMultiTenantModeEnabled()
           ? await runJobForTenants('Catch-up retrasados actualizados', ({ models }) =>
-              actualizarRetrasadosCore({ force: true, models })
+              actualizarMensualidadesConSaldo({ force: true, models })
             )
-          : await actualizarRetrasadosCore({ force: true });
+          : await actualizarMensualidadesConSaldo({ force: true });
         logWithTime(`Catch-up retrasados actualizados: ${actualizadas}`);
       } catch (err) {
         console.error(`[${new Date().toISOString()}] Error en catch-up de retrasados:`, err);
@@ -178,9 +186,9 @@ async function bootstrap() {
         try {
           const actualizadas = isMultiTenantModeEnabled()
             ? await runJobForTenants('Mensualidades actualizadas a Insolvente', ({ models }) =>
-                actualizarRetrasadosCore({ models })
+                actualizarMensualidadesConSaldo({ models })
               )
-            : await actualizarRetrasadosCore();
+            : await actualizarMensualidadesConSaldo();
           logWithTime(`Mensualidades actualizadas a Retrasado: ${actualizadas}`);
         } catch (err) {
           console.error(`[${new Date().toISOString()}] Error al actualizar mensualidades a Retrasado:`, err);

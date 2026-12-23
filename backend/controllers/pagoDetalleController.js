@@ -9,7 +9,7 @@ const { resolveRequestTenantId } = require('../services/tenantFallbackService');
 const { aplicarRecargoMensualidadSegunConfig, prepararRetiroRecargoAgrupado } = require('./mensualidadController');
 const { aplicarSession, ejecutarConTransaccion } = require('../services/financeTransaction');
 const { obtenerTasaPagoPorFecha } = require('../services/paymentExchangeRate');
-const { cotizarCreditosAlumno, aplicarCreditoMensualidad, actualizarRevisionCredito, liberarCreditoOrigen, sincronizarCreditoAlumno } = require('../services/monthlyCredit');
+const { cotizarCreditosAlumno, aplicarCreditoMensualidad, aplicarCreditoPendienteAlumno, actualizarRevisionCredito, liberarCreditoOrigen, sincronizarCreditoAlumno } = require('../services/monthlyCredit');
 const { userOwnsAlumno, userRepresentsAlumno } = require('../services/paymentOwnership');
 const { guardarMensualidadConRecibo } = require('../services/paymentReceipt');
 const { estadosVerificacion } = require('../services/verificacionPagoMensualidad');
@@ -345,17 +345,10 @@ async function cotizarCreditoRegistro(mensualidad, models, session) {
 }
 
 async function aplicarCreditoMesesPosteriores(origen, models, session, actor) {
-  const cotizacion = await cotizarCreditoRegistro(origen, models, session);
-  const posteriores = [...cotizacion.proyecciones.values()].sort((primera, segunda) => Number(primera.anio) - Number(segunda.anio)
-    || Number(primera.mes) - Number(segunda.mes) || String(primera._id).localeCompare(String(segunda._id)));
-  for (const proyeccion of posteriores) {
-    if (proyeccion.credito_a_aplicar <= 0) continue;
-    if (!mensualidadEsAnterior(origen, proyeccion)) break;
-    const mensualidad = await aplicarSession(models.Mensualidad.findById(proyeccion._id).populate('id_alumno'), session);
-    await aplicarRecargoMensualidadSegunConfig(mensualidad, { models, persistir: false });
-    await aplicarCreditoMensualidad(mensualidad, cotizacion, { session, actor });
-    await recalcularMensualidad(mensualidad, actor?.rol, mensualidad.estatus, models, { session });
-  }
+  return aplicarCreditoPendienteAlumno(origen.id_alumno?._id || origen.id_alumno, models, {
+    session, actor, despuesDe: origen,
+    prepararMensualidad: item => aplicarRecargoMensualidadSegunConfig(item, { models, persistir: false })
+  });
 }
 
 function validarCreditoDeclarado(declarado, credito) {
@@ -521,6 +514,11 @@ exports.registrarPagoAgrupado = async (req, res) => {
 
       for (const item of asignacionesCalculadas) {
         await recalcularMensualidad(item.mensualidad, req.user?.rol, item.mensualidad.estatus, models, { session });
+      }
+      for (const item of asignacionesCalculadas) {
+        if (item.mensualidad.saldo_a_favor_generado > 0) {
+          await aplicarCreditoMesesPosteriores(item.mensualidad, models, session, req.user);
+        }
       }
 
       return { cabecera, detalles };
@@ -978,7 +976,7 @@ exports.registrarPago = async (req, res) => {
     else await TenantPagoDetalle.create(datosPago);
 
     const resumen = await recalcularMensualidad(mensualidad, req.user?.rol, mensualidad.estatus, tenantModels, { session });
-    if (esRolAdmin(req.user?.rol) && mensualidad.saldo_a_favor_generado > 0) {
+    if (mensualidad.saldo_a_favor_generado > 0) {
       await aplicarCreditoMesesPosteriores(mensualidad, tenantModels, session, req.user);
     }
     return { ...resumen, credito };
@@ -1275,7 +1273,10 @@ exports.confirmarPagoIndividual = async (req, res) => {
       await actualizarRevisionCredito(mensualidad, models, { session });
       if (mensualidad.credito_en_revision > 0) mensualidad.estatus = 'En revision';
       await guardarMensualidadConRecibo(mensualidad, { session });
-      await sincronizarCreditoAlumno(mensualidad.id_alumno, models, { session });
+      await sincronizarCreditoAlumno(mensualidad.id_alumno, models, {
+        session, aplicarDisponible: true, actor: req.user,
+        prepararMensualidad: item => aplicarRecargoMensualidadSegunConfig(item, { models, persistir: false })
+      });
       return mensualidad;
     }, { obligatoria: true });
     return res.json({ message: 'Pago confirmado manualmente', mensualidad: resultado });

@@ -17,7 +17,8 @@ suite('edicion de reposos con Mongo real en base temporal', () => {
 
   beforeAll(async () => {
     const dbName = `libero_qa_reposo_${Date.now()}_${process.pid}`;
-    connection = await mongoose.createConnection(`mongodb://127.0.0.1:27017/${dbName}?replicaSet=rs0`, {
+    const port = process.env.MONGO_TEST_PORT || '27017';
+    connection = await mongoose.createConnection(`mongodb://127.0.0.1:${port}/${dbName}?replicaSet=rs0`, {
       serverSelectionTimeoutMS: 5000
     }).asPromise();
     models = Object.fromEntries(['Alumno', 'Reposo', 'Mensualidad', 'PagoDetalle', 'TenantConfig', 'Sede',

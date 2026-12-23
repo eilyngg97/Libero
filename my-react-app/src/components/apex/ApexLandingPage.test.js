@@ -109,7 +109,7 @@ test('muestra el testimonio de VILLA SPORT en medio y distingue los ejemplos ant
   expect(section).toHaveAccessibleDescription('Testimonio de VILLA SPORT. Los demás nombres y comentarios son ficticios y se muestran como ejemplo.');
   const cards = within(section).getAllByRole('figure');
   expect(cards).toHaveLength(3);
-  ['Directora de academia', 'Entrenador: EDIXON NELO', 'Representante'].forEach((role, index) => {
+  ['Directora de academia', 'Director de la academia: EDIXON NELO', 'Representante'].forEach((role, index) => {
     expect(within(cards[index]).getByText(role)).toBeVisible();
     expect(cards[index].querySelector('blockquote')).not.toBeEmptyDOMElement();
     expect(cards[index].querySelector('figcaption strong')).not.toBeEmptyDOMElement();
@@ -135,7 +135,7 @@ test('muestra las ocho preguntas con sus respuestas en acordeones', () => {
     ['¿Mis datos están seguros?', 'conexión segura HTTPS.'],
     ['¿Puedo probarlo antes de pagar?', 'Tienes 15 días de prueba'],
     ['¿El sistema calcula automáticamente la tasa oficial del día (BCV)?', 'la tasa oficial del BCV del día, de forma automática.'],
-    ['¿Puedo aplicar descuentos automáticos a hermanos o familias?', 'aplica el descuento que tú definas de forma automática.']
+    ['¿Puedo aplicar descuentos automáticos a hermanos o familias?', 'aplica el monto personalizado que tú definas de forma automática.']
   ];
   expectedContent.forEach(([question, answer], index) => {
     expect(questions[index]).toHaveTextContent(question);

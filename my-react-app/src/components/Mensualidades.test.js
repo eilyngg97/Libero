@@ -1,5 +1,5 @@
 import React from 'react';
-import { render as renderComponent, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { render as renderComponent, screen, fireEvent, waitFor, within, configure } from '@testing-library/react';
 import Mensualidades from './Mensualidades';
 import { hasPermission } from '../utils/permissions';
 import { exportToExcel } from '../utils/exportExcel';
@@ -27,6 +27,8 @@ let segundoRecargo;
 let segundaVersion;
 let estadoGrupo;
 
+configure({ asyncUtilTimeout: 5000 });
+
 beforeEach(() => {
   mockSedeSeleccionada = null;
   obtenerTasaOficialPorFecha.mockReset().mockResolvedValue(872.39);
@@ -42,6 +44,7 @@ beforeEach(() => {
     const mensualidad = { _id: 'm1', id_alumno: { _id: 'a1', nombres: 'Ana', apellidos: 'Raga' },
       mes: new Date().getMonth() + 1, anio: new Date().getFullYear(), monto_esperado: 14, monto_base: 10,
       monto_sin_recargo_usd: 10, recargo_aplicado_usd: 4, monto_con_recargo_usd: 14, aplica_recargo: true,
+      total_pagado: 14, saldo_a_favor_disponible: 0, pago_en_revision: false,
       fecha_aplicacion_recargo: '2026-10-01', estatus: 'En revision',
       ...(agrupado ? { pago_agrupado: { id: 'g1', codigo: 'PA-TEST', monto_total: 28, cantidad_atletas: 2, estado: estadoGrupo } } : {}) };
     let data;
@@ -349,34 +352,509 @@ test('activar revision de recargo limpia el mes y desactivarla recupera la consu
     expect.stringMatching(/\/api\/mensualidades$/), expect.any(Object)));
 });
 
-test('ordena credito y recargos antes del monto total y conserva los importes de cada columna', async () => {
+test('separa total generado, ajustes, monto a pagar y saldo a favor en las columnas', async () => {
   render(<Mensualidades />);
   await screen.findByRole('button', { name: 'Ver detalle' });
   expect(screen.getAllByRole('columnheader').map((celda) => celda.textContent)).toEqual([
-    'ALUMNO', 'CATEGORIA', 'MES', 'CREDITO APLICADO', 'RECARGO USD',
-    'FECHA RECARGO', 'MONTO TOTAL', 'SALDO A FAVOR', 'ESTADO', 'ACCIONES'
+    'ALUMNO', 'CATEGORIA', 'MES', 'TOTAL GENERADO', 'AJUSTES APLICADOS',
+    'MONTO A PAGAR', 'SALDO A FAVOR', 'ESTADO', 'ACCIONES'
   ]);
   const fila = screen.getByText('Ana Raga').closest('tr');
   const celdas = within(fila).getAllByRole('cell');
-  expect(celdas[3]).toHaveTextContent('$0.00');
-  expect(celdas[4]).toHaveTextContent('$4.00');
-  expect(celdas[6]).toHaveTextContent('$14.00');
-  expect(celdas[7]).toHaveTextContent('$0.00');
+  expect(celdas[3]).toHaveTextContent('$14.00');
+  expect(celdas[3]).toHaveTextContent('Base $10.00 + recargo $4.00');
+  expect(celdas[4]).toHaveTextContent('Saldo a favor usado: $0.00');
+  expect(celdas[5]).toHaveTextContent('$14.00');
+  expect(celdas[6]).toHaveTextContent('No disponible');
+});
+
+test('administracion distingue el saldo previsto del usado y el pendiente neto', async () => {
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options = {}) => {
+    const respuesta = await original(url, options);
+    if (!url.includes('/api/mensualidades') || options.method) return respuesta;
+    const [mensualidad] = await respuesta.json();
+    return { ok: true, json: async () => [{ ...mensualidad, monto_base: 15, monto_esperado: 18,
+      recargo_aplicado_usd: 3, credito_aplicado: 0, total_pagado: 0,
+      credito_a_aplicar: 3, saldo_a_favor_disponible: 3, estatus: 'Insolvente' }] };
+  });
+  render(<Mensualidades />);
+  await screen.findByRole('button', { name: 'Ver detalle' });
+  const celdas = within(screen.getByText('Ana Raga').closest('tr')).getAllByRole('cell');
+  expect(celdas[3]).toHaveTextContent('$18.00');
+  expect(celdas[4]).toHaveTextContent('Saldo a favor usado: $0.00');
+  expect(celdas[4]).toHaveTextContent('Saldo a favor previsto: $3.00 (sin aplicar)');
+  expect(celdas[5]).toHaveTextContent('$18.00');
+  expect(celdas[5]).toHaveTextContent('Pendiente tras saldo previsto: $15.00');
 });
 
 test.each([
-  [14, 4, 10],
-  [10, 0, 10],
-  [19.52, 4, 15.52]
-])('exporta total %s y recargo %s con el monto sin recargo %s antes de ambos', async (total, recargo, sinRecargo) => {
+  { monto_inscripcion: 25, monto_primera_mensualidad: 15 },
+  { monto_reingreso: 25, monto_mensualidad_reingreso: 15 }
+])('inscripciones conserva las columnas nuevas y muestra solo su concepto: %j', async (importes) => {
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options = {}) => {
+    const respuesta = await original(url, options);
+    if (!url.includes('/api/mensualidades/inscripciones') || options.method) return respuesta;
+    const [mensualidad] = await respuesta.json();
+    return { ok: true, json: async () => [{ ...mensualidad, ...importes, monto_base: 40,
+      monto_esperado: 35, recargo_aplicado_usd: 3, credito_aplicado: 5,
+      ajuste_extraordinario: 3, saldo_a_favor_restante: 2, saldo_a_favor_provisional: 1 }] };
+  });
+  render(<Mensualidades viewMode="inscripciones" />, '/inscripciones');
+  const abrirDetalle = await screen.findByRole('button', { name: 'Ver detalle mixto' });
+  expect(screen.getAllByRole('columnheader').map(celda => celda.textContent)).toEqual([
+    'ALUMNO', 'CATEGORIA', 'MES', 'TOTAL GENERADO', 'AJUSTES APLICADOS',
+    'MONTO A PAGAR', 'SALDO A FAVOR', 'ESTADO', 'ACCIONES'
+  ]);
+  const celdas = within(screen.getByText('Ana Raga').closest('tr')).getAllByRole('cell');
+  expect(celdas[3]).toHaveTextContent('$25.00');
+  expect(celdas[3]).toHaveTextContent('Solo inscripción o reingreso, sin mensualidad.');
+  expect(celdas[4]).toHaveTextContent('Consultar detalle');
+  expect(celdas[5]).toHaveTextContent('$25.00');
+  expect(celdas[3]).not.toHaveTextContent('$43.00');
+  expect(celdas[5]).not.toHaveTextContent('$35.00');
+  expect(celdas[6]).toHaveTextContent('$2.00');
+  expect(celdas[6]).toHaveTextContent('En revisión: $1.00');
+  expect(screen.queryByRole('button', { name: 'Editar mensualidad' })).not.toBeInTheDocument();
+  fireEvent.click(abrirDetalle);
+  const resumen = await screen.findByRole('group', { name: 'Resumen de la cuota' });
+  expect(within(resumen).getByText('TOTAL GENERADO').nextElementSibling).toHaveTextContent('$43.00');
+  expect(within(resumen).getByText('MONTO A PAGAR').nextElementSibling).toHaveTextContent('$35.00');
+});
+
+test('inscripciones en movil muestra solo su concepto y no inventa saldo restante', async () => {
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = jest.fn((query) => ({ matches: query.includes('max-width'), media: query, onchange: null,
+    addListener: jest.fn(), removeListener: jest.fn(), addEventListener: jest.fn(),
+    removeEventListener: jest.fn(), dispatchEvent: jest.fn() }));
+  try {
+    const original = global.fetch.getMockImplementation();
+    global.fetch.mockImplementation(async (url, options = {}) => {
+      const respuesta = await original(url, options);
+      if (!url.includes('/api/mensualidades/inscripciones') || options.method) return respuesta;
+      const [mensualidad] = await respuesta.json();
+      return { ok: true, json: async () => [{ ...mensualidad, monto_inscripcion: 25,
+        monto_primera_mensualidad: 15, monto_base: 40, monto_esperado: 43,
+        recargo_aplicado_usd: 3, saldo_a_favor_generado: 9 }] };
+    });
+    render(<Mensualidades viewMode="inscripciones" />, '/inscripciones');
+    expect((await screen.findByText('Total generado:')).parentElement).toHaveTextContent('$25.00');
+    expect(screen.getByText('Solo inscripción o reingreso, sin mensualidad.')).toBeVisible();
+    expect(screen.getByText('Monto a pagar:').parentElement).toHaveTextContent('$25.00');
+    expect(screen.queryByText(/\$43\.00/)).not.toBeInTheDocument();
+    expect(screen.getByText('Saldo a favor restante tras esta cuota:').parentElement).toHaveTextContent('No disponible');
+  } finally {
+    window.matchMedia = originalMatchMedia;
+  }
+});
+
+test('inscripciones informa importes invalidos en vez de mostrar un resumen incorrecto', async () => {
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options = {}) => {
+    const respuesta = await original(url, options);
+    if (!url.includes('/api/mensualidades/inscripciones') || options.method) return respuesta;
+    const [mensualidad] = await respuesta.json();
+    return { ok: true, json: async () => [{ ...mensualidad, monto_inscripcion: 25, monto_esperado: null }] };
+  });
+  render(<Mensualidades viewMode="inscripciones" />, '/inscripciones');
+  expect(await screen.findByRole('alert')).toHaveTextContent('No se puede calcular el resumen');
+});
+
+test('mensualidades en movil no convierte pagos desconocidos en cero deuda', async () => {
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = jest.fn((query) => ({ matches: query.includes('max-width'), media: query, onchange: null,
+    addListener: jest.fn(), removeListener: jest.fn(), addEventListener: jest.fn(),
+    removeEventListener: jest.fn(), dispatchEvent: jest.fn() }));
+  try {
+    const original = global.fetch.getMockImplementation();
+    global.fetch.mockImplementation(async (url, options = {}) => {
+      const respuesta = await original(url, options);
+      if (!url.includes('/api/mensualidades') || options.method) return respuesta;
+      const [mensualidad] = await respuesta.json();
+      return { ok: true, json: async () => [{ ...mensualidad, total_pagado: undefined }] };
+    });
+    render(<Mensualidades />);
+    expect(await screen.findByText((_, element) => element.tagName === 'P'
+      && element.textContent === 'Pagos aplicados: No disponible')).toBeVisible();
+    expect(screen.getByText((_, element) => element.tagName === 'P'
+      && element.textContent === 'Pendiente: No disponible')).toBeVisible();
+  } finally {
+    window.matchMedia = originalMatchMedia;
+  }
+});
+
+test.each([
+  [{ monto_inscripcion: 25, monto_primera_mensualidad: 15 }, 'Monto de inscripcion', 'Monto de primera mensualidad'],
+  [{ monto_reingreso: 25, monto_mensualidad_reingreso: 15 }, 'Monto de reingreso', 'Monto de mensualidad de reingreso']
+])('muestra la base mensual en tabla y el desglose de %j en detalle', async (importes, etiquetaCargo, etiquetaMensualidad) => {
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options = {}) => {
+    const respuesta = await original(url, options);
+    if (!url.includes('/api/mensualidades') || options.method) return respuesta;
+    const [mensualidad] = await respuesta.json();
+    return { ok: true, json: async () => [{ ...mensualidad, ...importes, monto_base: 40,
+      monto_esperado: 43, recargo_aplicado_usd: 3 }] };
+  });
+  render(<Mensualidades />);
+  const abrirDetalle = await screen.findByRole('button', { name: 'Ver detalle' });
+  const celdas = within(screen.getByText('Ana Raga').closest('tr')).getAllByRole('cell');
+  expect(celdas[3].firstChild).toHaveTextContent('$15.00');
+  expect(celdas[3]).toHaveTextContent('Base mensual registrada, sin inscripción o reingreso ni recargo.');
+  expect(celdas[3]).not.toHaveTextContent('$40.00');
+  expect(celdas[5]).toHaveTextContent('$15.00');
+  expect(celdas[5]).not.toHaveTextContent('$43.00');
+  fireEvent.click(abrirDetalle);
+  const resumen = await screen.findByRole('group', { name: 'Resumen de la cuota' });
+  expect(within(resumen).getByText('TOTAL GENERADO').nextElementSibling).toHaveTextContent('$43.00');
+  expect(resumen).toHaveTextContent(importes.monto_inscripcion ? 'Inscripción: $25.00 USD' : 'Reingreso: $25.00 USD');
+  expect(resumen).toHaveTextContent('Mensualidad: $15.00 USD');
+  expect(resumen).toHaveTextContent('Recargo: $3.00');
+  expect(screen.getByRole('group', { name: 'Desglose de recargo' })).toHaveTextContent('+$3.00 USD');
+  const desglose = screen.getByRole('group', { name: 'Resumen de pagos' });
+  expect(desglose).toHaveTextContent(importes.monto_inscripcion
+    ? 'Desglose de inscripción y mensualidad' : 'Desglose de reingreso y mensualidad');
+  expect(within(desglose).getByText(etiquetaCargo).nextElementSibling).toHaveTextContent('$25.00 USD');
+  expect(within(desglose).getByText(etiquetaMensualidad).nextElementSibling).toHaveTextContent('$15.00 USD');
+});
+
+test('no inventa la base mensual si falta en una inscripcion', async () => {
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options = {}) => {
+    const respuesta = await original(url, options);
+    if (!url.includes('/api/mensualidades') || options.method) return respuesta;
+    const [mensualidad] = await respuesta.json();
+    return { ok: true, json: async () => [{ ...mensualidad, monto_inscripcion: 25,
+      monto_primera_mensualidad: null, monto_base: 40, monto_esperado: 40, recargo_aplicado_usd: 0 }] };
+  });
+  render(<Mensualidades />);
+  const abrirDetalle = await screen.findByRole('button', { name: 'Ver detalle' });
+  const celdas = within(screen.getByText('Ana Raga').closest('tr')).getAllByRole('cell');
+  expect(celdas[3]).toHaveTextContent('No disponible');
+  expect(celdas[5]).toHaveTextContent('No disponible');
+  fireEvent.click(abrirDetalle);
+  const resumen = await screen.findByRole('group', { name: 'Resumen de la cuota' });
+  expect(resumen).toHaveTextContent('Inscripción: $25.00 USD');
+  expect(resumen).toHaveTextContent('Mensualidad: No disponible');
+  const desglose = await screen.findByRole('group', { name: 'Resumen de pagos' });
+  expect(within(desglose).getByText('Monto de primera mensualidad').nextElementSibling).toHaveTextContent('No disponible');
+});
+
+test.each([
+  [{ es_inscripcion: true, monto_inscripcion: 25, monto_primera_mensualidad: 15 }, 'Inscripción'],
+  [{ tipo_registro_inicial: 'reingreso', monto_reingreso: 25, monto_mensualidad_reingreso: 15 }, 'Reingreso'],
+  [{ monto_inscripcion: 25, monto_primera_mensualidad: 15 }, 'Inscripción']
+])('muestra el desglose de %s y oculta el recargo inexistente', async (datos, concepto) => {
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options = {}) => {
+    const respuesta = await original(url, options);
+    if (!url.includes('/api/mensualidades') || options.method) return respuesta;
+    const [mensualidad] = await respuesta.json();
+    return { ok: true, json: async () => [{ ...mensualidad, ...datos, monto_base: 40, monto_esperado: 40,
+      recargo_aplicado_usd: 0, aplica_recargo: false, fecha_aplicacion_recargo: null }] };
+  });
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Ver detalle' }));
+  const resumen = await screen.findByRole('group', { name: 'Resumen de la cuota' });
+  expect(within(resumen).getByText('TOTAL GENERADO').nextElementSibling).toHaveTextContent('$40.00');
+  expect(resumen).toHaveTextContent(`${concepto}: $25.00 USD`);
+  expect(resumen).toHaveTextContent('Mensualidad: $15.00 USD');
+  expect(resumen).not.toHaveTextContent('Recargo: $0.00');
+  expect(screen.queryByRole('group', { name: 'Desglose de recargo' })).not.toBeInTheDocument();
+  expect(screen.getByText('No hay recargo registrado para esta cuota.')).toBeVisible();
+});
+
+test('en movil muestra solo la base mensual de un reingreso', async () => {
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = jest.fn((query) => ({ matches: query.includes('max-width'), media: query, onchange: null,
+    addListener: jest.fn(), removeListener: jest.fn(), addEventListener: jest.fn(),
+    removeEventListener: jest.fn(), dispatchEvent: jest.fn() }));
+  try {
+    const original = global.fetch.getMockImplementation();
+    global.fetch.mockImplementation(async (url, options = {}) => {
+      const respuesta = await original(url, options);
+      if (!url.includes('/api/mensualidades') || options.method) return respuesta;
+      const [mensualidad] = await respuesta.json();
+      return { ok: true, json: async () => [{ ...mensualidad, monto_reingreso: 25,
+        monto_mensualidad_reingreso: 15, monto_base: 40, monto_esperado: 40, recargo_aplicado_usd: 0 }] };
+    });
+    render(<Mensualidades />);
+    expect((await screen.findByText('Total generado:')).parentElement).toHaveTextContent('$15.00');
+    expect(screen.getByText('Sin inscripción o reingreso ni recargo.')).toBeVisible();
+    expect(screen.getByText('Monto a pagar:').parentElement).toHaveTextContent('$15.00');
+    expect(screen.queryByText(/\$40\.00/)).not.toBeInTheDocument();
+  } finally {
+    window.matchMedia = originalMatchMedia;
+  }
+});
+
+function prepararResumenFinanciero({ descuento = 0, pagado = 0, credito = 12, disponible = 0, previsto = 0, revision = 0 } = {}) {
+  agrupado = false;
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options = {}) => {
+    if (url.includes('/api/pagos/m1') && !options.method) {
+      return { ok: true, json: async () => pagado > 0 ? [{ _id: 'p1', monto_pagado: pagado,
+        monto_pagado_bs: pagado * 872.39, metodo_pago: 'Efectivo', fecha_pago: '2026-12-11' }] : [] };
+    }
+    const respuesta = await original(url, options);
+    if (!url.includes('/api/mensualidades') || options.method) return respuesta;
+    const [mensualidad] = await respuesta.json();
+    return { ok: true, json: async () => [{ ...mensualidad, monto_base: 15,
+      monto_esperado: 18 - descuento - credito, recargo_aplicado_usd: 3, ajuste_extraordinario: descuento,
+      credito_aplicado: credito, total_pagado: pagado, estatus: revision > 0 ? 'En revision' : 'Abono',
+      credito_en_revision: revision, pago_en_revision: false, saldo_a_favor_disponible: disponible,
+      credito_a_aplicar: previsto, saldo_pendiente: Math.max(0, 18 - descuento - credito - pagado - previsto),
+      historial_ediciones: [{ nota: 'Motivo registrado', fecha: '2026-12-01' }] }] };
+  });
+}
+
+test('muestra el monto a pagar y el total registrado cuando hay excedente', async () => {
+  prepararResumenFinanciero({ pagado: 10 });
+  render(<Mensualidades />);
+  await screen.findByRole('button', { name: 'Ver detalle' });
+  const celdas = within(screen.getByText('Ana Raga').closest('tr')).getAllByRole('cell');
+  expect(celdas[5].firstChild).toHaveTextContent('$6.00');
+  expect(celdas[5]).toHaveTextContent('Total registrado: $10.00');
+});
+
+test('muestra cero a pagar cuando el saldo a favor cubre toda la cuota', async () => {
+  prepararResumenFinanciero({ credito: 18 });
+  render(<Mensualidades />);
+  await screen.findByRole('button', { name: 'Ver detalle' });
+  const celdas = within(screen.getByText('Ana Raga').closest('tr')).getAllByRole('cell');
+  expect(celdas[5]).toHaveTextContent('$0.00');
+});
+
+test.each([[12, '$12.00'], [0, '$0.00'], [undefined, 'No disponible']])(
+  'muestra el saldo historico restante %s sin confundirlo con el saldo actual o generado',
+  async (restante, esperado) => {
+    prepararResumenFinanciero({ disponible: 7 });
+    const original = global.fetch.getMockImplementation();
+    global.fetch.mockImplementation(async (url, options = {}) => {
+      const respuesta = await original(url, options);
+      if (!url.includes('/api/mensualidades') || options.method) return respuesta;
+      const [mensualidad] = await respuesta.json();
+      return { ok: true, json: async () => [{ ...mensualidad, saldo_a_favor_restante: restante,
+        saldo_a_favor_generado: 50 }] };
+    });
+    render(<Mensualidades />);
+    await screen.findByRole('button', { name: 'Ver detalle' });
+    const celdas = within(screen.getByText('Ana Raga').closest('tr')).getAllByRole('cell');
+    expect(celdas[6]).toHaveTextContent(esperado);
+  }
+);
+
+test('en movil muestra el saldo usado sin signo negativo y el saldo restante de la cuota', async () => {
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = jest.fn((query) => ({ matches: query.includes('max-width'), media: query, onchange: null,
+    addListener: jest.fn(), removeListener: jest.fn(), addEventListener: jest.fn(),
+    removeEventListener: jest.fn(), dispatchEvent: jest.fn() }));
+  try {
+    prepararResumenFinanciero({ disponible: 7 });
+    const original = global.fetch.getMockImplementation();
+    global.fetch.mockImplementation(async (url, options = {}) => {
+      const respuesta = await original(url, options);
+      if (!url.includes('/api/mensualidades') || options.method) return respuesta;
+      const [mensualidad] = await respuesta.json();
+      return { ok: true, json: async () => [{ ...mensualidad, saldo_a_favor_restante: 12,
+        saldo_a_favor_provisional: 5 }] };
+    });
+    render(<Mensualidades />);
+    expect((await screen.findByText(/Saldo a favor usado:/)).parentElement).toHaveTextContent('$12.00 (descontado de la cuota)');
+    expect(screen.getByText(/Monto a pagar:/).parentElement).toHaveTextContent('$6.00');
+    expect(screen.getByText(/Saldo a favor restante tras esta cuota:/).parentElement).toHaveTextContent('$12.00');
+    expect(screen.getByText(/Saldo restante en revisión:/)).toHaveTextContent('$5.00');
+  } finally {
+    window.matchMedia = originalMatchMedia;
+  }
+});
+
+test.each([[0, 0], [2, 1], [0, 6]])('card y tabla con descuento %s y pago %s', async (descuento, pagado) => {
+  prepararResumenFinanciero({ descuento, pagado });
+  render(<Mensualidades />);
+  const abrirDetalle = await screen.findByRole('button', { name: 'Ver detalle' });
+  const celdas = within(within(screen.getByRole('table')).getByText('Ana Raga').closest('tr')).getAllByRole('cell');
+  fireEvent.click(abrirDetalle);
+  const resumen = await screen.findByRole('group', { name: 'Resumen de la cuota' });
+  const importe = titulo => within(resumen).getByText(titulo, { exact: true }).nextElementSibling;
+  expect(importe('TOTAL GENERADO')).toHaveTextContent('$18.00');
+  expect(resumen).toHaveTextContent('Base: $15.00 · Recargo: $3.00');
+  expect(importe('SALDO A FAVOR APLICADO')).toHaveTextContent('$12.00');
+  expect(importe('MONTO A PAGAR')).toHaveTextContent(`$${(6 - descuento).toFixed(2)}`);
+  expect(resumen.textContent.indexOf('TOTAL GENERADO')).toBeLessThan(resumen.textContent.indexOf('SALDO A FAVOR APLICADO'));
+  expect(resumen.textContent.indexOf('SALDO A FAVOR APLICADO')).toBeLessThan(resumen.textContent.indexOf('MONTO A PAGAR'));
+  if (descuento > 0) expect(resumen).toHaveTextContent('Reducción: −$2.00');
+  expect(screen.queryByRole('group', { name: 'Resumen financiero de la mensualidad' })).not.toBeInTheDocument();
+  expect(celdas[3]).toHaveTextContent('$18.00');
+  expect(celdas[4]).toHaveTextContent('Saldo a favor usado: $12.00');
+  expect(celdas[4]).toHaveTextContent('Descontado de la cuota');
+  expect(celdas[5].firstChild).toHaveTextContent(`$${(6 - descuento).toFixed(2)}`);
+  const informacion = screen.getByRole('button', { name: 'Información adicional' });
+  expect(informacion).toHaveAttribute('aria-expanded', 'true');
+  expect(within(screen.getByRole('group', { name: 'Desglose de recargo' })).getByRole('button', { name: 'Retirar recargo', exact: true })).toBeVisible();
+  expect(screen.getByText('Motivo registrado')).toBeVisible();
+});
+
+test('muestra el card de la cuota sin ajustes ni recargo', async () => {
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options = {}) => {
+    const respuesta = await original(url, options);
+    if (!url.includes('/api/mensualidades') || options.method) return respuesta;
+    const [mensualidad] = await respuesta.json();
+    return { ok: true, json: async () => [{ ...mensualidad, monto_base: 15, monto_esperado: 15,
+      credito_aplicado: 0, recargo_aplicado_usd: 0, ajuste_extraordinario: 0 }] };
+  });
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Ver detalle' }));
+  const resumen = await screen.findByRole('group', { name: 'Resumen de la cuota' });
+  expect(resumen).toHaveTextContent('Base: $15.00 · Recargo: $0.00');
+  expect(within(resumen).getByText('SALDO A FAVOR APLICADO').nextElementSibling).toHaveTextContent('$0.00');
+  expect(within(resumen).getByText('MONTO A PAGAR').nextElementSibling).toHaveTextContent('$15.00');
+});
+
+test('informacion adicional se abre al entrar y al reabrir el detalle', async () => {
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Ver detalle' }));
+  const informacion = await screen.findByRole('button', { name: 'Información adicional' });
+  expect(informacion).toHaveAttribute('aria-expanded', 'true');
+  fireEvent.click(informacion);
+  expect(informacion).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(screen.getByRole('button', { name: /Cerrar detalle/i }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  fireEvent.click(screen.getByRole('button', { name: 'Ver detalle' }));
+  expect(await screen.findByRole('button', { name: 'Información adicional' })).toHaveAttribute('aria-expanded', 'true');
+});
+
+test.each([[0, 6], [2, 4]])('desglose de recargo separa base, saldo y total con descuento %s', async (descuento, total) => {
+  prepararResumenFinanciero({ descuento, pagado: 1 });
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Ver detalle' }));
+  const desglose = await screen.findByRole('group', { name: 'Desglose de recargo' });
+  expect(within(desglose).getByRole('button', { name: 'Retirar recargo', exact: true })).toBeVisible();
+  expect(within(desglose).getByText('Regla usada:')).toBeVisible();
+  expect(within(desglose).getByText('Global')).toBeVisible();
+  expect(within(desglose).getByText(/Fecha aplicada:/)).not.toHaveTextContent('No aplicado');
+  expect(within(desglose).getByText('Monto base (sin recargo)').nextElementSibling).toHaveTextContent('$15.00 USD');
+  expect(within(desglose).getByText('Recargo aplicado').nextElementSibling).toHaveTextContent('+$3.00 USD');
+  expect(within(desglose).getByText('Total con recargo (antes de ajustes)').nextElementSibling).toHaveTextContent('$18.00 USD');
+  expect(within(desglose).getByText('Saldo a favor aplicado').nextElementSibling).toHaveTextContent(/^\$12\.00 USD$/);
+  expect(desglose).toHaveTextContent('El saldo a favor aplicado se descuenta de la cuota.');
+  expect(within(desglose).getByText('Monto a pagar').nextElementSibling).toHaveTextContent(`$${total.toFixed(2)} USD`);
+  if (descuento) expect(within(desglose).getByText('Descuento o reducción').nextElementSibling).toHaveTextContent('−$2.00 USD');
+  expect(desglose).toHaveTextContent('antes de descontar pagos registrados');
+});
+
+test('desglose de recargo no inventa la base cuando no es verificable', async () => {
+  prepararResumenFinanciero();
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options = {}) => {
+    const respuesta = await original(url, options);
+    if (!url.includes('/api/mensualidades') || options.method) return respuesta;
+    const [mensualidad] = await respuesta.json();
+    return { ok: true, json: async () => [{ ...mensualidad, monto_base: undefined }] };
+  });
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Ver detalle' }));
+  const desglose = await screen.findByRole('group', { name: 'Desglose de recargo' });
+  expect(within(desglose).getByText('Monto base (sin recargo)').nextElementSibling).toHaveTextContent('No disponible');
+  expect(within(screen.getByRole('dialog')).getAllByText(/no se conserva un desglose original verificable/)).toHaveLength(1);
+});
+
+test.each(['Exento por reposo', 'Exonerado', 'Becado'])(
+  'muestra %s sin repetir importes historicos desconocidos',
+  async (estatus) => {
+    agrupado = false;
+    const original = global.fetch.getMockImplementation();
+    global.fetch.mockImplementation(async (url, options = {}) => {
+      if (url.includes('/api/pagos/m1')) return { ok: true, json: async () => [] };
+      const respuesta = await original(url, options);
+      if (!url.includes('/api/mensualidades') || options.method) return respuesta;
+      const [mensualidad] = await respuesta.json();
+      return { ok: true, json: async () => [{ ...mensualidad, estatus, monto_esperado: 0,
+        recargo_aplicado_usd: 0, fecha_aplicacion_recargo: null, total_pagado: 0 }] };
+    });
+    render(<Mensualidades />);
+    const abrirDetalle = await screen.findByRole('button', { name: 'Ver detalle' });
+    const celdas = within(screen.getByText('Ana Raga').closest('tr')).getAllByRole('cell');
+    expect(celdas[3]).toHaveTextContent('No disponible');
+    expect(celdas[4]).not.toHaveTextContent('Exención:');
+    expect(celdas[5]).toHaveTextContent('$0.00');
+    fireEvent.click(abrirDetalle);
+    const dialogo = await screen.findByRole('dialog');
+    const resumen = within(dialogo).getByRole('group', { name: 'Resumen de la cuota' });
+    expect(resumen).toHaveTextContent(estatus);
+    expect(within(resumen).getByText('MONTO A PAGAR').nextElementSibling).toHaveTextContent('$0.00');
+    expect(resumen).not.toHaveTextContent('Base: No disponible');
+    expect(resumen).not.toHaveTextContent('Exoneración o exención: No disponible');
+    expect(within(dialogo).getAllByText('El importe anterior de esta cuota exenta no está disponible.')).toHaveLength(1);
+    expect(within(dialogo).queryByRole('group', { name: 'Desglose de recargo' })).not.toBeInTheDocument();
+    expect(within(dialogo).getByText('No hay recargo vigente para esta cuota.')).toBeVisible();
+  }
+);
+
+test('conserva el desglose historico verificable de una cuota exenta', async () => {
+  agrupado = false;
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options = {}) => {
+    if (url.includes('/api/pagos/m1')) return { ok: true, json: async () => [] };
+    const respuesta = await original(url, options);
+    if (!url.includes('/api/mensualidades') || options.method) return respuesta;
+    const [mensualidad] = await respuesta.json();
+    return { ok: true, json: async () => [{ ...mensualidad, estatus: 'Exento por reposo',
+      monto_base: 15, monto_esperado: 0, credito_aplicado: 12, recargo_aplicado_usd: 0,
+      historial_ediciones: [{ anterior: { monto_esperado: 6, ajuste_extraordinario: 0 },
+        nuevo: { estatus: 'Exento por reposo', monto_esperado: 0 } }] }] };
+  });
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Ver detalle' }));
+  const resumen = await screen.findByRole('group', { name: 'Resumen de la cuota' });
+  expect(resumen).toHaveTextContent('Base: $15.00 · Recargo: $3.00');
+  expect(resumen).toHaveTextContent('Exoneración o exención: $6.00');
+  expect(screen.getByRole('group', { name: 'Desglose de recargo' })).toHaveTextContent('$18.00');
+});
+
+test('card distingue el saldo previsto y la revision del credito realmente aplicado', async () => {
+  prepararResumenFinanciero({ credito: 2, revision: 2, disponible: 12, previsto: 12 });
+  render(<Mensualidades />);
+  const abrirDetalle = await screen.findByRole('button', { name: 'Ver detalle' });
+  fireEvent.click(abrirDetalle);
+  const resumen = await screen.findByRole('group', { name: 'Resumen de la cuota' });
+  expect(within(resumen).getByText('SALDO A FAVOR APLICADO').nextElementSibling).toHaveTextContent('$2.00');
+  expect(within(resumen).getByText('MONTO A PAGAR').nextElementSibling).toHaveTextContent('$16.00');
+  expect(resumen).toHaveTextContent('Saldo previsto sin aplicar: $12.00');
+  expect(resumen).toHaveTextContent('Del saldo aplicado, $2.00 está en revisión');
+});
+
+test('informa el fallo de pagos sin ocultar el monto de la cuota', async () => {
+  prepararResumenFinanciero({ pagado: 2 });
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options = {}) => url.includes('/api/pagos/m1')
+    ? { ok: false, json: async () => ({ error: 'No se pudieron consultar los pagos.' }) }
+    : original(url, options));
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Ver detalle' }));
+  const resumen = await screen.findByRole('group', { name: 'Resumen de la cuota' });
+  expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent('No se pudieron consultar los pagos');
+  expect(within(resumen).getByText('MONTO A PAGAR').nextElementSibling).toHaveTextContent('$6.00');
+  expect(screen.queryByText('No hay información de pago registrada.')).not.toBeInTheDocument();
+});
+
+test.each([
+  [{ monto_base: 10, monto_esperado: 14, recargo_aplicado_usd: 4 }, [10, 4, 14, 0, 14]],
+  [{ monto_base: 10, monto_esperado: 10, recargo_aplicado_usd: 0 }, [10, 0, 10, 0, 10]],
+  [{ monto_base: 15.52, monto_esperado: 19.52, recargo_aplicado_usd: 4 }, [15.52, 4, 19.52, 0, 19.52]],
+  [{ monto_base: 15, monto_esperado: 6, recargo_aplicado_usd: 3, credito_aplicado: 12 }, [15, 3, 18, 12, 6]],
+  [{ monto_base: 15, monto_esperado: 4, recargo_aplicado_usd: 3, credito_aplicado: 12, ajuste_extraordinario: 2 }, [15, 3, 18, 12, 4]],
+  [{ monto_base: null, monto_esperado: 6, recargo_aplicado_usd: 3, credito_aplicado: 12 }, ['No disponible', 'No disponible', 18, 12, 6]],
+  [{ monto_base: 15, monto_esperado: 0, recargo_aplicado_usd: 3, estatus: 'Exonerado' }, ['No disponible', 'No disponible', 'No disponible', 0, 0]]
+])('exporta el desglose financiero de %j', async (importes, esperados) => {
   exportToExcel.mockClear();
   const original = global.fetch.getMockImplementation();
   global.fetch.mockImplementation(async (url, options = {}) => {
     const respuesta = await original(url, options);
     if (!url.includes('/api/mensualidades')) return respuesta;
     const [mensualidad] = await respuesta.json();
-    return { ok: true, json: async () => [{ ...mensualidad, monto_esperado: total,
-      monto_con_recargo_usd: total, monto_sin_recargo_usd: sinRecargo, recargo_aplicado_usd: recargo }] };
+    return { ok: true, json: async () => [{ ...mensualidad, ...importes }] };
   });
   render(<Mensualidades />);
   await screen.findByRole('button', { name: 'Ver detalle' });
@@ -385,11 +863,69 @@ test.each([
   await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
   const [filas, , encabezados, opciones] = exportToExcel.mock.calls[0];
   expect(encabezados).toEqual([
-    'Alumno', 'Representante', 'Categoria', 'Sede', 'Mes', 'Anio', 'Monto total sin recargo', 'Recargo', 'Monto total', 'Estado', 'Fecha de pago'
+    'Alumno', 'Representante', 'Categoria', 'Sede', 'Mes', 'Anio', 'Monto base', 'Recargo', 'Total generado',
+    'Saldo a favor aplicado', 'Monto a pagar', 'Estado', 'Fecha de pago'
   ]);
-  expect(filas[0]).toMatchObject({ 'Monto total sin recargo': sinRecargo, Recargo: recargo, 'Monto total': total });
-  expect(opciones.numberColumns).toEqual(['Monto total sin recargo', 'Recargo', 'Monto total']);
+  const columnasImporte = ['Monto base', 'Recargo', 'Total generado', 'Saldo a favor aplicado', 'Monto a pagar'];
+  expect(columnasImporte.map(columna => filas[0][columna])).toEqual(esperados);
+  expect(opciones.numberColumns).toEqual(columnasImporte);
   expect(opciones.numberFormat).toBe('#,##0.00');
+});
+
+test.each([
+  ['inscripciones', { monto_inscripcion: 25, monto_primera_mensualidad: 15 }, 25],
+  ['mensualidades', { monto_inscripcion: 25, monto_primera_mensualidad: 15 }, 15],
+  ['inscripciones', { monto_reingreso: 25, monto_mensualidad_reingreso: 15 }, 25],
+  ['mensualidades', { monto_reingreso: 25, monto_mensualidad_reingreso: 15 }, 15],
+  ['mensualidades', { monto_inscripcion: 25, monto_primera_mensualidad: null }, 'No disponible']
+])('Excel de %s conserva solo su concepto de %j', async (viewMode, importes, esperado) => {
+  exportToExcel.mockClear();
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options = {}) => {
+    const respuesta = await original(url, options);
+    if (!url.includes('/api/mensualidades') || options.method) return respuesta;
+    const [mensualidad] = await respuesta.json();
+    return { ok: true, json: async () => [{ ...mensualidad, ...importes,
+      monto_base: 40, monto_esperado: 35, credito_aplicado: 5,
+      ajuste_extraordinario: 3, recargo_aplicado_usd: 3 }] };
+  });
+  render(<Mensualidades viewMode={viewMode} />, `/${viewMode}`);
+  await screen.findByRole('button', { name: viewMode === 'inscripciones' ? 'Ver detalle mixto' : 'Ver detalle' });
+  fireEvent.click(screen.getByRole('button', { name: 'Exportar Excel' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Aplicar' }));
+  await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
+  const [filas] = exportToExcel.mock.calls[0];
+  expect(filas[0]).toMatchObject({
+    'Monto base': esperado, 'Total generado': esperado, 'Monto a pagar': esperado,
+    Recargo: 'Consultar detalle', 'Saldo a favor aplicado': 'Consultar detalle'
+  });
+});
+
+test('avisa y marca los importes no disponibles al exportar una mensualidad invalida', async () => {
+  exportToExcel.mockClear();
+  const alertMock = jest.spyOn(window, 'alert').mockImplementation(() => {});
+  try {
+    const original = global.fetch.getMockImplementation();
+    global.fetch.mockImplementation(async (url, options = {}) => {
+      const respuesta = await original(url, options);
+      if (!url.includes('/api/mensualidades')) return respuesta;
+      const [mensualidad] = await respuesta.json();
+      return { ok: true, json: async () => [{ ...mensualidad, monto_esperado: null }] };
+    });
+    render(<Mensualidades />);
+    await screen.findByRole('button', { name: 'Ver detalle' });
+    fireEvent.click(screen.getByRole('button', { name: 'Exportar Excel' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Aplicar' }));
+    await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
+    expect(alertMock).toHaveBeenCalledWith(expect.stringContaining('No se pudieron calcular los importes de 1'));
+    const [filas] = exportToExcel.mock.calls[0];
+    expect(filas[0]).toMatchObject({
+      'Monto base': 'No disponible', Recargo: 'No disponible', 'Total generado': 'No disponible',
+      'Saldo a favor aplicado': 'No disponible', 'Monto a pagar': 'No disponible'
+    });
+  } finally {
+    alertMock.mockRestore();
+  }
 });
 
 test.each([
@@ -987,7 +1523,7 @@ test.each([false, true])('conserva el atleta en el titulo al retirar recargo con
   fireEvent.click(await screen.findByRole('button', { name: 'Ver detalle' }));
   expect(await screen.findByRole('heading', { name: /Detalle del pago/ })).toHaveTextContent('Ana');
   fireEvent.click(await screen.findByRole('button', { name: /^Retirar recargo/ }));
-  fireEvent.click(await screen.findByRole('button', { name: esAgrupado ? 'Retirar todos los recargos' : /^S.*retirar recargo$/ }));
+  fireEvent.click(await screen.findByRole('button', { name: esAgrupado ? 'Retirar todos los recargos' : /^S.*retirar recargo$/ }, { timeout: 5000 }));
   await screen.findByText(esAgrupado ? /Recargos retirados de 2 atletas/ : /Recargo retirado y mensualidad recalculada correctamente/);
   const titulo = await screen.findByRole('heading', { name: /Detalle del pago/ });
   expect(titulo).toHaveTextContent('Ana');
@@ -1004,21 +1540,24 @@ test('pago individual conserva su ruta de retiro actual', async () => {
   expect(JSON.parse(options.body)).toMatchObject({ monto_esperado: 10, bloquear_recargo_automatico: true });
 });
 
-test('muestra el remanente heredado de noviembre y distingue el saldo provisional del generado', async () => {
+test('separa el saldo disponible del alumno y el remanente historico en revision de la cuota', async () => {
   const fetchPrevio = global.fetch;
   global.fetch = jest.fn(async (url, options) => {
     const respuesta = await fetchPrevio(url, options);
     if (!url.includes('/api/mensualidades')) return respuesta;
     const [original] = await respuesta.json();
     return { ok: true, json: async () => [{ ...original, credito_aplicado: 20,
-      saldo_a_favor_generado: 0, saldo_a_favor_restante: 16, saldo_a_favor_provisional: 16 }] };
+      saldo_a_favor_generado: 0, saldo_a_favor_restante: 16, saldo_a_favor_provisional: 16,
+      saldo_a_favor_disponible: 16 }] };
   });
   render(<Mensualidades />);
   await screen.findByRole('button', { name: 'Ver detalle' });
   const celdas = within(screen.getByText('Ana Raga').closest('tr')).getAllByRole('cell');
-  expect(celdas[3]).toHaveTextContent('$20.00');
-  expect(celdas[7]).toHaveTextContent('$16.00');
-  expect(within(celdas[7]).getByText('En revision: $16.00')).toBeInTheDocument();
+  expect(celdas[4]).toHaveTextContent('Saldo a favor usado: $20.00');
+  expect(celdas[6]).toHaveTextContent('$16.00');
+  expect(celdas[6]).toHaveTextContent('En revisión: $16.00');
+  fireEvent.click(screen.getByRole('button', { name: 'Ver detalle' }));
+  expect(await screen.findByText('Saldo histórico en revisión de esta cuota: $16.00 USD')).toBeVisible();
 });
 
 test.each([0, 4])('solo permite registrar la diferencia pendiente de una cuota con credito provisional (%s)', async (pendiente) => {

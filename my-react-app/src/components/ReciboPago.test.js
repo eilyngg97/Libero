@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import QRCode from 'qrcode';
 import { toPng } from 'html-to-image';
@@ -58,6 +58,41 @@ test('muestra datos fiscales, cliente, atleta, inscripcion, mensualidad y refere
   expect(screen.getByText('RIF / ID: J-QA')).toBeInTheDocument();
   expect(screen.getByRole('link', { name: /Verificar autenticidad/ })).toHaveAttribute('href', recibo.verificacion_url);
   expect(screen.queryByText('Recargo por mora')).not.toBeInTheDocument();
+});
+
+test('muestra el monto total a pagar entre el saldo aplicado y el excedente', async () => {
+  const datos = { ...recibo.datos, totales: [{ moneda: 'VES', monto: 19295 }],
+    lineas: [
+      { concepto: 'Mensualidad', importes: [{ moneda: 'VES', monto: 13782.14 }] },
+      { concepto: 'Recargo por mora', importes: [{ moneda: 'VES', monto: 2756.43 }] },
+      { concepto: 'Saldo a favor aplicado', importes: [{ moneda: 'VES', monto: -11025.71 }] },
+      { concepto: 'Excedente abonado a saldo a favor', importes: [{ moneda: 'VES', monto: 13782.14 }] }
+    ],
+    monto_a_pagar: { indice: 3, importes: [{ moneda: 'VES', monto: 5512.86 }] }
+  };
+  global.fetch.mockResolvedValue({ ok: true, json: async () => ({ ...recibo, datos }) });
+  render(<ReciboPagoButton mensualidadId="m1" />);
+  fireEvent.click(screen.getByRole('button', { name: 'Ver Recibo' }));
+  const documento = await screen.findByRole('article');
+  const desglose = within(documento).getByLabelText('Desglose financiero');
+  expect(Array.from(desglose.children, (fila) => fila.firstElementChild.textContent)).toEqual([
+    'Mensualidad', 'Recargo por mora', 'Saldo a favor aplicado', 'Monto total a pagar', 'Excedente abonado a saldo a favor'
+  ]);
+  expect(within(desglose).getByText('Monto total a pagar').parentElement).toHaveTextContent('5.512,86 Bs');
+  expect(within(documento).getByText('Monto Total Pagado').parentElement).toHaveTextContent('19.295,00');
+  fireEvent.click(screen.getByRole('button', { name: 'Descargar PDF' }));
+  await waitFor(() => expect(pdf.save).toHaveBeenCalled());
+  expect(toPng.mock.calls[0][0]).toHaveTextContent('Monto total a pagar5.512,86 Bs');
+});
+
+test('rechaza un subtotal de recibo incompleto antes de mostrarlo', async () => {
+  global.fetch.mockResolvedValue({ ok: true, json: async () => ({
+    ...recibo, datos: { ...recibo.datos, monto_a_pagar: { indice: 1, importes: [] } }
+  }) });
+  render(<ReciboPagoButton mensualidadId="m1" />);
+  fireEvent.click(screen.getByRole('button', { name: 'Ver Recibo' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('monto a pagar del recibo esta incompleto');
+  expect(screen.queryByRole('article')).not.toBeInTheDocument();
 });
 
 test.each([undefined, '', '   '])('omite la fila fiscal del recibo y la verificacion cuando no tiene RIF (%p)', async (rif) => {

@@ -28,6 +28,7 @@ import { obtenerTasaOficialPorFecha, obtenerTasaEuroOficialPorFecha } from '../u
 import { normalizeMetodoPago, metodoRequiereReferencia, ADDITIONAL_PAYMENT_METHODS, esMetodoPagoAdicional, referenciaPagoValida } from '../utils/paymentMethod';
 import { mediaUrl } from '../utils/mediaUrl';
 import ReciboPagoButton from './ReciboPago';
+import { obtenerResumenFinancieroMensualidad } from '../utils/monthlyFinancialSummary';
 
 // Eliminar pagosEjemplo, usaremos datos reales
 
@@ -169,6 +170,7 @@ function PagosAlumno(props) {
     total_pagado: m.total_pagado || 0,
     credito_a_aplicar: m.credito_a_aplicar || 0,
     saldo_a_favor_disponible: m.saldo_a_favor_disponible,
+    resumenFinanciero: obtenerResumenFinancieroMensualidad(m),
     estado: m.estatus,
     aplica_recargo: m.aplica_recargo,
     monto_sin_recargo_usd: m.monto_sin_recargo_usd,
@@ -771,6 +773,7 @@ function PagosAlumno(props) {
   const mensualidadesConSaldo = mensualidades.filter(esMensualidadPagable);
   const balancePendiente = mensualidadesConSaldo.reduce((acc, item) => acc + (Number(item.monto) || 0), 0);
   const saldoAFavorDisponible = Math.max(0, Number(mensualidades[0]?.saldo_a_favor_disponible ?? alumno?.saldo_a_favor_mensualidades) || 0);
+  const saldoAFavorPrevisto = mensualidades.reduce((total, item) => total + (Number(item.credito_a_aplicar) || 0), 0);
   const proximaMensualidadPorVencer = mensualidadesConSaldo
     .map((item) => obtenerFechaVencimientoVisible(item))
     .filter(Boolean)
@@ -1112,9 +1115,11 @@ function PagosAlumno(props) {
             return tieneVencimiento ? `Vence: ${formatFechaBonita(vencimiento)}` : `Periodo: ${mesNombre} ${anio}`;
           })();
 
-          const recargoAplicado = Math.max(0, Number(pago.recargo_aplicado_usd) || 0);
+          const resumenFinanciero = pago.resumenFinanciero;
+          const recargoAplicado = resumenFinanciero.recargo ?? Math.max(0, Number(pago.recargo_aplicado_usd) || 0);
           const tieneRecargoAplicado = recargoAplicado > 0;
           const montoBaseSinRecargo = (() => {
+            if (resumenFinanciero.montoBase !== null && resumenFinanciero.montoBase !== undefined) return resumenFinanciero.montoBase;
             const baseRaw = Number(pago.monto_sin_recargo_usd);
             if (Number.isFinite(baseRaw) && baseRaw >= 0) return baseRaw;
             const totalRaw = Number(pago.monto_con_recargo_usd ?? pago.monto_total ?? pago.monto);
@@ -1126,7 +1131,7 @@ function PagosAlumno(props) {
             : null;
 
           const mostrarMontoEsperado = estado === 'pagado' || estado === 'en revision';
-          const montoCard = mostrarMontoEsperado
+          const montoCard = esMensualidadPagable(pago) ? pago.monto : mostrarMontoEsperado
             ? (Number(pago.monto_total) || Number(pago.monto) || 0)
             : pago.monto;
           const montoPagadoCard = Number(pago.total_pagado) || 0;
@@ -1212,23 +1217,34 @@ function PagosAlumno(props) {
                   </Box>
 
                   <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: { xs: 'flex-start', sm: 'flex-end' }, gap: 0.7 }}>
+                    {resumenFinanciero.error ? <Alert severity="error">{resumenFinanciero.error}</Alert> : (
+                      <Box role="group" aria-label={`Desglose de cuota ${mesNombre} ${anio}`} sx={{ textAlign: { xs: 'left', sm: 'right' } }}>
+                        <Typography sx={{ fontSize: 12, color: '#475569' }}>
+                          Total generado: {resumenFinanciero.totalGenerado === null ? 'No disponible' : `${simboloMonedaConfigurada}${formatMoney(resumenFinanciero.totalGenerado)} ${monedaConfigurada}`}
+                        </Typography>
+                        {resumenFinanciero.reduccion > 0 && <Typography sx={{ fontSize: 12, color: '#475569' }}>Reducción: −{simboloMonedaConfigurada}{formatMoney(resumenFinanciero.reduccion)} {monedaConfigurada}</Typography>}
+                        {resumenFinanciero.aumento > 0 && <Typography sx={{ fontSize: 12, color: '#475569' }}>Aumento: +{simboloMonedaConfigurada}{formatMoney(resumenFinanciero.aumento)} {monedaConfigurada}</Typography>}
+                      </Box>
+                    )}
+                    {showPrimaryAction && <Typography sx={{ fontSize: 12, color: '#475569', fontWeight: 700 }}>A transferir ({monedaConfigurada})</Typography>}
                     <Typography sx={{ color: estadoUi.amountColor, fontWeight: 900, fontSize: { xs: 25, md: 27 }, lineHeight: 1 }}>
                       {simboloMonedaConfigurada}{formatMoney(montoCard)}
                     </Typography>
                     {Number(pago.credito_a_aplicar) > 0 && <Typography sx={{ fontSize: 12, color: '#047857', fontWeight: 700 }}>
-                      Credito: -{simboloMonedaConfigurada}{formatMoney(pago.credito_a_aplicar)} {monedaConfigurada}
+                      Saldo a favor previsto: −{simboloMonedaConfigurada}{formatMoney(pago.credito_a_aplicar)} {monedaConfigurada}
                     </Typography>}
-                    {Number(pago.credito_aplicado) > 0 && <Typography sx={{ fontSize: 12, color: '#047857', fontWeight: 700 }}>
-                      Saldo a favor aplicado: {simboloMonedaConfigurada}{formatMoney(pago.credito_aplicado)} {monedaConfigurada}
-                    </Typography>}
+                    {Number(pago.credito_a_aplicar) > 0 && <Typography sx={{ fontSize: 11, color: '#64748b' }}>Se aplica al confirmar la operación; aún está en la billetera.</Typography>}
                     {mostrarMontoEsperado && (
                       <Typography sx={{ fontSize: 12, color: '#64748b', fontWeight: 700 }}>
                         Monto esperado ({monedaConfigurada})
                       </Typography>
                     )}
+                    {Number(pago.credito_aplicado) > 0 && <Typography sx={{ fontSize: 12, color: '#047857', fontWeight: 700 }}>
+                      Saldo a favor aplicado: {simboloMonedaConfigurada}{formatMoney(pago.credito_aplicado)} {monedaConfigurada}
+                    </Typography>}
                     {mostrarMontoEsperado && (
                       <Typography sx={{ fontSize: 12, color: '#64748b', fontWeight: 700 }}>
-                        {Number(pago.credito_aplicado) > 0 ? 'Pago directo' : 'Pagado'}: {simboloMonedaConfigurada}{formatMoney(montoPagadoCard)} {monedaConfigurada}
+                        {Number(pago.credito_aplicado) > 0 ? 'Pago registrado' : 'Pagado'}: {simboloMonedaConfigurada}{formatMoney(montoPagadoCard)} {monedaConfigurada}
                       </Typography>
                     )}
 
@@ -1462,7 +1478,8 @@ function PagosAlumno(props) {
               >
                 <SavingsOutlinedIcon sx={{ fontSize: 14, opacity: 0.95 }} />
                 <Typography sx={{ fontSize: 13, fontWeight: 700 }}>
-                  {saldoAFavorDisponible > 0 ? 'Disponible para proximas cuotas' : 'Sin saldo a favor en este momento'}
+                  {saldoAFavorPrevisto > 0 ? `${simboloMonedaConfigurada}${formatMoney(saldoAFavorPrevisto)} previsto para cuotas pendientes`
+                    : saldoAFavorDisponible > 0 ? 'Disponible para proximas cuotas' : 'Sin saldo a favor en este momento'}
                 </Typography>
               </Box>
 

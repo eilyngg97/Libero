@@ -62,6 +62,24 @@ async function obtenerTrazabilidadCredito(id, models, { session, saldoActual = 0
   return reconstruirCredito(vigentes, saldoActual);
 }
 
+async function completarTrazabilidadCreditoMensualidades(mensualidades, models) {
+  const historiales = new Map();
+  for (const mensualidad of mensualidades) {
+    const id = mensualidad.id_alumno?._id || mensualidad.id_alumno;
+    if (!id || historiales.has(String(id))) continue;
+    historiales.set(String(id), await obtenerTrazabilidadCredito(id, models, {
+      saldoActual: mensualidad.id_alumno?.saldo_a_favor_mensualidades || 0
+    }));
+  }
+  for (const mensualidad of mensualidades) {
+    const id = mensualidad.id_alumno?._id || mensualidad.id_alumno;
+    const movimiento = historiales.get(String(id))?.movimientos.get(String(mensualidad._id));
+    if (!movimiento) continue;
+    Object.assign(mensualidad, movimiento);
+    if (movimiento.credito_en_revision > 0) mensualidad.estatus = 'En revision';
+  }
+}
+
 async function actualizarRevisionCredito(mensualidad, models, { session } = {}) {
   if (!centavos(mensualidad.credito_aplicado)) return 0;
   const trazabilidad = await obtenerTrazabilidadCredito(alumnoId(mensualidad), models, { session, mensualidad });
@@ -79,7 +97,7 @@ function estadoConCredito(mensualidad, pagos) {
   return new Date(mensualidad.fecha_vencimiento) < new Date() ? 'Insolvente' : 'Pendiente';
 }
 
-async function sincronizarCreditoAlumno(id, models, { session } = {}) {
+async function sincronizarCreditoAlumno(id, models, { session, aplicarDisponible = false, actor, prepararMensualidad } = {}) {
   const alumno = await aplicarSession(models.Alumno.findById(id), session);
   const trazabilidad = await obtenerTrazabilidadCredito(id, models, { session,
     saldoActual: alumno?.saldo_a_favor_mensualidades || 0 });
@@ -95,6 +113,7 @@ async function sincronizarCreditoAlumno(id, models, { session } = {}) {
     }
     await guardarMensualidadConRecibo(mensualidad, { session });
   }
+  if (aplicarDisponible) await aplicarCreditoPendienteAlumno(id, models, { session, actor, prepararMensualidad });
 }
 
 async function liberarCreditoOrigen(origen, saldoGeneradoNuevo, models, { session } = {}) {
@@ -204,8 +223,49 @@ async function cotizarCreditosAlumno(id, models, { session, prepararMensualidad 
   }
   const proyecciones = proyectarCreditoMensualidades(pendientes, new Map([[String(id), saldo]]));
   const trazabilidad = await obtenerTrazabilidadCredito(id, models, { session, saldoActual: saldo });
-  return { alumno, saldo, disponibles: trazabilidad.disponibles,
+  return { alumno, saldo, disponibles: trazabilidad.disponibles, mensualidades: trazabilidad.mensualidades,
+    movimientos: trazabilidad.movimientos,
     proyecciones: new Map(proyecciones.map((item) => [String(item._id), item])) };
+}
+
+async function aplicarCreditoPendienteAlumno(id, models, { session, actor, prepararMensualidad, despuesDe } = {}) {
+  const cotizacion = await cotizarCreditosAlumno(id, models, { session, prepararMensualidad });
+  if (!cotizacion.proyecciones.size) return 0;
+  if (!session) throw Object.assign(new Error('Aplicar saldo a favor requiere una transaccion. No se guardaron cambios.'), { status: 503 });
+  const periodo = mensualidad => Number(mensualidad.anio) * 12 + Number(mensualidad.mes);
+  const periodosOrigen = new Map(cotizacion.mensualidades.map(item => [String(item._id), periodo(item)]));
+  const ordenadas = [...cotizacion.proyecciones.values()].sort((a, b) => periodo(a) - periodo(b)
+    || String(a._id).localeCompare(String(b._id)));
+  let aplicadas = 0;
+  for (const proyeccion of ordenadas) {
+    if (despuesDe && periodo(proyeccion) <= periodo(despuesDe)) continue;
+    const estado = String(proyeccion.estatus || '').toLowerCase();
+    if (!estadosPagables.has(estado) && !(estado === 'en revision' && proyeccion.credito_en_revision > 0)) continue;
+    const disponibles = cotizacion.disponibles.filter(fuente => !fuente.id_mensualidad
+      || periodosOrigen.get(String(fuente.id_mensualidad)) < periodo(proyeccion));
+    const credito = Math.min(centavos(proyeccion.saldo_pendiente_antes_credito),
+      centavos(cotizacion.alumno.saldo_a_favor_mensualidades),
+      disponibles.reduce((total, fuente) => total + Math.max(0, fuente.disponible), 0)) / 100;
+    if (!Number.isFinite(credito)) throw Object.assign(new Error('Los importes del saldo a favor no son validos.'), { status: 409 });
+    if (credito <= 0) continue;
+    const mensualidad = await aplicarSession(models.Mensualidad.findById(proyeccion._id).populate('id_alumno'), session);
+    if (!mensualidad) throw Object.assign(new Error('Una mensualidad cambio al aplicar el saldo a favor.'), { status: 409 });
+    if (prepararMensualidad) await prepararMensualidad(mensualidad);
+    if (centavos(mensualidad.credito_aplicado) > 0 && !mensualidad.credito_origenes?.length) {
+      const movimiento = cotizacion.movimientos.get(String(mensualidad._id));
+      mensualidad.credito_origenes = movimiento.credito_origenes;
+      mensualidad.credito_en_revision = movimiento.credito_en_revision;
+    }
+    await aplicarCreditoMensualidad(mensualidad, { ...cotizacion, disponibles,
+      proyecciones: new Map([[String(mensualidad._id), { credito_a_aplicar: credito }]]) }, { session, actor });
+    const pagos = await aplicarSession(models.PagoDetalle.find({ id_mensualidad: mensualidad._id }), session);
+    mensualidad.pago_en_revision = mensualidad.pago_en_revision ?? (mensualidad.estatus === 'En revision' && pagos.length > 0);
+    mensualidad.estatus = estadoConCredito(mensualidad, pagos);
+    mensualidad.historial_ediciones[mensualidad.historial_ediciones.length - 1].nuevo.estatus = mensualidad.estatus;
+    await guardarMensualidadConRecibo(mensualidad, { session });
+    aplicadas += 1;
+  }
+  return aplicadas;
 }
 
 async function aplicarCreditoMensualidad(mensualidad, cotizacion, { session, actor } = {}) {
@@ -246,6 +306,6 @@ async function aplicarCreditoMensualidad(mensualidad, cotizacion, { session, act
   return credito;
 }
 
-module.exports = { proyectarCreditoMensualidades, cotizarCreditosAlumno, aplicarCreditoMensualidad,
-  reconstruirCredito, obtenerTrazabilidadCredito, tomarCredito, actualizarRevisionCredito, sincronizarCreditoAlumno,
+module.exports = { proyectarCreditoMensualidades, cotizarCreditosAlumno, aplicarCreditoMensualidad, aplicarCreditoPendienteAlumno,
+  reconstruirCredito, obtenerTrazabilidadCredito, completarTrazabilidadCreditoMensualidades, tomarCredito, actualizarRevisionCredito, sincronizarCreditoAlumno,
   liberarCreditoOrigen };

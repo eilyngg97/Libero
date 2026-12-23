@@ -2,7 +2,8 @@ const mongoose = require('mongoose');
 require('dotenv').config();
 const {
   generarMensualidadesMesCore,
-  actualizarRetrasadosCore
+  actualizarRetrasadosCore,
+  aplicarSaldosPendientesCore
 } = require('./controllers/mensualidadController');
 
 async function generarMensualidadesMes() {
@@ -19,6 +20,8 @@ async function main() {
   await mongoose.connect(process.env.MONGO_URI);
   await generarMensualidadesMes();
   await actualizarRetrasados();
+  const aplicadas = await aplicarSaldosPendientesCore();
+  console.log(`Cuotas con saldo a favor aplicado: ${aplicadas}`);
   await mongoose.disconnect();
 }
 

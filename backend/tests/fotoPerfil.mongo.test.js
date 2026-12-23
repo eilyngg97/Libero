@@ -20,7 +20,8 @@ suite('foto de perfil persistida con Mongo real en base temporal', () => {
 
   beforeAll(async () => {
     tenantId = `libero-qa-foto-${Date.now()}-${process.pid}`;
-    connection = await mongoose.createConnection(`mongodb://127.0.0.1:27017/${tenantId}`, {
+    const port = process.env.MONGO_TEST_PORT || '27017';
+    connection = await mongoose.createConnection(`mongodb://127.0.0.1:${port}/${tenantId}`, {
       serverSelectionTimeoutMS: 5000
     }).asPromise();
     models = Object.fromEntries(['Alumno', 'Sede', 'Mensualidad', 'TenantConfig']

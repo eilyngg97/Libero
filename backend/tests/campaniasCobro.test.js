@@ -854,7 +854,8 @@ suiteMongo('borradores en Mongo temporal aislado', () => {
   beforeAll(async () => {
     for (const tenant of ['alfa', 'beta']) {
       const dbName = `libero_qa_campanias_${Date.now()}_${process.pid}_${tenant}`;
-      conexiones[tenant] = mongoose.createConnection(`mongodb://127.0.0.1:27017/${dbName}`, { serverSelectionTimeoutMS: 5000 });
+      const port = process.env.MONGO_TEST_PORT || '27017';
+      conexiones[tenant] = mongoose.createConnection(`mongodb://127.0.0.1:${port}/${dbName}`, { serverSelectionTimeoutMS: 5000 });
       await conexiones[tenant].asPromise();
       modelosMongo[tenant] = Object.fromEntries(['CampaniaCobro', 'Sede', 'TenantConfig']
         .map((nombre) => [nombre, modeloReal(conexiones[tenant], nombre)]));

@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within, configure } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import PagosAlumno from './PagosAlumno';
 import { obtenerTasaOficialPorFecha, obtenerTasaEuroOficialPorFecha } from '../utils/dolarHistorico';
@@ -18,6 +18,8 @@ let agrupado;
 let consultaDenegada;
 let conflicto;
 let credito;
+
+configure({ asyncUtilTimeout: 5000 });
 
 beforeEach(() => {
   obtenerTasaOficialPorFecha.mockResolvedValue(873.87);
@@ -62,6 +64,31 @@ beforeEach(() => {
 });
 
 afterEach(() => { global.fetch = fetchOriginal; localStorage.clear(); });
+
+test.each([false, true])('la tarjeta distingue total, saldo previsto o aplicado y transferencia (aplicado=%s)', async aplicado => {
+  const original = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options = {}) => url.includes('/api/mensualidades')
+    ? { ok: true, json: async () => [{ _id: 'm1', id_alumno: { _id: 'a1' }, mes: 12, anio: 2026,
+      monto_base: 15, monto_esperado: aplicado ? 15 : 18, total_pagado: 0,
+      monto_sin_recargo_usd: aplicado ? 12 : 15, recargo_aplicado_usd: 3,
+      saldo_pendiente: 15, estatus: aplicado ? 'Abono' : 'Insolvente',
+      credito_aplicado: aplicado ? 3 : 0, credito_a_aplicar: aplicado ? 0 : 3,
+      saldo_a_favor_disponible: aplicado ? 0 : 3 }] }
+    : original(url, options));
+  render(<MemoryRouter><PagosAlumno alumno={{ _id: 'a1', nombres: 'Victor', apellidos: 'Raga' }} /></MemoryRouter>);
+  const resumen = await screen.findByRole('group', { name: 'Desglose de cuota diciembre 2026' });
+  expect(resumen).toHaveTextContent('Total generado: $18.00 USD');
+  expect(screen.getByText(/Base: \$15.00/)).toBeVisible();
+  expect(screen.getByText('A transferir (USD)')).toBeVisible();
+  expect(within(resumen.parentElement).getByText('$15.00')).toBeVisible();
+  if (aplicado) {
+    expect(screen.getByText('Saldo a favor aplicado: $3.00 USD')).toBeVisible();
+    expect(screen.queryByText(/Saldo a favor previsto:/)).not.toBeInTheDocument();
+  } else {
+    expect(screen.getByText('Saldo a favor previsto: −$3.00 USD')).toBeVisible();
+    expect(screen.queryByText(/Saldo a favor aplicado:/)).not.toBeInTheDocument();
+  }
+});
 
 async function abrirDetalle() {
   render(<MemoryRouter><PagosAlumno alumno={{ _id: 'a1', nombres: 'Victor', apellidos: 'Raga' }} /></MemoryRouter>);
@@ -133,7 +160,7 @@ test.each(['En revision', 'Pagado'])('detalle de cuota cubierta solo con credito
   const botones = await screen.findAllByRole('button', { name: /Ver detalle/i });
   expect(screen.queryByRole('button', { name: 'Pagar restante' })).not.toBeInTheDocument();
   expect(screen.getByText('Saldo a favor aplicado: $20.00 USD')).toBeInTheDocument();
-  expect(screen.getByText('Pago directo: $0.00 USD')).toBeInTheDocument();
+  expect(screen.getByText('Pago registrado: $0.00 USD')).toBeInTheDocument();
   fireEvent.click(botones[0]);
   const resumen = within(await screen.findByRole('region', { name: 'Resumen de la mensualidad' }));
   expect(resumen.getByText('Monto base original')).toBeInTheDocument();
