@@ -435,13 +435,13 @@ test('edicion respeta abonos de octubre y no genera excedentes ficticios', async
   expect(datos.Alumno.a1.saldo_a_favor_mensualidades).toBe(2.48);
 });
 
-test('edicion no salta una deuda anterior aunque Mongo entregue octubre primero', async () => {
+test('edicion aplica saldo de septiembre a octubre sin usarlo retroactivamente en agosto', async () => {
   prepararEdicionSeptiembre();
   datos.Mensualidad.ago = { ...datos.Mensualidad.oct, _id: 'ago', mes: 8 };
   expect((await editarSeptiembre()).status).not.toHaveBeenCalled();
-  expect(datos.Mensualidad.oct.monto_esperado).toBe(20);
+  expect(datos.Mensualidad.oct).toMatchObject({ monto_esperado: 15.52, credito_aplicado: 4.48 });
   expect(datos.Mensualidad.ago.monto_esperado).toBe(20);
-  expect(datos.Alumno.a1.saldo_a_favor_mensualidades).toBe(4.48);
+  expect(datos.Alumno.a1.saldo_a_favor_mensualidades).toBe(0);
 });
 
 test('edicion sin transacciones no guarda cambios', async () => {

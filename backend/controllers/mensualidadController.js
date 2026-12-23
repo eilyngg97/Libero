@@ -15,7 +15,8 @@ const { resolveRequestTenantId } = require('../services/tenantFallbackService');
 
 const { obtenerCoberturaMensualidad } = require('../services/monthlyPaymentCoverage');
 const { cotizarCreditosAlumno, proyectarCreditoMensualidades, obtenerTrazabilidadCredito, tomarCredito,
-  actualizarRevisionCredito, sincronizarCreditoAlumno } = require('../services/monthlyCredit');
+  actualizarRevisionCredito, sincronizarCreditoAlumno, aplicarCreditoPendienteAlumno,
+  completarTrazabilidadCreditoMensualidades } = require('../services/monthlyCredit');
 const { aplicarSession, ejecutarConTransaccion } = require('../services/financeTransaction');
 const { guardarMensualidadConRecibo } = require('../services/paymentReceipt');
 const { serializarConfirmacion, verificarConfirmacionManual } = require('../services/conciliacionHistorial');
@@ -1817,6 +1818,20 @@ async function generarMensualidadesMesCore(options = {}) {
   return creadas;
 }
 
+async function aplicarSaldosPendientesCore({ models = {} } = {}) {
+  const modelos = resolveMensualidadModels(models);
+  const alumnos = await modelos.Alumno.find({ saldo_a_favor_mensualidades: { $gt: 0 } }).select('_id');
+  let aplicadas = 0;
+  for (const alumno of alumnos) {
+    aplicadas += await ejecutarConTransaccion(modelos.Mensualidad, session =>
+      aplicarCreditoPendienteAlumno(alumno._id, modelos, {
+        session,
+        prepararMensualidad: item => aplicarRecargoMensualidadSegunConfig(item, { models: modelos, persistir: false })
+      }), { obligatoria: true });
+  }
+  return aplicadas;
+}
+
 function obtenerMesSiguiente(fechaBase = new Date()) {
   const base = new Date(fechaBase);
   const siguiente = new Date(base.getFullYear(), base.getMonth() + 1, 1);
@@ -2210,6 +2225,7 @@ exports.actualizarRetrasados = async (req, res) => {
 
 exports.generarMensualidadesMesCore = generarMensualidadesMesCore;
 exports.actualizarRetrasadosCore = actualizarRetrasadosCore;
+exports.aplicarSaldosPendientesCore = aplicarSaldosPendientesCore;
 exports.generarMensualidadesPendientesAlumno = generarMensualidadesPendientesAlumno;
 exports.aplicarRecargoMensualidadSegunConfig = aplicarRecargoMensualidadSegunConfig;
 
@@ -2809,21 +2825,7 @@ exports.getMensualidades = async (req, res) => {
       return raw;
     });
 
-    const historialesCredito = new Map();
-    for (const mensualidad of mensualidadesCompat) {
-      const id = mensualidad.id_alumno?._id || mensualidad.id_alumno;
-      if (!id || historialesCredito.has(String(id))) continue;
-      historialesCredito.set(String(id), await obtenerTrazabilidadCredito(id, tenantModels, {
-        saldoActual: mensualidad.id_alumno?.saldo_a_favor_mensualidades || 0
-      }));
-    }
-    for (const mensualidad of mensualidadesCompat) {
-      const id = mensualidad.id_alumno?._id || mensualidad.id_alumno;
-      const movimiento = historialesCredito.get(String(id))?.movimientos.get(String(mensualidad._id));
-      if (!movimiento) continue;
-      Object.assign(mensualidad, movimiento);
-      if (movimiento.credito_en_revision > 0) mensualidad.estatus = 'En revision';
-    }
+    await completarTrazabilidadCreditoMensualidades(mensualidadesCompat, tenantModels);
     const alumnosConSaldo = new Map(mensualidades.map((item) => [String(item.id_alumno?._id), item.id_alumno])
       .filter(([, alumno]) => Number(alumno?.saldo_a_favor_mensualidades) > 0));
     const cotizaciones = new Map();
@@ -2849,12 +2851,13 @@ exports.getMensualidades = async (req, res) => {
 
 exports.getInscripciones = async (req, res) => {
   try {
+    const tenantModels = await getTenantMensualidadModels(req);
     const {
       Representante: TenantRepresentante,
       Alumno: TenantAlumno,
       Mensualidad: TenantMensualidad,
       PagoDetalle: TenantPagoDetalle
-    } = await getTenantMensualidadModels(req);
+    } = tenantModels;
 
     const filtro = {};
     let ownedAlumnoIds = null;
@@ -2956,6 +2959,7 @@ exports.getInscripciones = async (req, res) => {
       })
       .filter((m) => Number(m.monto_inscripcion_visual || 0) > 0);
 
+    await completarTrazabilidadCreditoMensualidades(inscripciones, tenantModels);
     return res.json(inscripciones);
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -2995,7 +2999,10 @@ exports.confirmarMensualidad = async (req, res) => {
       }, { $set: { verificacion_manual: { actor: String(req.user.id), fecha: new Date() } },
         $unset: { verificacion_pendiente: 1 } }), session);
       await guardarMensualidadConRecibo(actual, { session });
-      await sincronizarCreditoAlumno(actual.id_alumno?._id || actual.id_alumno, models, { session });
+      await sincronizarCreditoAlumno(actual.id_alumno?._id || actual.id_alumno, models, {
+        session, aplicarDisponible: true, actor: req.user,
+        prepararMensualidad: item => aplicarRecargoMensualidadSegunConfig(item, { models, persistir: false })
+      });
       return actual;
     }, { obligatoria: true });
     res.json({ message: 'Mensualidad confirmada', mensualidad });

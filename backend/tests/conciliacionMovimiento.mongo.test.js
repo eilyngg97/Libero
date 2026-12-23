@@ -73,7 +73,8 @@ suite('movimientos conciliados en Mongo aislado', () => {
   };
   beforeAll(async () => {
     const nombre = `libero_qa_movimiento_${Date.now()}_${process.pid}`;
-    connection = await mongoose.createConnection(`mongodb://127.0.0.1:27017/${nombre}?replicaSet=rs0`,
+    const port = process.env.MONGO_TEST_PORT || '27017';
+    connection = await mongoose.createConnection(`mongodb://127.0.0.1:${port}/${nombre}?replicaSet=rs0`,
       { serverSelectionTimeoutMS: 5000 }).asPromise();
     models = Object.fromEntries(['Alumno', 'Mensualidad', 'PagoDetalle', 'PagoAgrupado', 'UniformePedido', 'MovimientoConciliado']
       .map((nombreModelo) => [nombreModelo, getTenantModel(connection, nombreModelo)]));

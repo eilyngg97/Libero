@@ -51,11 +51,23 @@ async function prepararQR(recibo) {
     || recibo.datos.lineas.some((linea) => !Array.isArray(linea.importes))) {
     throw new Error('El desglose del recibo esta incompleto. No se puede descargar.');
   }
+  const subtotal = recibo.datos.monto_a_pagar;
+  if (subtotal != null && (!Number.isInteger(subtotal.indice) || subtotal.indice < 0
+    || subtotal.indice > recibo.datos.lineas.length || !Array.isArray(subtotal.importes)
+    || subtotal.importes.length !== recibo.datos.totales.length
+    || subtotal.importes.some((importe) => !recibo.datos.totales.some((total) => total.moneda === importe.moneda)
+      || !Number.isFinite(importe.monto) || importe.monto < 0)
+    || new Set(subtotal.importes.map((importe) => importe.moneda)).size !== subtotal.importes.length)) {
+    throw new Error('El monto a pagar del recibo esta incompleto. No se puede descargar.');
+  }
   return { ...recibo, qr: await QRCode.toDataURL(recibo.verificacion_url, { width: 240, margin: 2, errorCorrectionLevel: 'M' }) };
 }
 
 export function ReciboDocumento({ recibo }) {
   const { datos } = recibo;
+  const subtotal = datos.monto_a_pagar && <div className="recibo-subtotal"><span>Monto total a pagar</span><strong>
+    {datos.monto_a_pagar.importes.map((importe) => <span className="recibo-importe" key={importe.moneda}>{monto(importe.monto)} {monedaVisible(importe.moneda)}</span>)}
+  </strong></div>;
   return (
     <article className="recibo-documento" aria-label={`Recibo ${recibo.numero}`}>
       <header className="recibo-cabecera">
@@ -84,9 +96,13 @@ export function ReciboDocumento({ recibo }) {
           <div><dt>Concepto</dt><dd>{datos.concepto}</dd></div>
         </dl>
         <div className="recibo-desglose" aria-label="Desglose financiero">
-          {datos.lineas.map((linea, index) => <div key={index}><span>{linea.concepto}</span><strong>
-            {linea.importes.map((importe) => <span className="recibo-importe" key={importe.moneda}>{monto(importe.monto)} {monedaVisible(importe.moneda)}</span>)}
-          </strong></div>)}
+          {datos.lineas.map((linea, index) => <React.Fragment key={index}>
+            {datos.monto_a_pagar?.indice === index && subtotal}
+            <div><span>{linea.concepto}</span><strong>
+              {linea.importes.map((importe) => <span className="recibo-importe" key={importe.moneda}>{monto(importe.monto)} {monedaVisible(importe.moneda)}</span>)}
+            </strong></div>
+          </React.Fragment>)}
+          {datos.monto_a_pagar?.indice === datos.lineas.length && subtotal}
         </div>
         {datos.totales.length > 1 && <small>Desglose distribuido proporcionalmente entre las monedas de los pagos.</small>}
         <dl>

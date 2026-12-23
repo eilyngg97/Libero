@@ -124,6 +124,7 @@ describe('protecciones de la reasignacion de pagos Monarca', () => {
 const suite = process.env.RUN_MONGO_CREDIT_TESTS === '1' ? describe : describe.skip;
 
 suite('reasignacion Monarca en Mongo temporal aislado', () => {
+  const port = process.env.MONGO_TEST_PORT || '27017';
   let connection;
   let models;
   let datos;
@@ -131,7 +132,7 @@ suite('reasignacion Monarca en Mongo temporal aislado', () => {
   jest.setTimeout(30000);
 
   beforeAll(async () => {
-    connection = await mongoose.createConnection(`mongodb://127.0.0.1:27017/libero_qa_monarca_${Date.now()}_${process.pid}?replicaSet=rs0`,
+    connection = await mongoose.createConnection(`mongodb://127.0.0.1:${port}/libero_qa_monarca_${Date.now()}_${process.pid}?replicaSet=rs0`,
       { serverSelectionTimeoutMS: 3000 }).asPromise();
     models = Object.fromEntries(['Mensualidad', 'PagoDetalle', 'PagoAgrupado', 'Alumno'].map((nombre) => [nombre, getTenantModel(connection, nombre)]));
     await Promise.all(Object.values(models).map((model) => model.init()));
@@ -214,17 +215,17 @@ suite('reasignacion Monarca en Mongo temporal aislado', () => {
   test.each([false, true])('el CLI persiste reporte y respaldo EJSON antes de confirmar; modo parcial=%s', async (soloElegibles) => {
     if (soloElegibles) await prepararDosExcluidas();
     const directorio = await fs.mkdtemp(path.join(os.tmpdir(), 'libero-qa-monarca-'));
-    const core = await mongoose.createConnection(`mongodb://127.0.0.1:27017/${connection.name}_core?replicaSet=rs0`,
+    const core = await mongoose.createConnection(`mongodb://127.0.0.1:${port}/${connection.name}_core?replicaSet=rs0`,
       { serverSelectionTimeoutMS: 3000 }).asPromise();
     try {
       await core.db.collection('tenants').insertOne({ tenantId: 'monarca', estado: 'active', nombre: 'Solo QA',
-        domains: ['monarca.qa.invalid'], dbUri: `mongodb://127.0.0.1:27017/${connection.name}?replicaSet=rs0` });
+        domains: ['monarca.qa.invalid'], dbUri: `mongodb://127.0.0.1:${port}/${connection.name}?replicaSet=rs0` });
       const reportePath = path.join(directorio, 'vista-previa.ejson');
       const scriptPath = path.join(__dirname, '..', 'scripts', 'reasignar_pagos_monarca_octubre.js');
       const ejecutar = (extra = []) => spawnSync(process.execPath, [scriptPath, '--tenant-id=monarca', `--reporte=${reportePath}`,
         ...(soloElegibles ? ['--solo-elegibles'] : []), ...extra],
         { encoding: 'utf8', timeout: 20000, env: { ...process.env,
-          CORE_MONGO_URI_CURRENT: `mongodb://127.0.0.1:27017/${core.name}?replicaSet=rs0` } });
+          CORE_MONGO_URI_CURRENT: `mongodb://127.0.0.1:${port}/${core.name}?replicaSet=rs0` } });
       const antes = await snapshotBD();
       const simulacion = ejecutar();
       expect({ status: simulacion.status, stderr: simulacion.stderr }).toEqual({ status: 0, stderr: '' });

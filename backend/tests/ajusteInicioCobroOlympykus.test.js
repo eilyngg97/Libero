@@ -63,7 +63,8 @@ suite('ajuste de Olympykus en Mongo temporal, sin datos reales', () => {
   jest.setTimeout(30000);
 
   beforeAll(async () => {
-    connection = await mongoose.createConnection(`mongodb://127.0.0.1:27017/libero_qa_credit_olympykus_${Date.now()}_${process.pid}?replicaSet=rs0`, {
+    const port = process.env.MONGO_TEST_PORT || '27017';
+    connection = await mongoose.createConnection(`mongodb://127.0.0.1:${port}/libero_qa_credit_olympykus_${Date.now()}_${process.pid}?replicaSet=rs0`, {
       serverSelectionTimeoutMS: 5000
     }).asPromise();
     models = Object.fromEntries(['Alumno', 'Mensualidad', 'PagoDetalle', 'PagoAgrupado', 'Sede',

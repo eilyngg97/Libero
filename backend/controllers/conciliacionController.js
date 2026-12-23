@@ -12,6 +12,7 @@ const { aplicarSession, ejecutarConTransaccion } = require('../services/financeT
 const { guardarMensualidadConRecibo } = require('../services/paymentReceipt');
 const { MONTO_TOLERANCIA_BS, obtenerCoberturaMensualidad } = require('../services/monthlyPaymentCoverage');
 const { actualizarRevisionCredito, sincronizarCreditoAlumno, liberarCreditoOrigen } = require('../services/monthlyCredit');
+const { aplicarRecargoMensualidadSegunConfig } = require('./mensualidadController');
 const { confirmarPagoCampania, agruparPagosCampania } = require('../services/campaniaPaymentConfirmation');
 const { resolveRequestTenantId } = require('../services/tenantFallbackService');
 const { identificarMovimiento, revisionRegistro, crearPrueba, verificarPrueba, errorConciliacion } = require('../services/conciliacionMovimiento');
@@ -77,6 +78,8 @@ async function getTenantConciliacionModels(req) {
     PagoDetalle: getTenantModel(connection, 'PagoDetalle'),
     PagoAgrupado: getTenantModel(connection, 'PagoAgrupado'),
     Alumno: getTenantModel(connection, 'Alumno'),
+    Sede: getTenantModel(connection, 'Sede'),
+    TenantConfig: getTenantModel(connection, 'TenantConfig'),
     UniformePedido: getTenantModel(connection, 'UniformePedido')
   };
 }
@@ -1521,7 +1524,10 @@ exports.confirmarMatchTotal = async (req, res) => {
         await actualizarRevisionCredito(mensualidad, tenantModels, { session });
         if (mensualidad.credito_en_revision > 0) mensualidad.estatus = 'En revision';
         await guardarMensualidadConRecibo(mensualidad, { session });
-        if (tieneCredito) await sincronizarCreditoAlumno(mensualidad.id_alumno?._id || mensualidad.id_alumno, tenantModels, { session });
+        if (tieneCredito) await sincronizarCreditoAlumno(mensualidad.id_alumno?._id || mensualidad.id_alumno, tenantModels, {
+          session, aplicarDisponible: true, actor: req.user,
+          prepararMensualidad: item => aplicarRecargoMensualidadSegunConfig(item, { models: tenantModels, persistir: false })
+        });
         actualizadas += 1;
       }
       return actualizadas;
