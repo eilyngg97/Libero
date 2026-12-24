@@ -495,15 +495,11 @@ function EstadisticasFinanzas() {
         : (String(item?.tipo || '').toLowerCase() === 'media_beca'
           ? 'Media beca'
           : (String(item?.tipo || '').toLowerCase() === 'monto_personalizado' ? 'Personalizado' : String(item?.label || '-'))),
-      esperado: redondear(item?.esperado),
-      cobrado: redondear(item?.cobrado),
-      pendiente: redondear(item?.pendiente)
+      esperado: Number(item?.esperado || 0),
+      cobrado: Number(item?.cobrado || 0),
+      pendiente: Number(item?.pendiente || 0)
     }))
   ), [cobranzaTiposRows]);
-
-  function redondear(value) {
-    return Math.round(Number(value || 0));
-  }
 
   const onExport = () => {
     const separator = ';';
@@ -786,7 +782,7 @@ function EstadisticasFinanzas() {
                   Cobranza por Tipo de Mensualidad
                 </Typography>
                 <Typography sx={{ color: '#94a3b8', fontSize: { xs: 13, md: 14 } }}>
-                  Esperado vs cobrado real de alumnos en monto sede, media beca y monto personalizado ({chartMonthTitle}).
+                  Mensualidades de {chartMonthTitle}: lo que se espera cobrar y lo cobrado, sin importar cuándo se pagaron.
                 </Typography>
               </Box>
               <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>

@@ -269,7 +269,7 @@ function Dashboard() {
       try {
         const anioActual = new Date().getFullYear();
         const res = await fetchConSesion(
-          `${apiBase}/api/mensualidades/dolares-pagados-por-sede?mes=${mesGraficaSeleccionado}&anio=${anioActual}&tipo=mensualidades`
+          `${apiBase}/api/mensualidades/dolares-pagados-por-sede?mes=${mesGraficaSeleccionado}&anio=${anioActual}&tipo=mensualidades&criterio=periodo`
         );
         const data = await res.json();
         if (res.ok && data && Array.isArray(data.sedes)) {
@@ -1048,7 +1048,7 @@ function Dashboard() {
                   <div className="pagos-sede-title-icon">$</div>
                   <div className="pagos-sede-title-block">
                     <h3>Mensualidades confirmadas por sede</h3>
-                    <span className="pagos-sede-subtitle">Solo mensualidades, con fecha real del pago y estado confirmado</span>
+                    <span className="pagos-sede-subtitle">Mensualidades del mes seleccionado con estado confirmado, sin importar la fecha de pago</span>
                   </div>
                 </div>
                 <select
@@ -1093,7 +1093,7 @@ function Dashboard() {
                         <LabelList
                           dataKey="monto_pagado"
                           position="top"
-                          formatter={formatMontoBarra}
+                          formatter={(value) => `${simboloMonedaActiva}${Number(value || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
                           fill="#374151"
                           fontSize={12}
                           fontWeight={700}
