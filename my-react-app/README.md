@@ -2,6 +2,109 @@
 
 This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
 
+## Dominio principal y acceso por academia
+
+`https://apex.com.ve/` y `https://www.apex.com.ve/` muestran la landing publica
+de APEX sin consultar ni validar un tenant. `/login` en esos dominios redirige
+a `/`; el boton **Iniciar sesion** permite elegir el subdominio de la academia.
+Cada academia conserva su login en `https://<academia>.apex.com.ve/login`,
+con validacion del host e identidad obtenida del backend.
+La landing de Villasport y la vista local de APEX en `/apex` se mantienen.
+
+El hero presenta el texto a la izquierda y el mockup `apex-hero-devices.png` a la
+derecha, con luces magenta y naranja. En movil se apilan texto e imagen. El mockup
+se carga sin espera diferida y es independiente de la imagen de la seccion Plataforma.
+Los botones de demostracion e informacion conservan sus acciones.
+
+La franja **Academias que ya crecen con APEX** conserva los logos y la cinta
+animada dentro de una tarjeta oscura. El titulo aparece a la izquierda en
+escritorio y encima de los logos en pantallas pequenas.
+
+En `#apex-plataforma`, el texto y los beneficios se muestran a la izquierda de la
+tableta con gestion de alumnos (`apex-students-tablet.png`) en escritorio; en tablet y movil, el texto aparece primero
+y la imagen debajo. **Descubrir APEX** enlaza a las soluciones de la misma pagina.
+
+Las soluciones conservan sus textos en tarjetas compactas con iconos circulares
+a la izquierda y una flecha que abre el detalle existente. La cuadricula pasa de
+tres columnas a dos en tablet y a una en movil.
+
+Las imagenes de la tableta, Rosters y equipo aparecen suavemente una sola vez al
+entrar en pantalla. En dispositivos con cursor, los mockups resaltan y las tarjetas
+del equipo se elevan al pasar sobre ellos. Estos efectos se desactivan con la
+preferencia de movimiento reducido del dispositivo.
+
+La landing de APEX incluye una seccion de testimonios entre el equipo y las
+preguntas frecuentes, adaptada a escritorio y movil. Por ahora muestra nombres
+y comentarios ficticios, identificados como contenido de ejemplo. Para sustituirlos
+por testimonios reales, actualizar `testimonials` en
+`src/components/apex/ApexLandingPage.js` y retirar el aviso de ejemplo solo cuando
+todos los testimonios hayan sido reemplazados.
+
+Para publicar esta correccion, ejecutar `npm run build` y desplegar el contenido
+de `build` en el directorio que sirve Nginx. No requiere cambiar el backend,
+las bases de datos ni `DEFAULT_TENANT_DOMAINS`: las rutas publicas anteriores
+no dependen de ese fallback. Las demas rutas conservan su comportamiento.
+Validar en el navegador ambos dominios principales, su `/login` y el login
+de una academia; `curl` del HTML no verifica las redirecciones del router.
+
+## APEX Wrapped de la academia
+
+Disponible desde la tarjeta **APEX Wrapped** del dashboard, antes de
+**Actividades pendientes** (`/estadisticas/wrapped`), para quienes tienen
+`dashboard.stats`. En el dashboard operativo aparece al inicio de la columna
+derecha con el mismo permiso. Ya no se muestra en el menu de Estadisticas.
+Requiere desplegar tambien el backend:
+`GET /api/wrapped?anio=2026` esta autenticado y consulta los modelos del tenant.
+No modifica datos ni publica enlaces de acceso a la academia.
+
+La vista muestra automaticamente el anio actual, sin selector de anio. Las cinco historias
+usan solo datos agregados: atletas activos actualmente, torneos por
+`createdAt` y constancias generadas segun las operaciones de tipo
+`generacion_constancia` registradas durante el anio. Incluye las generaciones de
+administradores y usuarios, sin filtrar por actor. Cada generacion registrada cuenta
+una vez, incluso si se vuelve a generar una constancia para el mismo atleta.
+No se cuentan solicitudes ni clics en Descargar, ni se reconstruyen generaciones
+anteriores al registro de operaciones. La cuarta historia y el resumen final usan
+esta misma metrica.
+La segunda historia y el resumen muestran los atletas que la academia esta formando
+actualmente: `activo != false` y `dado_de_baja != true`, igual que el conteo por sede.
+No se filtran por fecha de inscripcion ni por fecha de alta en APEX; incluye a los
+atletas anteriores a la adopcion del sistema. Es un conteo actual al corte, no
+inscripciones nuevas ni una distribucion mensual o un crecimiento historico.
+La historia de torneos conserva los torneos creados y agrega los rosters descargados:
+cuenta las operaciones `descarga_roster` del anio, tanto PDF como DOC, sin filtrar
+por actor o por anio de creacion del torneo/roster. Cada descarga registrada cuenta,
+incluidas las descargas repetidas del mismo roster; no es un conteo de documentos
+unicos. El resumen final incluye tambien esta cifra.
+No se infieren victorias, partidos jugados, asistencia ni crecimiento porcentual.
+Los registros eliminados o sin fecha no se reconstruyen; no es una foto historica
+inmutable. El resumen cubre toda la academia, independientemente de la sede elegida.
+
+Las historias tienen navegacion manual, reproduccion opcional y respetan movimiento
+reducido. **Preparar para WhatsApp** genera la historia visible como PNG
+1080x1920 sin controles; el dialogo permite descargarla y, si el navegador admite
+compartir archivos, abrir el menu nativo para compartir. El usuario elige
+WhatsApp/Mi estado, o sube la descarga manualmente. Las animaciones son del visor:
+la exportacion es una imagen, no un video. No incluye datos financieros ni
+identificadores o nombres de atletas. Un error de consulta no se presenta como ceros.
+
+Pruebas: en `backend`, `npm test -- --runTestsByPath tests\wrapped.test.js`;
+en `my-react-app`, `npm test -- --watchAll=false --runInBand --runTestsByPath
+src\components\apex\AcademyWrapped.test.js`.
+
+## Excel de cargos de campanas
+
+En **Cobros adicionales > Cargos de la campana**, **Descargar Excel** genera un
+archivo `.xlsx` con todos los resultados de los filtros activos (busqueda de atleta,
+sede, condicion, estado y tipo de cobro), no solo la pagina visible.
+Incluye importes y saldos como numeros, moneda, nota interna y estado visible.
+La columna Estado conserva colores de fondo y texto: pagado/cubierto en verde,
+pendiente en naranja, en revision en amarillo, abono en marron, no aplica en azul
+y retirado en gris.
+Los cobros por representante incluyen responsable y atletas cubiertos, sin
+duplicar el importe por cada atleta. Sin coincidencias, la descarga se deshabilita;
+si falla, se muestra un error y se permite reintentar. Solo requiere desplegar el frontend.
+
 ## Inicio de sesion
 
 El login presenta la identidad APEX junto al nombre, logo y lema de la academia
@@ -48,6 +151,28 @@ automatico. El rediseno solo requiere actualizar el frontend.
   Para retirar atletas de un equipo oficial primero debe pasarse a borrador.
 - Los guardados concurrentes del roster se verifican por versión y notifican
   el conflicto, para evitar que dos ediciones sobrescriban datos o excedan el cupo.
+
+## Columnas de roster por torneo
+
+En el editor de cualquier roster, **Columnas del torneo** permite mostrar,
+ocultar y ordenar las ocho columnas existentes arrastrando el icono de puntos
+con el raton o el dedo. Con teclado, enfoca ese icono, pulsa Espacio para
+seleccionar, usa las flechas para mover y pulsa Espacio para soltar o Escape
+para cancelar.
+La vista previa se actualiza al instante y redistribuye el ancho disponible.
+Debe quedar al menos una columna visible; ocultar una columna no elimina datos.
+
+**Guardar columnas del torneo** aplica el formato a todos los equipos actuales
+y futuros de ese torneo, sin modificar otros torneos. **Guardar cambios** y las
+descargas DOC/PDF tambien guardan primero los cambios pendientes de columnas.
+**Restablecer formato original** recupera las ocho columnas en su orden inicial
+y requiere guardar para aplicarlo.
+
+El formato se almacena en el torneo, no en cada roster. Los torneos antiguos
+mantienen las columnas originales hasta que se configure otro formato.
+Los cambios requieren `rosters.manage`; una version desactualizada se rechaza
+sin sobrescribir ni descartar el borrador. Recarga el editor para ver cambios
+realizados desde otro equipo. Esta funcion requiere actualizar el backend.
 
 ## Recordatorio de cumpleaños
 

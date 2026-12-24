@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 const { getTenantBusinessConnection } = require('../config/tenantBusinessConnection');
 const { getTenantModel } = require('../services/tenantModelService');
-const { userRepresentsAlumno } = require('../services/paymentOwnership');
+const { userOwnsAlumno, userRepresentsAlumno } = require('../services/paymentOwnership');
 
 async function getTenantOwnershipModels(req) {
   const tenantConfig = req.tenant || { tenantId: req.tenantId };
@@ -24,18 +24,6 @@ async function getTenantOwnershipModels(req) {
 
 function isEndUser(req) {
   return req.user?.rol === 'usuario';
-}
-
-async function userOwnsAlumno(userId, alumno, RepresentanteModel) {
-  if (!alumno) return false;
-  if (alumno.usuario && String(alumno.usuario) === String(userId)) {
-    return true;
-  }
-  if (!alumno.representante) {
-    return false;
-  }
-  const representante = await RepresentanteModel.findById(alumno.representante).select('usuario');
-  return !!representante && String(representante.usuario) === String(userId);
 }
 
 exports.ensureAlumnoOwnershipFromParam = (paramName = 'id') => async (req, res, next) => {
@@ -109,7 +97,7 @@ exports.ensureMensualidadOwnershipFromBody = (fieldName = 'id_mensualidad') => a
     return res.status(404).json({ error: 'Mensualidad no encontrada' });
   }
 
-  const esPropio = await userRepresentsAlumno(req.user.id, mensualidad.id_alumno, Representante);
+  const esPropio = await userOwnsAlumno(req.user.id, mensualidad.id_alumno, Representante);
   if (!esPropio) return res.status(403).json({ error: 'No tienes permiso para esta mensualidad' });
 
   next();
@@ -127,7 +115,7 @@ exports.ensureMensualidadOwnershipFromParam = (paramName = 'id_mensualidad') => 
     return res.status(404).json({ error: 'Mensualidad no encontrada' });
   }
 
-  const esPropio = await userRepresentsAlumno(req.user.id, mensualidad.id_alumno, Representante);
+  const esPropio = await userOwnsAlumno(req.user.id, mensualidad.id_alumno, Representante);
   if (!esPropio) return res.status(403).json({ error: 'No tienes permiso para esta mensualidad' });
 
   next();
@@ -163,7 +151,7 @@ exports.ensurePagoOwnershipFromParam = (paramName = 'id_pago') => async (req, re
     return res.status(404).json({ error: 'Mensualidad no encontrada' });
   }
 
-  const esPropio = await userRepresentsAlumno(req.user.id, mensualidad.id_alumno, Representante);
+  const esPropio = await userOwnsAlumno(req.user.id, mensualidad.id_alumno, Representante);
   if (!esPropio) return res.status(403).json({ error: 'No tienes permiso para este pago' });
 
   next();

@@ -29,6 +29,7 @@
 .recibo-desglose { padding: 12px 0; border-bottom: 1px solid #f1f5f9; }
 .recibo-desglose > div { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; }
 .recibo-desglose strong { text-align: right; flex-shrink: 0; }
+.recibo-desglose .recibo-subtotal { border-top: 1px solid #e2e8f0; margin-top: 5px; padding-top: 7px; font-weight: bold; }
 .recibo-importe { display: block; }
 .recibo-pie { display: flex; align-items: center; gap: 12px; margin-top: 16px; font-size: 0.85em; }
 .recibo-pie img { width: 100px; height: 100px; display: block; }

@@ -15,9 +15,12 @@ const { resolveRequestTenantId } = require('../services/tenantFallbackService');
 
 const { obtenerCoberturaMensualidad } = require('../services/monthlyPaymentCoverage');
 const { cotizarCreditosAlumno, proyectarCreditoMensualidades, obtenerTrazabilidadCredito, tomarCredito,
-  actualizarRevisionCredito, sincronizarCreditoAlumno } = require('../services/monthlyCredit');
+  actualizarRevisionCredito, sincronizarCreditoAlumno, aplicarCreditoPendienteAlumno,
+  completarTrazabilidadCreditoMensualidades } = require('../services/monthlyCredit');
 const { aplicarSession, ejecutarConTransaccion } = require('../services/financeTransaction');
 const { guardarMensualidadConRecibo } = require('../services/paymentReceipt');
+const { serializarConfirmacion, verificarConfirmacionManual } = require('../services/conciliacionHistorial');
+const { respuestaConflictoManual } = require('../services/conciliacionConflictos');
 const SALDO_A_FAVOR_CONSUMIDO_ERROR = 'El saldo a favor de esta mensualidad ya fue consumido en meses posteriores.';
 
 function esErrorSaldoAFavorConsumido(err) {
@@ -517,6 +520,45 @@ function distribuirPagoPorConcepto(totalPagado, componentes = {}) {
   };
 }
 
+function calcularCobrosPorMensualidad(mensualidades, pagos) {
+  const mensualidadMap = new Map(mensualidades.map((item) => [String(item._id), item]));
+  const cobros = new Map();
+  const pagosOrdenados = [...pagos].sort((a, b) => {
+    const fechaA = new Date(a.fecha_pago || a.createdAt || 0).getTime() || 0;
+    const fechaB = new Date(b.fecha_pago || b.createdAt || 0).getTime() || 0;
+    return fechaA - fechaB;
+  });
+
+  for (const pago of pagosOrdenados) {
+    const id = String(pago.id_mensualidad || '');
+    const mensualidad = mensualidadMap.get(id);
+    if (!mensualidad || !esEstatusIngresoConfirmado(mensualidad.estatus)) continue;
+
+    const componentes = obtenerComponentesMensualidad(mensualidad);
+    const cobro = cobros.get(id) || { inscripciones: 0, mensualidades: 0, total: 0 };
+    const monto = redondearMonto(Number(pago.monto_pagado) || 0);
+    const saldoInscripcion = Math.max(0, componentes.componenteInscripcion - cobro.inscripciones);
+    const inscripcion = redondearMonto(Math.min(monto, saldoInscripcion));
+    cobro.inscripciones = redondearMonto(cobro.inscripciones + inscripcion);
+    cobro.mensualidades = redondearMonto(cobro.mensualidades + Math.max(0, monto - inscripcion));
+    cobro.total = redondearMonto(cobro.total + monto);
+    cobros.set(id, cobro);
+  }
+
+  for (const mensualidad of mensualidades) {
+    const id = String(mensualidad._id);
+    if (cobros.has(id) || !esEstatusIngresoConfirmado(mensualidad.estatus)) continue;
+    const componentes = obtenerComponentesMensualidad(mensualidad);
+    const total = redondearMonto(componentes.componenteInscripcion + componentes.componenteMensualidad);
+    cobros.set(id, {
+      inscripciones: componentes.componenteInscripcion,
+      mensualidades: componentes.componenteMensualidad,
+      total: total > 0 ? total : redondearMonto(Number(mensualidad.monto_esperado) || 0)
+    });
+  }
+  return cobros;
+}
+
 function esTipoMensualidadBecaCompleta(tipoMensualidad) {
   return String(tipoMensualidad || '').toLowerCase() === 'beca_completa';
 }
@@ -687,8 +729,7 @@ async function aplicarRecargoMensualidadSegunConfig(
   const recargoEfectivo = await obtenerRecargoEfectivoAlumno(alumno, models, configCobro);
   const recargoUsdEfectivo = Number(recargoEfectivo.recargoUsd) || 0;
 
-  // Regla de negocio: la mensualidad inicial de inscripción no lleva recargo.
-  if (mensualidad.es_inscripcion) {
+  if (mensualidad.es_inscripcion || mensualidad.tipo_registro_inicial === 'reingreso') {
     return {
       aplicado: false,
       configCobro,
@@ -1470,6 +1511,13 @@ function obtenerMontoSinRecargoMensualidad(mensualidad) {
 }
 
 function obtenerMotivoOmitirRecargoSede(mensualidad, { configCobro = null, fechaReferencia = new Date() } = {}) {
+  if (mensualidad?.tipo_registro_inicial === 'reingreso') {
+    return {
+      code: 'NO_APLICABLE_REINGRESO',
+      message: 'Mensualidad inicial de reingreso no lleva recargo'
+    };
+  }
+
   if (mensualidad?.es_inscripcion === true) {
     return {
       code: 'NO_APLICABLE_INSCRIPCION',
@@ -1807,6 +1855,20 @@ async function generarMensualidadesMesCore(options = {}) {
   }
 
   return creadas;
+}
+
+async function aplicarSaldosPendientesCore({ models = {} } = {}) {
+  const modelos = resolveMensualidadModels(models);
+  const alumnos = await modelos.Alumno.find({ saldo_a_favor_mensualidades: { $gt: 0 } }).select('_id');
+  let aplicadas = 0;
+  for (const alumno of alumnos) {
+    aplicadas += await ejecutarConTransaccion(modelos.Mensualidad, session =>
+      aplicarCreditoPendienteAlumno(alumno._id, modelos, {
+        session,
+        prepararMensualidad: item => aplicarRecargoMensualidadSegunConfig(item, { models: modelos, persistir: false })
+      }), { obligatoria: true });
+  }
+  return aplicadas;
 }
 
 function obtenerMesSiguiente(fechaBase = new Date()) {
@@ -2202,6 +2264,7 @@ exports.actualizarRetrasados = async (req, res) => {
 
 exports.generarMensualidadesMesCore = generarMensualidadesMesCore;
 exports.actualizarRetrasadosCore = actualizarRetrasadosCore;
+exports.aplicarSaldosPendientesCore = aplicarSaldosPendientesCore;
 exports.generarMensualidadesPendientesAlumno = generarMensualidadesPendientesAlumno;
 exports.aplicarRecargoMensualidadSegunConfig = aplicarRecargoMensualidadSegunConfig;
 
@@ -2577,6 +2640,52 @@ exports.getRevisionesRecargo = async (req, res) => {
   }
 };
 
+exports.getBilleteras = async (req, res) => {
+  if (req.user?.rol === 'usuario') {
+    return res.status(403).json({ error: 'No tienes permiso para consultar las billeteras de alumnos.' });
+  }
+  const sede = req.query.id_sede;
+  if (sede !== undefined && (typeof sede !== 'string' || !mongoose.isValidObjectId(sede))) {
+    return res.status(400).json({ error: 'Sede invalida.' });
+  }
+
+  try {
+    const models = await getTenantMensualidadModels(req);
+    const filtro = { saldo_a_favor_mensualidades: { $gt: 0 } };
+    if (sede) filtro.sede = sede;
+    const alumnos = await models.Alumno.find(filtro)
+      .select('nombres apellidos cedula sede categoria activo dado_de_baja estado tipo_mensualidad dia_limite_personalizado saldo_a_favor_mensualidades')
+      .populate('sede', 'nombre')
+      .lean();
+    const billeteras = [];
+    for (const alumno of alumnos) {
+      const saldoCentavos = Math.round(Number(alumno.saldo_a_favor_mensualidades) * 100);
+      if (!Number.isSafeInteger(saldoCentavos) || saldoCentavos < 0) {
+        throw new Error('Un alumno tiene un saldo de billetera invalido.');
+      }
+      if (saldoCentavos === 0) continue;
+      const trazabilidad = await obtenerTrazabilidadCredito(alumno._id, models, {
+        saldoActual: saldoCentavos / 100
+      });
+      const revisionCentavos = Math.min(saldoCentavos, trazabilidad.disponibles.reduce((total, fuente) => (
+        total + (fuente.provisional ? Math.max(0, fuente.disponible) : 0)
+      ), 0));
+      billeteras.push({
+        alumno,
+        saldo_total: saldoCentavos / 100,
+        saldo_disponible: (saldoCentavos - revisionCentavos) / 100,
+        saldo_en_revision: revisionCentavos / 100
+      });
+    }
+    billeteras.sort((a, b) => b.saldo_disponible - a.saldo_disponible
+      || b.saldo_total - a.saldo_total
+      || `${a.alumno.nombres} ${a.alumno.apellidos}`.localeCompare(`${b.alumno.nombres} ${b.alumno.apellidos}`, 'es'));
+    return res.json({ billeteras });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+};
+
 // Consultar mensualidades (por sede, alumno, mes, año)
 exports.getMensualidades = async (req, res) => {
   try {
@@ -2609,6 +2718,13 @@ exports.getMensualidades = async (req, res) => {
       }
     }
 
+    if (req.query.id_mensualidad) {
+      if (!mongoose.isValidObjectId(req.query.id_mensualidad)) {
+        return res.status(400).json({ error: 'id_mensualidad invalido' });
+      }
+      if (filtro._id) filtro.$and = [{ _id: req.query.id_mensualidad }];
+      else filtro._id = req.query.id_mensualidad;
+    }
     if (req.query.id_alumno) filtro.id_alumno = req.query.id_alumno;
     if (req.query.mes) filtro.mes = Number(req.query.mes);
     if (req.query.anio) filtro.anio = Number(req.query.anio);
@@ -2748,21 +2864,7 @@ exports.getMensualidades = async (req, res) => {
       return raw;
     });
 
-    const historialesCredito = new Map();
-    for (const mensualidad of mensualidadesCompat) {
-      const id = mensualidad.id_alumno?._id || mensualidad.id_alumno;
-      if (!id || historialesCredito.has(String(id))) continue;
-      historialesCredito.set(String(id), await obtenerTrazabilidadCredito(id, tenantModels, {
-        saldoActual: mensualidad.id_alumno?.saldo_a_favor_mensualidades || 0
-      }));
-    }
-    for (const mensualidad of mensualidadesCompat) {
-      const id = mensualidad.id_alumno?._id || mensualidad.id_alumno;
-      const movimiento = historialesCredito.get(String(id))?.movimientos.get(String(mensualidad._id));
-      if (!movimiento) continue;
-      Object.assign(mensualidad, movimiento);
-      if (movimiento.credito_en_revision > 0) mensualidad.estatus = 'En revision';
-    }
+    await completarTrazabilidadCreditoMensualidades(mensualidadesCompat, tenantModels);
     const alumnosConSaldo = new Map(mensualidades.map((item) => [String(item.id_alumno?._id), item.id_alumno])
       .filter(([, alumno]) => Number(alumno?.saldo_a_favor_mensualidades) > 0));
     const cotizaciones = new Map();
@@ -2788,12 +2890,13 @@ exports.getMensualidades = async (req, res) => {
 
 exports.getInscripciones = async (req, res) => {
   try {
+    const tenantModels = await getTenantMensualidadModels(req);
     const {
       Representante: TenantRepresentante,
       Alumno: TenantAlumno,
       Mensualidad: TenantMensualidad,
       PagoDetalle: TenantPagoDetalle
-    } = await getTenantMensualidadModels(req);
+    } = tenantModels;
 
     const filtro = {};
     let ownedAlumnoIds = null;
@@ -2895,6 +2998,7 @@ exports.getInscripciones = async (req, res) => {
       })
       .filter((m) => Number(m.monto_inscripcion_visual || 0) > 0);
 
+    await completarTrazabilidadCreditoMensualidades(inscripciones, tenantModels);
     return res.json(inscripciones);
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -2903,24 +3007,55 @@ exports.getInscripciones = async (req, res) => {
 
 // Confirmar mensualidad en revisión
 exports.confirmarMensualidad = async (req, res) => {
+  let models;
   try {
-    const models = await getTenantMensualidadModels(req);
+    models = await getTenantMensualidadModels(req);
+    models.UniformePedido = getTenantModel(models.connection, 'UniformePedido');
     const mensualidad = await ejecutarConTransaccion(models.Mensualidad, async (session) => {
+      await serializarConfirmacion(models.connection, session);
       const actual = await aplicarSession(models.Mensualidad.findById(req.params.id), session);
       if (!actual) throw Object.assign(new Error('Mensualidad no encontrada'), { status: 404 });
+      const pagos = await aplicarSession(models.PagoDetalle.find({ id_mensualidad: actual._id })
+        .select('_id id_mensualidad id_pago_agrupado metodo_pago referencia fecha_pago monto_pagado monto_pagado_bs createdAt'), session).lean();
+      const grupos = await aplicarSession(models.PagoAgrupado.find({
+        _id: { $in: pagos.map((pago) => pago.id_pago_agrupado).filter(Boolean) }
+      }).select('_id metodo_pago referencia fecha_pago estado'), session).lean();
+      await verificarConfirmacionManual(models, [...pagos.filter((pago) => !pago.id_pago_agrupado), ...grupos], session);
+      if (pagos.some((pago) => pago.id_pago_agrupado)
+        && grupos.some((grupo) => grupo.estado === 'En revision')) {
+        throw Object.assign(new Error('Confirma primero el pago agrupado desde su detalle.'), { status: 409 });
+      }
       await actualizarRevisionCredito(actual, models, { session });
       if (actual.credito_en_revision > 0) {
         throw Object.assign(new Error('El credito aplicado depende de un pago que sigue en revision. Confirma primero el pago de origen.'), { status: 409 });
       }
       actual.pago_en_revision = false;
-      actual.estatus = 'Pagado';
+      const { totalPagado, cubreEsperadoConTolerancia } = obtenerCoberturaMensualidad(actual.monto_esperado, pagos);
+      actual.estatus = Number(actual.monto_esperado) <= 0 || cubreEsperadoConTolerancia
+        ? 'Pagado' : (totalPagado > 0 ? 'Abono' : 'Pendiente');
+      await aplicarSession(models.PagoDetalle.updateMany({
+        _id: { $in: pagos.filter((pago) => !pago.id_pago_agrupado).map((pago) => pago._id) }
+      }, { $set: { verificacion_manual: { actor: String(req.user.id), fecha: new Date() } },
+        $unset: { verificacion_pendiente: 1 } }), session);
       await guardarMensualidadConRecibo(actual, { session });
-      await sincronizarCreditoAlumno(actual.id_alumno?._id || actual.id_alumno, models, { session });
+      await sincronizarCreditoAlumno(actual.id_alumno?._id || actual.id_alumno, models, {
+        session, aplicarDisponible: true, actor: req.user,
+        prepararMensualidad: item => aplicarRecargoMensualidadSegunConfig(item, { models, persistir: false })
+      });
       return actual;
     }, { obligatoria: true });
     res.json({ message: 'Mensualidad confirmada', mensualidad });
   } catch (err) {
-    res.status(err.status || 500).json({ error: err.message });
+    if (err.conflictos) {
+      try {
+        const conflictos = await respuestaConflictoManual(req, models, err.conflictos, err.movimientos);
+        return res.status(err.status).json({ error: err.message, conflictos });
+      } catch (detalleError) {
+        console.error('Error al consultar el detalle del conflicto de confirmacion:', detalleError);
+        return res.status(500).json({ error: 'No se pudo consultar el detalle del conflicto. No se confirmó el pago.' });
+      }
+    }
+    return res.status(err.status || 500).json({ error: err.message });
   }
 };
 
@@ -2939,10 +3074,17 @@ exports.editarMensualidadIndividual = async (req, res) => {
       return res.status(404).json({ error: 'Mensualidad no encontrada' });
     }
 
-    const montoEsperadoInput = req.body?.monto_esperado;
+    const editaMontoSinRecargo = req.body?.monto_sin_recargo_usd !== undefined;
+    if (editaMontoSinRecargo && req.body?.monto_esperado !== undefined) {
+      return res.status(400).json({ error: 'Envia solo monto_sin_recargo_usd o monto_esperado, no ambos' });
+    }
+    const montoEsperadoInput = editaMontoSinRecargo ? req.body.monto_sin_recargo_usd : req.body?.monto_esperado;
     const estatusInput = req.body?.estatus;
     const notaEdicion = normalizarNotaEdicion(req.body?.nota);
     const bloquearRecargoAutomatico = req.body?.bloquear_recargo_automatico === true;
+    if (editaMontoSinRecargo && bloquearRecargoAutomatico) {
+      return res.status(400).json({ error: 'La edicion del monto base no permite retirar o bloquear el recargo' });
+    }
 
     const montoEsperadoNormalizado = normalizarMontoOpcional(montoEsperadoInput);
     const estatusNormalizado = typeof estatusInput === 'string' ? estatusInput.trim().toLowerCase() : '';
@@ -2954,7 +3096,7 @@ exports.editarMensualidadIndividual = async (req, res) => {
       montoEsperadoInput !== '' &&
       montoEsperadoNormalizado === undefined
     ) {
-      return res.status(400).json({ error: 'monto_esperado inválido' });
+      return res.status(400).json({ error: `${editaMontoSinRecargo ? 'monto_sin_recargo_usd' : 'monto_esperado'} inválido` });
     }
 
     if (
@@ -2981,7 +3123,17 @@ exports.editarMensualidadIndividual = async (req, res) => {
         return res.status(400).json({ error: 'El monto_esperado no puede ser negativo' });
       }
 
+      const recargoAnterior = {
+        recargo_aplicado_usd: mensualidad.recargo_aplicado_usd,
+        aplica_recargo: mensualidad.aplica_recargo,
+        fecha_aplicacion_recargo: mensualidad.fecha_aplicacion_recargo
+      };
       aplicarMontoEsperadoManual(mensualidad, montoEsperadoNormalizado, req, notaEdicion, bloquearRecargoAutomatico);
+      if (editaMontoSinRecargo) {
+        Object.assign(mensualidad, recargoAnterior);
+        mensualidad.monto_esperado = redondearMonto(montoEsperadoNormalizado + (Number(recargoAnterior.recargo_aplicado_usd) || 0));
+        mensualidad.monto_con_recargo_usd = mensualidad.monto_esperado;
+      }
     }
 
     if (estatusNormalizado === 'exonerado') {
@@ -3244,6 +3396,7 @@ exports.getDolaresPagadosPorSede = async (req, res) => {
     const mes = req.query.mes ? Number(req.query.mes) : hoy.getMonth() + 1;
     const anio = req.query.anio ? Number(req.query.anio) : hoy.getFullYear();
     const tipo = String(req.query.tipo || 'mensualidades').trim().toLowerCase();
+    const criterio = String(req.query.criterio || 'fecha_pago').trim().toLowerCase();
 
     if (!Number.isInteger(mes) || mes < 1 || mes > 12) {
       return res.status(400).json({ error: 'Mes inválido' });
@@ -3254,11 +3407,21 @@ exports.getDolaresPagadosPorSede = async (req, res) => {
     if (!['total', 'mensualidades', 'inscripciones'].includes(tipo)) {
       return res.status(400).json({ error: 'Tipo inválido. Usa total, mensualidades o inscripciones.' });
     }
+    if (!['fecha_pago', 'periodo'].includes(criterio)) {
+      return res.status(400).json({ error: 'Criterio inválido. Usa fecha_pago o periodo.' });
+    }
 
     const inicioMes = new Date(Date.UTC(anio, mes - 1, 1, 0, 0, 0, 0));
     const finMes = new Date(Date.UTC(anio, mes, 1, 0, 0, 0, 0));
 
-    const pagos = await TenantPagoDetalle.find({
+    const mensualidadesPeriodo = criterio === 'periodo'
+      ? await TenantMensualidad.find({ mes, anio })
+        .select('_id id_alumno estatus fecha_pago monto_esperado monto_inscripcion monto_reingreso monto_primera_mensualidad monto_mensualidad_reingreso')
+        .lean()
+      : null;
+    const filtroPagos = criterio === 'periodo' ? {
+      id_mensualidad: { $in: mensualidadesPeriodo.map((item) => item._id) }
+    } : {
       $or: [
         { fecha_pago: { $gte: inicioMes, $lt: finMes } },
         {
@@ -3266,7 +3429,8 @@ exports.getDolaresPagadosPorSede = async (req, res) => {
           createdAt: { $gte: inicioMes, $lt: finMes }
         }
       ]
-    })
+    };
+    const pagos = await TenantPagoDetalle.find(filtroPagos)
       .select('id_mensualidad monto_pagado fecha_pago createdAt')
       .lean();
 
@@ -3274,7 +3438,7 @@ exports.getDolaresPagadosPorSede = async (req, res) => {
       new Set(pagos.map((pago) => String(pago.id_mensualidad || '')).filter(Boolean))
     );
 
-    const mensualidadesPagos = mensualidadIdsPagos.length > 0
+    const mensualidadesPagos = criterio === 'periodo' ? mensualidadesPeriodo : mensualidadIdsPagos.length > 0
       ? await TenantMensualidad.find({ _id: { $in: mensualidadIdsPagos } })
         .select('_id id_alumno estatus monto_esperado monto_inscripcion monto_reingreso monto_primera_mensualidad monto_mensualidad_reingreso')
         .lean()
@@ -3297,17 +3461,27 @@ exports.getDolaresPagadosPorSede = async (req, res) => {
       alumnoToSede = new Map(alumnos.map((alumno) => [String(alumno._id), String(alumno.sede || '')]));
     }
 
-    const pagosOrdenados = pagos
+    const pagosOrdenados = (criterio === 'periodo' ? [] : pagos)
       .map((pago) => {
         const fechaReferencia = pago?.fecha_pago ? new Date(pago.fecha_pago) : new Date(pago.createdAt || 0);
         return { ...pago, __fechaReferencia: fechaReferencia };
       })
-      .filter((pago) => !Number.isNaN(pago.__fechaReferencia?.getTime?.()))
-      .sort((a, b) => a.__fechaReferencia.getTime() - b.__fechaReferencia.getTime());
+      .filter((pago) => criterio === 'periodo' || !Number.isNaN(pago.__fechaReferencia.getTime()))
+      .sort((a, b) => (a.__fechaReferencia.getTime() || 0) - (b.__fechaReferencia.getTime() || 0));
 
     const acumuladoSede = new Map();
     const idsMensualidadesConPago = new Set();
     const saldoInscripcionPorMensualidad = new Map();
+
+    if (criterio === 'periodo') {
+      const cobros = calcularCobrosPorMensualidad(mensualidadesPeriodo, pagos);
+      for (const mensualidad of mensualidadesPeriodo) {
+        const cobro = cobros.get(String(mensualidad._id));
+        if (!cobro) continue;
+        const sedeId = alumnoToSede.get(String(mensualidad.id_alumno || '')) || '';
+        acumuladoSede.set(sedeId, redondearMonto((acumuladoSede.get(sedeId) || 0) + cobro[tipo]));
+      }
+    }
 
     for (const pago of pagosOrdenados) {
       const mensualidadId = String(pago.id_mensualidad || '');
@@ -3338,7 +3512,7 @@ exports.getDolaresPagadosPorSede = async (req, res) => {
       idsMensualidadesConPago.add(mensualidadId);
     }
 
-    const mensualidadesLegacy = await TenantMensualidad.find({
+    const mensualidadesLegacy = criterio === 'periodo' ? [] : await TenantMensualidad.find({
       fecha_pago: { $gte: inicioMes, $lt: finMes }
     })
       .select('_id id_alumno estatus fecha_pago monto_esperado monto_inscripcion monto_reingreso monto_primera_mensualidad monto_mensualidad_reingreso')
@@ -3520,11 +3694,15 @@ exports.getResumenCobranzaPorTipoMensualidad = async (req, res) => {
     for (const mensualidad of mensualidades) {
       const alumnoId = String(mensualidad.id_alumno || '');
       const alumnoInfo = alumnoMap.get(alumnoId);
-      const tipo = alumnoInfo?.tipo;
-      if (!tipo || !acumulado[tipo]) continue;
+      if (!alumnoInfo && idSede && idSede !== 'all') continue;
+      const tipo = alumnoInfo?.tipo || 'otros';
+      if (!acumulado[tipo]) {
+        tiposMeta[tipo] = { tipo, label: 'Otros o sin clasificar' };
+        acumulado[tipo] = { ...tiposMeta[tipo], esperado: 0, cobrado: 0, teoricoBase: 0, alumnosSet: new Set() };
+      }
 
       mensualidadMap.set(String(mensualidad._id), { ...mensualidad, __tipo: tipo });
-      acumulado[tipo].alumnosSet.add(alumnoId);
+      if (alumnoId) acumulado[tipo].alumnosSet.add(alumnoId);
       acumulado[tipo].teoricoBase = redondearMonto(
         acumulado[tipo].teoricoBase + redondearMonto(alumnoInfo?.tarifaBaseActual || 0)
       );
@@ -3536,77 +3714,18 @@ exports.getResumenCobranzaPorTipoMensualidad = async (req, res) => {
     }
 
     const mensualidadIds = Array.from(mensualidadMap.keys());
-    const inicioMes = new Date(Date.UTC(anio, mes - 1, 1, 0, 0, 0, 0));
-    const finMes = new Date(Date.UTC(anio, mes, 1, 0, 0, 0, 0));
-
     const pagos = mensualidadIds.length > 0
-      ? await TenantPagoDetalle.find({
-        id_mensualidad: { $in: mensualidadIds },
-        $or: [
-          { fecha_pago: { $gte: inicioMes, $lt: finMes } },
-          {
-            fecha_pago: { $in: [null, undefined] },
-            createdAt: { $gte: inicioMes, $lt: finMes }
-          }
-        ]
-      })
+      ? await TenantPagoDetalle.find({ id_mensualidad: { $in: mensualidadIds } })
         .select('id_mensualidad monto_pagado fecha_pago createdAt')
         .lean()
       : [];
 
-    const pagosOrdenados = pagos
-      .map((pago) => {
-        const fechaReferencia = pago?.fecha_pago ? new Date(pago.fecha_pago) : new Date(pago.createdAt || 0);
-        return { ...pago, __fechaReferencia: fechaReferencia };
-      })
-      .filter((pago) => !Number.isNaN(pago.__fechaReferencia?.getTime?.()))
-      .sort((a, b) => a.__fechaReferencia.getTime() - b.__fechaReferencia.getTime());
-
-    const saldoInscripcionPorMensualidad = new Map();
-    const mensualidadesConPago = new Set();
-
-    for (const pago of pagosOrdenados) {
-      const mensualidadId = String(pago.id_mensualidad || '');
-      const mensualidad = mensualidadMap.get(mensualidadId);
-      if (!mensualidad) continue;
-      if (!esEstatusIngresoConfirmado(mensualidad.estatus)) continue;
-
-      const tipo = mensualidad.__tipo;
-      if (!acumulado[tipo]) continue;
-
-      const montoPagado = redondearMonto(Number(pago?.monto_pagado) || 0);
-      const componentes = obtenerComponentesMensualidad(mensualidad);
-      const saldoInscripcionActual = saldoInscripcionPorMensualidad.has(mensualidadId)
-        ? Number(saldoInscripcionPorMensualidad.get(mensualidadId) || 0)
-        : Number(componentes.componenteInscripcion || 0);
-      const montoInscripcionPago = redondearMonto(Math.min(montoPagado, Math.max(0, saldoInscripcionActual)));
-      const montoMensualidadPago = redondearMonto(Math.max(0, montoPagado - montoInscripcionPago));
-
-      saldoInscripcionPorMensualidad.set(
-        mensualidadId,
-        redondearMonto(Math.max(0, saldoInscripcionActual - montoInscripcionPago))
-      );
-
-      acumulado[tipo].cobrado = redondearMonto(acumulado[tipo].cobrado + montoMensualidadPago);
-      mensualidadesConPago.add(mensualidadId);
-    }
-
+    const cobros = calcularCobrosPorMensualidad([...mensualidadMap.values()], pagos);
     for (const mensualidad of mensualidadMap.values()) {
-      const mensualidadId = String(mensualidad._id || '');
-      if (mensualidadesConPago.has(mensualidadId)) continue;
-      if (!esEstatusIngresoConfirmado(mensualidad.estatus)) continue;
-
-      const fechaPagoLegacy = new Date(mensualidad.fecha_pago || 0);
-      if (Number.isNaN(fechaPagoLegacy.getTime())) continue;
-      if (fechaPagoLegacy < inicioMes || fechaPagoLegacy >= finMes) continue;
-
-      const tipo = mensualidad.__tipo;
-      if (!acumulado[tipo]) continue;
-
-      const componentes = obtenerComponentesMensualidad(mensualidad);
-      acumulado[tipo].cobrado = redondearMonto(
-        acumulado[tipo].cobrado + redondearMonto(componentes.componenteMensualidad || 0)
-      );
+      const cobro = cobros.get(String(mensualidad._id));
+      if (!cobro) continue;
+      const item = acumulado[mensualidad.__tipo];
+      item.cobrado = redondearMonto(item.cobrado + cobro.mensualidades);
     }
 
     const tipos = Object.keys(tiposMeta).map((key) => {

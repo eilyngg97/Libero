@@ -72,6 +72,203 @@ afterAll(async () => {
   }
 });
 
+describe('getBilleteras', () => {
+  const sede = '507f1f77bcf86cd799439011';
+  const alumnos = [
+    { _id: 'a', nombres: 'Ana', apellidos: 'Perez', saldo_a_favor_mensualidades: 20 },
+    { _id: 'b', nombres: 'Bea', apellidos: 'Perez', saldo_a_favor_mensualidades: 25 },
+    { _id: 'c', nombres: 'Carla', apellidos: 'Perez', activo: false, saldo_a_favor_mensualidades: 5 },
+    { _id: 'd', nombres: 'Dora', apellidos: 'Perez', saldo_a_favor_mensualidades: 8 },
+    { _id: 'e', saldo_a_favor_mensualidades: 0.001 }
+  ];
+  const movimientos = {
+    a: [
+      { _id: 'a1', anio: 2026, mes: 1, saldo_a_favor_generado: 30, estatus: 'Pagado' },
+      { _id: 'a2', anio: 2026, mes: 2, credito_aplicado: 10 }
+    ],
+    b: [
+      { _id: 'b1', anio: 2026, mes: 1, saldo_a_favor_generado: 15, estatus: 'Pagado' },
+      { _id: 'b2', anio: 2026, mes: 2, saldo_a_favor_generado: 20, estatus: 'En revision' },
+      { _id: 'b3', anio: 2026, mes: 3, credito_aplicado: 10 }
+    ],
+    c: [{ _id: 'c1', saldo_a_favor_generado: 5, estatus: 'En revision' }],
+    d: []
+  };
+  let findAlumnos;
+  let findMensualidades;
+  beforeEach(() => {
+    findAlumnos = jest.fn().mockReturnValue({
+      select: jest.fn().mockReturnValue({
+        populate: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(alumnos) })
+      })
+    });
+    findMensualidades = jest.fn(({ id_alumno }) => Promise.resolve(movimientos[id_alumno]));
+    getTenantModel.mockImplementation((connection, name) => ({
+      Alumno: { find: findAlumnos }, Mensualidad: { find: findMensualidades }
+    }[name] || {}));
+  });
+  const respuesta = () => ({ json: jest.fn(), status: jest.fn().mockReturnThis() });
+
+  test.each([{}, { id_sede: sede }])('consulta saldo vigente por tenant y sede sin excluir bajas ni duplicar cuotas: %j', async (query) => {
+    const res = respuesta();
+    await mensualidadController.getBilleteras({ tenantId: 'academia-qa', user: { rol: 'admin' }, query }, res);
+    expect(findAlumnos).toHaveBeenCalledWith({
+      saldo_a_favor_mensualidades: { $gt: 0 }, ...(query.id_sede ? { sede } : {})
+    });
+    expect(getTenantModel).toHaveBeenCalledWith({}, 'Alumno');
+    expect(res.status).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledWith({ billeteras: [
+      { alumno: alumnos[0], saldo_total: 20, saldo_disponible: 20, saldo_en_revision: 0 },
+      { alumno: alumnos[3], saldo_total: 8, saldo_disponible: 8, saldo_en_revision: 0 },
+      { alumno: alumnos[1], saldo_total: 25, saldo_disponible: 5, saldo_en_revision: 20 },
+      { alumno: alumnos[2], saldo_total: 5, saldo_disponible: 0, saldo_en_revision: 5 }
+    ] });
+    expect(findMensualidades).toHaveBeenCalledTimes(4);
+  });
+
+  test('rechaza acceso de representantes aun con permisos y valida sede', async () => {
+    const prohibido = respuesta();
+    await mensualidadController.getBilleteras({ user: { rol: 'usuario' }, query: {} }, prohibido);
+    expect(prohibido.status).toHaveBeenCalledWith(403);
+    for (const id_sede of ['', 'invalida', [sede]]) {
+      const res = respuesta();
+      await mensualidadController.getBilleteras({ user: { rol: 'admin' }, query: { id_sede } }, res);
+      expect(res.status).toHaveBeenCalledWith(400);
+    }
+    expect(findAlumnos).not.toHaveBeenCalled();
+  });
+
+  test('expone fallos de trazabilidad y no presenta billeteras incompletas como exitosas', async () => {
+    findMensualidades.mockRejectedValue(new Error('Historial no disponible'));
+    const res = respuesta();
+    await mensualidadController.getBilleteras({ tenantId: 'qa', user: { rol: 'admin' }, query: {} }, res);
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Historial no disponible' });
+  });
+});
+
+describe('getDolaresPagadosPorSede', () => {
+  const sede1 = '507f1f77bcf86cd799439011';
+  const sede2 = '507f1f77bcf86cd799439012';
+  const mensualidades = [
+    { _id: 'm1', id_alumno: 'a1', mes: 12, anio: 2026, estatus: 'Pagado', monto_inscripcion: 10, monto_primera_mensualidad: 20, fecha_pago: new Date('2026-12-01T00:00:00Z') },
+    { _id: 'm2', id_alumno: 'a1', mes: 12, anio: 2026, estatus: 'Abono', monto_esperado: 20 },
+    { _id: 'm3', id_alumno: 'a1', mes: 12, anio: 2026, estatus: 'Pagado', monto_esperado: 11 },
+    { _id: 'm4', id_alumno: 'a1', mes: 11, anio: 2026, estatus: 'Pagado', monto_esperado: 30 },
+    { _id: 'm5', id_alumno: 'a1', mes: 12, anio: 2026, estatus: 'En revision', monto_esperado: 100 },
+    { _id: 'm6', id_alumno: 'a2', mes: 12, anio: 2026, estatus: 'Pagado', monto_esperado: 12.34 },
+    { _id: 'm7', id_alumno: 'a3', mes: 12, anio: 2026, estatus: 'Pagado', monto_esperado: 5.67 },
+    { _id: 'm8', id_alumno: 'eliminado', mes: 12, anio: 2026, estatus: 'Pagado', monto_esperado: 6.01 }
+  ];
+  const pagos = [
+    { id_mensualidad: 'm1', monto_pagado: 15, fecha_pago: new Date('2026-11-25T00:00:00Z') },
+    { id_mensualidad: 'm1', monto_pagado: 15, fecha_pago: new Date('2027-01-03T00:00:00Z') },
+    { id_mensualidad: 'm2', monto_pagado: 7, fecha_pago: new Date('2026-12-10T00:00:00Z') },
+    { id_mensualidad: 'm4', monto_pagado: 30, fecha_pago: new Date('2026-12-11T00:00:00Z') },
+    { id_mensualidad: 'm5', monto_pagado: 100, fecha_pago: new Date('2026-12-12T00:00:00Z') },
+    { id_mensualidad: 'm6', monto_pagado: 12.34 },
+    { id_mensualidad: 'm7', monto_pagado: 5.67, fecha_pago: new Date('2026-11-20T00:00:00Z') },
+    { id_mensualidad: 'm8', monto_pagado: 6.01, fecha_pago: new Date('2027-01-03T00:00:00Z') }
+  ];
+  const query = (value) => ({ select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(value) }) });
+  const enRango = (fecha, rango) => fecha && fecha >= rango.$gte && fecha < rango.$lt;
+  let findMensualidades;
+  let findPagos;
+
+  beforeEach(() => {
+    findMensualidades = jest.fn((filtro) => query(mensualidades.filter((item) => {
+      if (filtro.mes) return item.mes === filtro.mes && item.anio === filtro.anio;
+      if (filtro._id) return filtro._id.$in.includes(item._id);
+      return enRango(item.fecha_pago, filtro.fecha_pago);
+    })));
+    findPagos = jest.fn((filtro) => query(pagos.filter((item) => {
+      if (filtro.id_mensualidad) return filtro.id_mensualidad.$in.includes(item.id_mensualidad);
+      return enRango(item.fecha_pago, filtro.$or[0].fecha_pago)
+        || (!item.fecha_pago && enRango(item.createdAt, filtro.$or[1].createdAt));
+    })));
+    getTenantModel.mockImplementation((connection, name) => ({
+      Mensualidad: { find: findMensualidades },
+      PagoDetalle: { find: findPagos },
+      Alumno: { find: jest.fn((filtro) => query([
+        { _id: 'a1', sede: sede1, tipo_mensualidad: 'monto_sede' },
+        { _id: 'a2', sede: sede2, tipo_mensualidad: 'media_beca' },
+        { _id: 'a3', sede: sede1, tipo_mensualidad: 'beca_completa' }
+      ].filter((item) => filtro._id.$in.includes(item._id) && (!filtro.sede || filtro.sede === item.sede)))) },
+      Sede: { find: jest.fn((filtro) => query([
+        { _id: sede1, nombre: 'Sede 1', costo: 20 },
+        { _id: sede2, nombre: 'Sede 2', costo: 20 }
+      ].filter((item) => filtro._id.$in.includes(item._id)))) }
+    }[name] || {}));
+  });
+
+  test('suma por periodo pagos anticipados, posteriores y sin fecha, abonos y registros sin detalle', async () => {
+    const res = { json: jest.fn(), status: jest.fn().mockReturnThis() };
+    await mensualidadController.getDolaresPagadosPorSede({
+      tenantId: 'qa', query: { mes: '12', anio: '2026', criterio: 'periodo' }
+    }, res);
+
+    expect(findMensualidades).toHaveBeenCalledWith({ mes: 12, anio: 2026 });
+    expect(findPagos).toHaveBeenCalledWith({ id_mensualidad: { $in: ['m1', 'm2', 'm3', 'm5', 'm6', 'm7', 'm8'] } });
+    expect(res.status).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledWith({
+      mes: 12, anio: 2026, tipo: 'mensualidades', sedes: [
+        { sedeId: sede1, sedeNombre: 'Sede 1', monto_pagado: 43.67 },
+        { sedeId: sede2, sedeNombre: 'Sede 2', monto_pagado: 12.34 },
+        { sedeId: null, sedeNombre: 'Sin sede', monto_pagado: 6.01 }
+      ]
+    });
+  });
+
+  test('conserva el criterio de fecha de pago por defecto', async () => {
+    const res = { json: jest.fn(), status: jest.fn().mockReturnThis() };
+    await mensualidadController.getDolaresPagadosPorSede({
+      tenantId: 'qa', query: { mes: '12', anio: '2026' }
+    }, res);
+
+    expect(res.status).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledWith({
+      mes: 12, anio: 2026, tipo: 'mensualidades',
+      sedes: [{ sedeId: sede1, sedeNombre: 'Sede 1', monto_pagado: 57 }]
+    });
+  });
+
+  test('el reporte por tipo coincide con el dashboard por sede y en el total, incluyendo tipos desconocidos', async () => {
+    const crearRespuesta = () => ({ json: jest.fn(), status: jest.fn().mockReturnThis() });
+    const dashboard = crearRespuesta();
+    const reporte = crearRespuesta();
+    const reporteSede = crearRespuesta();
+    const queryPeriodo = { mes: '12', anio: '2026' };
+    await mensualidadController.getDolaresPagadosPorSede({
+      tenantId: 'qa', query: { ...queryPeriodo, criterio: 'periodo' }
+    }, dashboard);
+    await mensualidadController.getResumenCobranzaPorTipoMensualidad({ tenantId: 'qa', query: queryPeriodo }, reporte);
+    await mensualidadController.getResumenCobranzaPorTipoMensualidad({
+      tenantId: 'qa', query: { ...queryPeriodo, id_sede: sede1 }
+    }, reporteSede);
+
+    expect(dashboard.status).not.toHaveBeenCalled();
+    expect(reporte.status).not.toHaveBeenCalled();
+    expect(reporteSede.status).not.toHaveBeenCalled();
+    const sedes = dashboard.json.mock.calls[0][0].sedes;
+    const total = reporte.json.mock.calls[0][0];
+    const sede = reporteSede.json.mock.calls[0][0];
+    expect(total.total.cobrado).toBe(62.02);
+    expect(Math.round(total.total.cobrado * 100)).toBe(sedes.reduce((suma, item) => suma + Math.round(item.monto_pagado * 100), 0));
+    expect(sede.total.cobrado).toBe(sedes.find((item) => item.sedeId === sede1).monto_pagado);
+    expect(total.tipos.find((item) => item.tipo === 'otros').cobrado).toBe(11.68);
+    expect(sede.tipos.find((item) => item.tipo === 'otros').cobrado).toBe(5.67);
+  });
+
+  test('rechaza un criterio desconocido', async () => {
+    const res = { json: jest.fn(), status: jest.fn().mockReturnThis() };
+    await mensualidadController.getDolaresPagadosPorSede({
+      tenantId: 'qa', query: { mes: '12', anio: '2026', criterio: 'otro' }
+    }, res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(findPagos).not.toHaveBeenCalled();
+  });
+});
+
 describe('getMensualidadesEliminadas', () => {
   test.each([{ mes: '10' }, { mes: '10', anio: '2027' }, { anio: '2027' }, {}])('filtra antes de paginar y contar: %j', async (query) => {
     const lean = jest.fn().mockResolvedValue([]);
@@ -148,6 +345,51 @@ describe('getRevisionesRecargo', () => {
     } : {});
     expect(res.json).toHaveBeenCalledWith([]);
     expect(res.status).not.toHaveBeenCalled();
+  });
+
+  test('el filtro de mensualidad identifica una cuota sin anular el filtro de revision', async () => {
+    const id = '507f1f77bcf86cd799439011';
+    const find = jest.fn().mockReturnValue(queryPopulate([]));
+    const distinct = jest.fn().mockResolvedValue([id]);
+    getTenantModel.mockImplementation((connection, name) => ({
+      Mensualidad: { find }, PagoDetalle: { distinct }
+    }[name] || {}));
+    const res = { json: jest.fn(), status: jest.fn().mockReturnThis() };
+    await mensualidadController.getMensualidades({
+      tenantId: 'academia-qa', user: { rol: 'admin' },
+      query: { id_mensualidad: id, revision_recargo: 'true' }
+    }, res);
+    expect(find).toHaveBeenCalledWith(expect.objectContaining({
+      _id: { $in: [id] }, $and: [{ _id: id }], recargo_aplicado_usd: { $gt: 0 }
+    }));
+    expect(res.json).toHaveBeenCalledWith([]);
+  });
+
+  test('rechaza un identificador de mensualidad invalido', async () => {
+    const find = jest.fn();
+    getTenantModel.mockImplementation((connection, name) => name === 'Mensualidad' ? { find } : {});
+    const res = { json: jest.fn(), status: jest.fn().mockReturnThis() };
+    await mensualidadController.getMensualidades({
+      tenantId: 'academia-qa', user: { rol: 'admin' }, query: { id_mensualidad: 'invalido' }
+    }, res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(find).not.toHaveBeenCalled();
+  });
+
+  test('el identificador no omite la restriccion de mensualidades propias del usuario', async () => {
+    const id = '507f1f77bcf86cd799439011';
+    const find = jest.fn().mockReturnValue(queryPopulate([]));
+    getTenantModel.mockImplementation((connection, name) => ({
+      Mensualidad: { find },
+      Representante: { find: jest.fn().mockReturnValue(querySelect([])) },
+      Alumno: { find: jest.fn().mockReturnValue(querySelect([{ _id: 'alumno-propio' }])) }
+    }[name] || {}));
+    const res = { json: jest.fn(), status: jest.fn().mockReturnThis() };
+    await mensualidadController.getMensualidades({
+      tenantId: 'academia-qa', user: { rol: 'usuario', id: 'usuario' }, query: { id_mensualidad: id }
+    }, res);
+    expect(find).toHaveBeenCalledWith({ _id: id, id_alumno: { $in: ['alumno-propio'] } });
+    expect(res.json).toHaveBeenCalledWith([]);
   });
 
   test('expone errores de consulta sin devolver un falso cero de pendientes', async () => {

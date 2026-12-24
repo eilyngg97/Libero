@@ -18,7 +18,9 @@ import PersonAddOutlinedIcon from '@mui/icons-material/PersonAddOutlined';
 import PersonRemoveOutlinedIcon from '@mui/icons-material/PersonRemoveOutlined';
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
 import GroupsOutlinedIcon from '@mui/icons-material/GroupsOutlined';
+import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
 import { tieneMontosValidos } from '../utils/campaniaMontos';
+import { exportToExcel } from '../utils/exportExcel';
 import { coberturaValida, titularCargo, esCubierto, etiquetaCobro, totalesEspecialesValidos } from '../utils/campaniaCobros';
 import CampaniaPasos from './CampaniaPasos';
 import CampaniaDialog from './CampaniaDialog';
@@ -31,6 +33,15 @@ import EstadoPagoChip from './EstadoPagoChip';
 
 const MODALIDADES = { general: 'Monto de campa\u00f1a', personalizado: 'Personalizado', no_aplica: 'No aplica' };
 const ESTADOS = { pendiente: 'Pendiente', en_revision: 'En revisi\u00f3n', abono: 'Abono', pagado: 'Pagado', cubierto: 'Cubierto por pago familiar', no_aplica: 'No aplica', retirado: 'Retirado' };
+const ESTILOS_ESTADO_EXCEL = {
+  pendiente: { bg: '#fff3dc', color: '#b45309' },
+  'en revision': { bg: '#fff6cc', color: '#b45309' },
+  abono: { bg: '#efe9e7', color: '#6d4c41' },
+  pagado: { bg: '#dff7ea', color: '#0f7a4a' },
+  'cubierto por pago familiar': { bg: '#dff7ea', color: '#0f7a4a' },
+  'no aplica': { bg: '#e3f2fd', color: '#0288d1' },
+  retirado: { bg: '#f1f5f9', color: '#64748b' }
+};
 const estadoVisible = (fila) => esCubierto(fila) ? 'cubierto' : fila.retirado ? 'retirado' : fila.pago_en_revision ? 'en_revision' : fila.estado;
 const normalizar = (valor) => String(valor || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const dineroValido = (valor) => typeof valor === 'number' && Number.isFinite(valor) && valor >= 0;
@@ -98,6 +109,8 @@ function CampaniaResumenDialog({ campania, onClose, onRevisar, onPublished, onCo
   const [confirmando, setConfirmando] = useState(false);
   const [publicando, setPublicando] = useState(false);
   const [errorPublicacion, setErrorPublicacion] = useState('');
+  const [exportando, setExportando] = useState(false);
+  const [errorExportacion, setErrorExportacion] = useState('');
   const [pagoActivo, setPagoActivo] = useState(null);
   const [agrupadoAlumno, setAgrupadoAlumno] = useState('');
   const [mensajePago, setMensajePago] = useState('');
@@ -227,6 +240,37 @@ function CampaniaResumenDialog({ campania, onClose, onRevisar, onPublished, onCo
     return conteos;
   }, { total: 0, pagado: 0, pendiente: 0, en_revision: 0, abono: 0 });
   const porcentajePagado = avance.total ? Math.round(avance.pagado * 100 / avance.total) : 0;
+
+  const exportar = async () => {
+    setExportando(true); setErrorExportacion('');
+    try {
+      const filas = filtradas.map((fila) => ({
+        [porRepresentante ? 'Responsable' : 'Atleta']: titularCargo(fila),
+        ...(porRepresentante ? {
+          'Tipo de cobro': etiquetaCobro(fila),
+          'Atletas cubiertos': (fila.atletas_cubiertos || []).map((atleta) => `${atleta.nombres} ${atleta.apellidos}`.trim()).join(' / ')
+        } : {}),
+        Sede: porRepresentante && fila.atletas_cubiertos
+          ? [...new Set(fila.atletas_cubiertos.map((atleta) => atleta.nombre_sede || 'Sede no disponible'))].join(' / ')
+          : fila.sede?.nombre || 'Sede no disponible',
+        'Condici\u00f3n': esCubierto(fila) ? 'Cobertura familiar' : MODALIDADES[fila.modalidad],
+        Importe: fila.monto,
+        Moneda: datos.campania.moneda,
+        'Nota interna': fila.nota_interna,
+        'Saldo pendiente': fila.saldo_pendiente,
+        Estado: ESTADOS[estadoVisible(fila)]
+      }));
+      const nombre = datos.campania.nombre.replace(/[^\p{L}\p{N} _.-]/gu, '_').trim();
+      await exportToExcel(filas, `cargos_${nombre}.xlsx`, [], {
+        numberColumns: ['Importe', 'Saldo pendiente'],
+        statusStyleMap: ESTILOS_ESTADO_EXCEL
+      });
+    } catch (err) {
+      setErrorExportacion('No se pudo descargar el Excel. Intenta nuevamente.');
+    } finally {
+      setExportando(false);
+    }
+  };
 
   return <><CampaniaDialog open fullWidth maxWidth={publicada ? 'xl' : 'lg'} fullScreen={fullScreen} onClose={cerrar} aria-labelledby="resumen-campania-titulo"
     PaperProps={{ sx: { maxWidth: publicada ? 1440 : 1000,
@@ -359,6 +403,17 @@ function CampaniaResumenDialog({ campania, onClose, onRevisar, onPublished, onCo
             <MenuItem value="cubiertos">Cubiertos por pago familiar</MenuItem>
           </TextField>}
         </Box>
+        {publicada && <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap', mb: 1.5 }}>
+          <Typography sx={{ fontSize: 12, color: '#626879' }}>
+            {`${filtradas.length} cargos filtrados. La descarga incluye todas las p\u00e1ginas.`}
+          </Typography>
+          <Button variant="outlined" size="small" startIcon={exportando ? <CircularProgress size={16} color="inherit" /> : <FileDownloadOutlinedIcon />}
+            onClick={exportar} disabled={exportando || !filtradas.length}
+            sx={{ color: '#50566e', borderColor: '#d8daea', textTransform: 'none' }}>
+            {exportando ? 'Descargando...' : 'Descargar Excel'}
+          </Button>
+        </Box>}
+        {errorExportacion && <Alert severity="error" sx={{ mb: 1.5 }}>{errorExportacion}</Alert>}
         <TableContainer sx={{ maxWidth: '100%' }}>
           <Table size="small" aria-label="Participantes del resumen" sx={{ minWidth: publicada ? 1160 : 620,
             ...(publicada ? { '& .MuiTableCell-root': { px: 1.5, py: 0.5 } } : {}) }}>

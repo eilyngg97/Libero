@@ -23,6 +23,23 @@ const normalizarDiaMes = (value) => {
   return numero;
 };
 
+const estiloIndicadorTarjeta = {
+  height: 'auto',
+  minHeight: 24,
+  maxWidth: 'calc(100% - 42px)',
+  color: '#ffffff',
+  fontWeight: 800,
+  border: '1px solid rgba(255,255,255,0.24)',
+  '& .MuiChip-label': {
+    px: 0.75,
+    py: 0.25,
+    whiteSpace: 'normal',
+    textAlign: 'center',
+    lineHeight: 1.2,
+    fontSize: { xs: 10, sm: 12 }
+  }
+};
+
 const construirFechaPeriodoConDia = (mes, anio, dia) => {
   const ultimoDiaMes = new Date(anio, mes, 0).getDate();
   const diaAjustado = Math.min(Math.max(1, Number(dia) || 1), ultimoDiaMes);
@@ -83,7 +100,6 @@ function PanelOpcionesUsuario() {
   const token = localStorage.getItem('token');
   const tenantId = String(localStorage.getItem('tenantId') || '').trim().toLowerCase();
   const esUsuarioEsporta = tenantId === 'esporta';
-  const sizeTarjetaOpciones = { xs: 12, sm: 6, md: 6 };
   const saldoAFavorActual = Number(alumno?.saldo_a_favor_mensualidades) || 0;
   const { dolar } = useDolar();
   const monedaCobro = String(dolar?.moneda || 'USD').toUpperCase() === 'EUR' ? 'EUR' : 'USD';
@@ -414,7 +430,7 @@ function PanelOpcionesUsuario() {
   }
 
   return (
-    <Box sx={{ p: 2 }}>
+    <Box sx={{ p: { xs: 0, sm: 2 } }}>
         <TerminosPendientesAlert sx={{ mb: 2, borderRadius: 2 }} />
 
         <Box sx={{ mb: 2 }}>
@@ -532,12 +548,18 @@ function PanelOpcionesUsuario() {
         )}
         <Grid container spacing={4} sx={{ mt: 3 }}>
           <Grid item size={{ xs:12, md:8 }}>
-            <Grid container spacing={2.5} mt={1} justifyContent="center">
-              <Grid item size={sizeTarjetaOpciones}>
+            <Box sx={{
+              display: 'grid',
+              gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', md: 'repeat(3, minmax(0, 1fr))' },
+              gridAutoRows: 'minmax(max-content, 1fr)',
+              gap: { xs: 1.5, sm: 2.5 },
+              mt: 1,
+              '& > *': { width: '100%', height: '100%', minHeight: { xs: 232, md: 180 }, boxSizing: 'border-box' },
+              '& .MuiTypography-root': { overflowWrap: 'anywhere' }
+            }}>
                 <Box sx={{
                   borderRadius: 3,
-                  minWidth: 160,
-                  minHeight: 200,
+                  minWidth: 0,
                   boxShadow: 4,
                   background: 'linear-gradient(135deg, #ff8a00 0%, #ff6a00 100%)',
                   color: 'white',
@@ -570,12 +592,38 @@ function PanelOpcionesUsuario() {
                     }}
                   />
                 </Box>
-              </Grid>
-              <Grid item size={sizeTarjetaOpciones}>
+                <Button fullWidth
+                  onClick={() => navigate(`/campanias-alumno/${alumno._id}`, { state: { alumno, sede } })}
+                  sx={{ p: 2, borderRadius: 3, boxShadow: 4, color: '#fff', textTransform: 'none',
+                    display: 'flex', flexDirection: 'column', alignItems: 'flex-start', justifyContent: 'space-between', textAlign: 'left',
+                    position: 'relative', overflow: 'hidden', transition: 'transform 0.2s',
+                    background: 'linear-gradient(135deg, #d62490 0%, #ba1b79 100%)',
+                    '& > *:not(.bg-icon)': { position: 'relative', zIndex: 1 },
+                    '&:hover': { transform: 'scale(1.04)', background: 'linear-gradient(135deg, #d62490 0%, #ba1b79 100%)' } }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 0.5, width: '100%', mb: 1 }}>
+                    <Box sx={{ display: 'inline-flex', flexShrink: 0, bgcolor: 'rgba(255,255,255,0.2)', borderRadius: '50%', p: { xs: 0.75, sm: 1 } }}>
+                      <CampaignOutlinedIcon sx={{ fontSize: { xs: 26, sm: 32 }, color: 'white' }} />
+                    </Box>
+                    <Chip
+                      component="span"
+                      label={resumenCampania.label}
+                      size="small"
+                      sx={{ ...estiloIndicadorTarjeta, bgcolor: 'rgba(255,255,255,0.18)' }}
+                    />
+                  </Box>
+                  <Typography variant="h6" sx={{ fontWeight: 700 }}>Cobros adicionales</Typography>
+                  <Typography variant="body2">Ver y gestionar tus cobros</Typography>
+                  <Typography component="span" variant="caption" sx={{ opacity: 0.9 }}>
+                    {resumenCampania.detalle}
+                  </Typography>
+                  <CampaignOutlinedIcon
+                    className="bg-icon"
+                    sx={{ position: 'absolute', top: 12, right: 12, fontSize: 96, opacity: 0.16, color: 'white' }}
+                  />
+                </Button>
                 <Box sx={{
                   borderRadius: 3,
-                  minWidth: 160,
-                  minHeight: 200,
+                  minWidth: 0,
                   boxShadow: 4,
                   background: 'linear-gradient(135deg, #7b5cff 0%, #5a34d6 100%)',
                   color: 'white',
@@ -611,12 +659,9 @@ function PanelOpcionesUsuario() {
                     }}
                   />
                 </Box>
-              </Grid>
-              <Grid item size={sizeTarjetaOpciones}>
                 <Box sx={{
                   borderRadius: 3,
-                  minWidth: 160,
-                  minHeight: 200,
+                  minWidth: 0,
                   boxShadow: 4,
                   background: 'linear-gradient(135deg, #16c1de 0%, #0f8aa7 100%)',
                   color: 'white',
@@ -653,12 +698,9 @@ function PanelOpcionesUsuario() {
                     }}
                   />
                 </Box>
-              </Grid>
-              <Grid item size={sizeTarjetaOpciones}>
                 <Box sx={{
                   borderRadius: 3,
-                  minWidth: 160,
-                  minHeight: 200,
+                  minWidth: 0,
                   boxShadow: 4,
                   background: 'linear-gradient(135deg, #27c86b 0%, #0ea577 100%)',
                   color: 'white',
@@ -674,22 +716,19 @@ function PanelOpcionesUsuario() {
                   '& > *:not(.bg-icon)': { position: 'relative', zIndex: 1 },
                   '&:hover': { transform: 'scale(1.04)' }
                 }} onClick={() => navigate('/solicitud-uniforme', { state: { alumno, sede } })}>
-                  <IconButton sx={{ bgcolor: 'rgba(255,255,255,0.2)', mb: 1 }}>
-                    <ShoppingBagIcon sx={{ fontSize: 32, color: 'white' }} />
-                  </IconButton>
+                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 0.5, width: '100%', mb: 1 }}>
+                    <IconButton sx={{ flexShrink: 0, bgcolor: 'rgba(255,255,255,0.2)', p: { xs: 0.75, sm: 1 } }}>
+                      <ShoppingBagIcon sx={{ fontSize: { xs: 26, sm: 32 }, color: 'white' }} />
+                    </IconButton>
+                    <Chip
+                      label={resumenUniforme.label}
+                      size="small"
+                      sx={{ ...estiloIndicadorTarjeta,
+                        bgcolor: uniformesPendientesPago.length > 0 ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.14)' }}
+                    />
+                  </Box>
                   <Typography variant="h6" sx={{ fontWeight: 700 }}>Solicitar uniforme</Typography>
                   <Typography variant="body2">Solicita tu uniforme</Typography>
-                  <Chip
-                    label={resumenUniforme.label}
-                    size="small"
-                    sx={{
-                      mt: 1,
-                      bgcolor: uniformesPendientesPago.length > 0 ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.14)',
-                      color: '#ffffff',
-                      fontWeight: 800,
-                      border: '1px solid rgba(255,255,255,0.24)'
-                    }}
-                  />
                   <Typography variant="caption" sx={{ opacity: 0.9 }}>
                     {resumenUniforme.detalle}
                   </Typography>
@@ -705,38 +744,7 @@ function PanelOpcionesUsuario() {
                     }}
                   />
                 </Box>
-              </Grid>
-              <Grid item size={sizeTarjetaOpciones}>
-                <Button fullWidth
-                  onClick={() => navigate(`/campanias-alumno/${alumno._id}`, { state: { alumno, sede } })}
-                  sx={{ minHeight: (theme) => `calc(200px + ${theme.spacing(4)})`, p: 2, borderRadius: 3, boxShadow: 4, color: '#fff', textTransform: 'none',
-                    display: 'flex', flexDirection: 'column', alignItems: 'flex-start', justifyContent: 'space-between', textAlign: 'left',
-                    position: 'relative', overflow: 'hidden', transition: 'transform 0.2s',
-                    background: 'linear-gradient(135deg, #d62490 0%, #ba1b79 100%)',
-                    '& > *:not(.bg-icon)': { position: 'relative', zIndex: 1 },
-                    '&:hover': { transform: 'scale(1.04)', background: 'linear-gradient(135deg, #d62490 0%, #ba1b79 100%)' } }}>
-                  <Box sx={{ display: 'inline-flex', bgcolor: 'rgba(255,255,255,0.2)', borderRadius: '50%', p: 1, mb: 1 }}>
-                    <CampaignOutlinedIcon sx={{ fontSize: 32, color: 'white' }} />
-                  </Box>
-                  <Typography variant="h6" sx={{ fontWeight: 700 }}>Cobros adicionales</Typography>
-                  <Typography variant="body2">Ver y gestionar tus cobros</Typography>
-                  <Chip
-                    component="span"
-                    label={resumenCampania.label}
-                    size="small"
-                    sx={{ mt: 1, bgcolor: 'rgba(255,255,255,0.18)', color: '#ffffff', fontWeight: 800,
-                      border: '1px solid rgba(255,255,255,0.24)' }}
-                  />
-                  <Typography component="span" variant="caption" sx={{ opacity: 0.9 }}>
-                    {resumenCampania.detalle}
-                  </Typography>
-                  <CampaignOutlinedIcon
-                    className="bg-icon"
-                    sx={{ position: 'absolute', top: 12, right: 12, fontSize: 96, opacity: 0.16, color: 'white' }}
-                  />
-                </Button>
-              </Grid>
-            </Grid>
+            </Box>
           </Grid>
           <Grid item size={{ xs: 12, md: 4 }} sx={{ marginLeft: 'auto'}}>
             <Box sx={{ position: { xs: 'static', md: 'sticky' }, top: { md: 24 }, width: '100%', maxWidth: 400 }}>
@@ -746,17 +754,23 @@ function PanelOpcionesUsuario() {
                   border: '1px solid #e5e7eb',
                   backgroundColor: 'white',
                   boxShadow: '0 6px 18px rgba(15, 23, 42, 0.06)',
-                  overflow: 'hidden'
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 1.5,
+                  p: 1.5,
+                  minWidth: 0
                 }}
               >
-                <Box sx={{ height: 90, background: '#0f1437' }} />
-                <Box sx={{ px: 3, pb: 3, textAlign: 'center', mt: -5 }}>
-                  <Avatar
-                    src={mediaUrl(alumno?.foto) || undefined}
-                    alt={alumno?.nombres}
-                    sx={{ width: 80, height: 80, border: '3px solid white', mx: 'auto' }}
-                  />
-                  <Typography variant="subtitle1" sx={{ fontWeight: 700, mt: 1 }}>
+                <Avatar
+                  variant="rounded"
+                  src={mediaUrl(alumno?.foto) || undefined}
+                  alt={alumno?.nombres}
+                  sx={{ width: 52, height: 52, flexShrink: 0, borderRadius: 2, bgcolor: '#eef2ff', color: '#4f46e5', fontSize: 16, fontWeight: 700 }}
+                >
+                  {`${alumno?.nombres?.trim()[0] || ''}${alumno?.apellidos?.trim()[0] || ''}`.toUpperCase() || <PersonIcon />}
+                </Avatar>
+                <Box sx={{ minWidth: 0 }}>
+                  <Typography variant="subtitle1" sx={{ fontWeight: 700, overflowWrap: 'anywhere' }}>
                     {alumno?.nombres} {alumno?.apellidos}
                   </Typography>
                   <Typography variant="caption" sx={{ color: '#64748b' }}>

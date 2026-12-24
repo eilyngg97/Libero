@@ -100,10 +100,15 @@ test('MongoDB standalone muestra el bloqueo y no permite guardar', async () => {
   expect(screen.getByLabelText('Equivalente USD - Ana Raga').tagName).toBe('OUTPUT');
 });
 
-test('un grupo conciliado ya no permite edicion', async () => {
-  await abrir({ ...fixture, pago: { ...fixture.pago, estado: 'Conciliado' } });
-  expect(screen.getByRole('alert')).toHaveTextContent('Solo se pueden editar pagos agrupados en revision');
-  expect(screen.getByRole('button', { name: 'Guardar cambios' })).toBeDisabled();
+test('permite editar un grupo conciliado y advierte el efecto sobre su verificacion', async () => {
+  const { onSaved } = await abrir({ ...fixture, pago: { ...fixture.pago, estado: 'Conciliado' } });
+  expect(screen.getByRole('alert')).toHaveTextContent('Corregir solo la referencia conserva su verificación');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Guardar cambios' })).toBeEnabled());
+  fireEvent.change(screen.getByLabelText(/Referencia/), { target: { value: '999999' } });
+  global.fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ mensualidades_actualizadas: 2 }) });
+  fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+  await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+  expect(global.fetch.mock.calls.find(([, options]) => options?.method === 'PATCH')[1].body.get('referencia')).toBe('999999');
 });
 
 test('conserva el importe transferido cuando existe excedente por retiro de recargo', async () => {

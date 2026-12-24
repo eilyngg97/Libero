@@ -22,7 +22,9 @@ import ConciliacionBancaria from './ConciliacionBancaria';
 import CampaniaPagoAgrupadoDialog from './CampaniaPagoAgrupadoDialog';
 import { obtenerTasaOficialPorFecha, obtenerTasaEuroOficialPorFecha } from '../utils/dolarHistorico';
 import { normalizarImportePagoCampania } from '../utils/campaniaMontos';
+import { exportToExcel } from '../utils/exportExcel';
 
+jest.mock('../utils/exportExcel', () => ({ exportToExcel: jest.fn().mockResolvedValue(undefined) }));
 jest.mock('../context/DolarContext', () => ({ useDolar: () => ({ dolar: { promedio: 100, moneda: 'USD' } }) }));
 jest.mock('../utils/dolarHistorico', () => ({ obtenerTasaOficialPorFecha: jest.fn(async () => 100), obtenerTasaEuroOficialPorFecha: jest.fn(async () => 100) }));
 
@@ -419,7 +421,7 @@ describe('conversion a cobro por representante', () => {
       <Route path="/campanias-alumno/:alumnoId" element={<CampaniasAlumno />} /></Routes></MemoryRouter>);
     expect(await screen.findByText(/Cubierto por pago del representante.*Pago original de: Ana QA/)).toBeInTheDocument();
     expect(screen.queryByText('No aplica')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Reportar pago/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Pagar ahora de/ })).toBeDisabled();
   });
 
   test('un conflicto al confirmar exige actualizar y aceptar de nuevo', async () => {
@@ -734,9 +736,9 @@ describe('cierre de campanas en interfaz', () => {
 
 describe('pagos agrupados de campanias', () => {
   const cargos = [
-    { _id: 'cargo1', alumno: 'ana', nombres: 'Ana', apellidos: 'QA', campania: { _id: 'camp1', nombre: 'Viaje QA', descripcion: 'Traslado y hospedaje para el viaje deportivo' }, moneda: 'USD', saldo_pendiente: 30, __v: 0 },
-    { _id: 'cargo2', alumno: 'luis', nombres: 'Luis', apellidos: 'QA', campania: { _id: 'camp2', nombre: 'Torneo QA', descripcion: 'Inscripcion al torneo de noviembre' }, moneda: 'USD', saldo_pendiente: 12.5, __v: 1 },
-    { _id: 'cargo3', alumno: 'ana', nombres: 'Ana', apellidos: 'QA', campania: { _id: 'camp3', nombre: 'Euro QA' }, moneda: 'EUR', saldo_pendiente: 20, __v: 0 }
+    { _id: 'cargo1', alumno: 'ana', nombres: 'Ana', apellidos: 'QA', campania: { _id: 'camp1', nombre: 'Viaje QA', descripcion: 'Traslado y hospedaje para el viaje deportivo' }, moneda: 'USD', saldo_pendiente: 30, disponible: 30, __v: 0 },
+    { _id: 'cargo2', alumno: 'luis', nombres: 'Luis', apellidos: 'QA', campania: { _id: 'camp2', nombre: 'Torneo QA', descripcion: 'Inscripcion al torneo de noviembre' }, moneda: 'USD', saldo_pendiente: 12.5, disponible: 12.5, __v: 1 },
+    { _id: 'cargo3', alumno: 'ana', nombres: 'Ana', apellidos: 'QA', campania: { _id: 'camp3', nombre: 'Euro QA' }, moneda: 'EUR', saldo_pendiente: 20, disponible: 20, __v: 0 }
   ];
   const json = (data, ok = true) => ({ ok, json: async () => data });
   const montar = (props = {}) => {
@@ -757,7 +759,7 @@ describe('pagos agrupados de campanias', () => {
   };
   test.each([[true, false], [false, false], [true, true]])(
     'paga un unico saldo familiar con ModalPago sin grupo ficticio, representante=%s reintento=%s', async (representante, reintento) => {
-      const familiar = { ...cargos[0], _id: 'familia', saldo_pendiente: 5, __v: 2, tipo_cobro: 'representante',
+      const familiar = { ...cargos[0], _id: 'familia', saldo_pendiente: 5, disponible: 5, __v: 2, tipo_cobro: 'representante',
         representante_cobro: 'rep1', nombre_representante: 'Representante QA',
         atletas_cubiertos: [{ alumno: 'ana', nombres: 'Ana', apellidos: 'QA' }, { alumno: 'eva', nombres: 'Eva', apellidos: 'QA' }] };
       const onSaved = jest.fn();
@@ -809,6 +811,37 @@ describe('pagos agrupados de campanias', () => {
       expect(options.body.get('cargos')).toBeNull();
       expect(options.body.get('alumnoId')).toBeNull();
     });
+  test.each([true, false])('paga solo el saldo libre de un cargo con abono en revision, representante=%s', async (representante) => {
+    const parcial = { ...cargos[0], saldo_pendiente: 45, disponible: 15, __v: 1 };
+    const onSaved = jest.fn();
+    window.fetch.mockImplementation(async (url, options = {}) => {
+      if (url.includes('/configuracion/pagos')) return json({ pagos: { adicionales: [{ tipo: 'zelle', titular: 'QA', correo: 'qa@example.com' }] } });
+      if (options.method === 'POST') return json({ repetida: false,
+        cargo: { ...parcial, campania: 'camp1', monto: 45, saldo_pendiente: representante ? 45 : 30,
+          estado: representante ? 'pendiente' : 'abono', __v: 2 },
+        pago: { _id: 'pago-parcial', cargo: parcial._id, campania: 'camp1', moneda: 'USD', monto_pagado: 15,
+          monto_pagado_bs: null, estado: options.body.get('estado'), solicitud_id: options.body.get('solicitud_id'),
+          registrado_por: { id: 'actor1', rol: representante ? 'usuario' : 'admin' },
+          ...(!representante ? { confirmado_por: { id: 'actor1' }, confirmado_en: '2026-11-10T12:00:00.000Z' } : {}) }
+      });
+      return json({ cargos: [parcial] });
+    });
+    render(<CampaniaPagoAgrupadoDialog alumnoId="ana" pagina={representante} representante={representante}
+      onClose={jest.fn()} onSaved={onSaved} />);
+    const seleccion = await screen.findByRole('checkbox', { name: 'Seleccionar Ana QA - Viaje QA' });
+    if (!seleccion.checked) fireEvent.click(seleccion);
+    fireEvent.click(screen.getByRole('button', { name: representante ? 'Continuar con el pago' : 'Continuar al pago' }));
+    fireEvent.click(await screen.findByText('Zelle', { exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ya pague' }));
+    await waitFor(() => expect(screen.getByLabelText('Monto pagado (USD)')).toHaveValue('15.00'));
+    if (!representante) fireEvent.click(screen.getByRole('checkbox', { name: 'Pago confirmado' }));
+    fireEvent.change(screen.getByLabelText('Referencia'), { target: { value: 'TX-PARCIAL-QA' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar pago' }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    const [, options] = window.fetch.mock.calls.find(([, params]) => params?.method === 'POST');
+    expect(options.body.get('monto_pagado')).toBe('15.00');
+    expect(options.body.get('version')).toBe('1');
+  });
   test('selecciona saldos completos de hermanos y separa monedas sin enviar pagos prematuramente', async () => {
     montar();
     expect(screen.getByRole('button', { name: 'Continuar al pago' })).toBeDisabled();
@@ -984,7 +1017,7 @@ describe('pagos agrupados de campanias', () => {
 describe('conciliacion de cobros adicionales', () => {
   const revision = 'a'.repeat(64);
   const coincidencia = (id, campaniaNombre, alumno = 'Ana QA', moneda = 'USD') => ({
-    tipo: 'match_total', motivo: [], match_por: 'referencia', excel: { referencia: '123456', monto_bs: 1000, fecha: '2026-11-10' },
+    tipo: 'match_total', prueba: `prueba-${id}`, motivo: [], match_por: 'referencia', excel: { referencia: '123456', monto_bs: 1000, fecha: '2026-11-10' },
     sistema: { pago_id: id, registro_tipo: 'campanias', revision_pago: revision, campania_id: `camp-${id}`,
       alumno, contexto: `Campaña: ${campaniaNombre}`, referencia: '123456', monto_bs: 1000,
       monto_esperado_bs: 1000, monto_esperado_usd: 10, moneda, fecha: '2026-11-10' }
@@ -994,14 +1027,14 @@ describe('conciliacion de cobros adicionales', () => {
     return { tipo_conciliacion: tipo, summary: { total_excel: 2, total_sistema_en_revision: 2,
       match_total: parcial ? 1 : 2, match_parcial: parcial ? 1 : 0, sin_coincidencia_excel: 0, sin_coincidencia_sistema: 0 },
     match_total: parcial ? [filas[0]] : filas, match_parcial: parcial ? [{ ...filas[1], tipo: 'match_parcial' }] : [],
-    sin_coincidencia_excel: [], sin_coincidencia_sistema: [], pago_ids_confirmables: parcial ? ['pago1'] : ['pago1', 'pago2'] };
+    sin_coincidencia_excel: [], sin_coincidencia_sistema: [], movimientos_bloqueados: [], pago_ids_confirmables: parcial ? ['pago1'] : ['pago1', 'pago2'] };
   };
   const json = (data, ok = true) => ({ ok, json: async () => data });
   const montar = (respuesta = preview()) => {
     localStorage.setItem('rolActivo', 'admin');
     let confirmado = false;
     window.fetch.mockImplementation(async (url) => {
-      if (url.includes('/configuracion/pagos')) return json({ pagos: {} });
+      if (url.includes('/configuracion/pagos')) return json({ pagos: { pago_movil: { codigo_banco: '0102' } } });
       if (url.includes('/confirmar-match-total')) { confirmado = true; return json({ registros_actualizados: 2 }); }
       return json(confirmado ? { ...respuesta, match_total: [], match_parcial: [], pago_ids_confirmables: [] } : respuesta);
     });
@@ -1012,6 +1045,7 @@ describe('conciliacion de cobros adicionales', () => {
     fireEvent.click(screen.getByRole('option', { name: nombre, exact: true }));
   };
   const procesar = async () => {
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Banco', exact: true })).toHaveTextContent('0102'));
     fireEvent.change(screen.getByLabelText('Archivo de conciliacion'), { target: { files: [new File(['Referencia;Monto;Fecha'], 'banco.txt', { type: 'text/plain' })] } });
     fireEvent.click(screen.getByRole('button', { name: 'Procesar conciliacion' }));
     await screen.findByText('Campaña: Viaje QA');
@@ -1029,8 +1063,77 @@ describe('conciliacion de cobros adicionales', () => {
     await waitFor(() => expect(window.fetch.mock.calls.filter(([ruta]) => ruta.includes('/previsualizar'))).toHaveLength(2));
     const [, options] = window.fetch.mock.calls.find(([ruta]) => ruta.includes('/confirmar-match-total'));
     expect(JSON.parse(options.body)).toEqual({ tipo_conciliacion: 'campanias', pago_ids: ['pago1', 'pago2'],
+      pruebas: [{ pago_id: 'pago1', prueba: 'prueba-pago1' }, { pago_id: 'pago2', prueba: 'prueba-pago2' }],
       revisiones: [{ pago_id: 'pago1', revision }, { pago_id: 'pago2', revision }] });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Confirmar Todo' })).toBeDisabled());
+  });
+
+  test('muestra pagos del sistema sin coincidencia y oculta movimientos solo del banco', async () => {
+    const data = preview('mensualidades', true);
+    data.summary = { ...data.summary, total_excel: 3, total_sistema_en_revision: 3,
+      sin_coincidencia_excel: 1, sin_coincidencia_sistema: 1 };
+    data.sin_coincidencia_sistema = [{ sistema: { pago_id: 'p3', alumno: 'Sofia QA',
+      referencia: '654321', monto_bs: 500, fecha: '2026-11-10' } }];
+    data.sin_coincidencia_excel = [{ excel: { referencia: '987654321', monto_bs: 700, fecha: '2026-11-10' } }];
+    montar(data);
+    await procesar();
+    expect(screen.getByText('Sofia QA')).toBeInTheDocument();
+    expect(screen.getByText('654321')).toBeInTheDocument();
+    expect(screen.queryByText('987654321')).not.toBeInTheDocument();
+    expect(screen.getByText('SIN MATCH: 1')).toBeInTheDocument();
+    expect(screen.getByText('PARCIAL: 1')).toBeInTheDocument();
+    expect(screen.getByText('TOTAL: 1')).toBeInTheDocument();
+    expect(screen.getByText(/siguen incluidos en el total del archivo/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirmar Todo' })).toBeEnabled();
+  });
+
+  test('si solo hay movimientos bancarios no reportados no muestra filas ni los cuenta como sin match', async () => {
+    const data = preview('mensualidades');
+    data.summary = { total_excel: 1, total_sistema_en_revision: 0, match_total: 0, match_parcial: 0,
+      sin_coincidencia_excel: 1, sin_coincidencia_sistema: 0 };
+    data.match_total = [];
+    data.pago_ids_confirmables = [];
+    data.sin_coincidencia_excel = [{ excel: { referencia: '987654321', monto_bs: 700, fecha: '2026-11-10' } }];
+    montar(data);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Banco', exact: true })).toHaveTextContent('0102'));
+    fireEvent.change(screen.getByLabelText('Archivo de conciliacion'), { target: { files: [new File(['Referencia;Monto;Fecha'], 'banco.txt', { type: 'text/plain' })] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Procesar conciliacion' }));
+    expect(await screen.findByText('No hay filas para mostrar.')).toBeInTheDocument();
+    expect(screen.getByText('SIN MATCH: 0')).toBeInTheDocument();
+    expect(screen.queryByText('987654321')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirmar Todo' })).toBeDisabled();
+  });
+
+  test('el bloqueo de mensualidad ofrece acceso a la cuota exacta', async () => {
+    montar(preview('mensualidades'));
+    window.fetch.mockImplementation(async (url) => {
+      if (url.includes('/configuracion/pagos')) return json({ pagos: { pago_movil: { codigo_banco: '0102' } } });
+      if (url.includes('/confirmar-match-total')) return json({
+        error: 'Pagos pendientes', codigo: 'MENSUALIDAD_PAGOS_PENDIENTES',
+        detalle: { mensualidad_id: 'mensualidad-123', alumno: 'Ana QA', mes: 12, anio: 2026,
+          pagos_pendientes: [{ pago_id: 'p2', referencia: '023989', monto_bs: 9166.48, fecha: '2026-12-02' }] }
+      }, false);
+      return json(preview('mensualidades'));
+    });
+    await procesar();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar Todo' }));
+    const enlace = await screen.findByRole('link', { name: 'Ver mensualidad' });
+    expect(enlace).toHaveAttribute('href', '/mensualidades?id_mensualidad=mensualidad-123');
+    expect(enlace).not.toHaveAttribute('target', '_blank');
+    expect(screen.getByText('Esta mensualidad tiene varios pagos registrados y aún falta conciliar uno o más de ellos.')).toBeInTheDocument();
+  });
+
+  test('una coincidencia permite abrir su mensualidad en la misma pestaña', async () => {
+    const data = preview('mensualidades');
+    data.match_total[0].sistema.mensualidad_id = 'mensualidad-123';
+    montar(data);
+    await procesar();
+    const enlaces = screen.getAllByRole('link', { name: 'Ver mensualidad' });
+    expect(enlaces.length).toBeGreaterThan(0);
+    enlaces.forEach((enlace) => {
+      expect(enlace).toHaveAttribute('href', '/mensualidades?id_mensualidad=mensualidad-123');
+      expect(enlace).not.toHaveAttribute('target', '_blank');
+    });
   });
 
   test('parciales exigen seleccion y confirmacion explicitas sin incluir otras filas', async () => {
@@ -1043,7 +1146,8 @@ describe('conciliacion de cobros adicionales', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Confirmar', exact: true }));
     await waitFor(() => expect(window.fetch.mock.calls.some(([url]) => url.includes('/confirmar-match-total'))).toBe(true));
     const [, options] = window.fetch.mock.calls.find(([url]) => url.includes('/confirmar-match-total'));
-    expect(JSON.parse(options.body)).toEqual({ tipo_conciliacion: 'campanias', pago_ids: ['pago2'], revisiones: [{ pago_id: 'pago2', revision }] });
+    expect(JSON.parse(options.body)).toEqual({ tipo_conciliacion: 'campanias', pago_ids: ['pago2'],
+      pruebas: [{ pago_id: 'pago2', prueba: 'prueba-pago2' }], revisiones: [{ pago_id: 'pago2', revision }] });
   });
 
   test.each(['finanzas', 'asistente', 'usuario'])('oculta el nuevo tipo al rol %s', (rol) => {
@@ -1058,6 +1162,7 @@ describe('conciliacion de cobros adicionales', () => {
     const data = preview();
     delete data.match_total[0].sistema.revision_pago;
     montar(data); seleccionar('Cobros adicionales');
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Banco', exact: true })).toHaveTextContent('0102'));
     fireEvent.change(screen.getByLabelText('Archivo de conciliacion'), { target: { files: [new File(['QA'], 'banco.txt', { type: 'text/plain' })] } });
     fireEvent.click(screen.getByRole('button', { name: 'Procesar conciliacion' }));
     expect(await screen.findByText(/No se pudo verificar la conciliacion de cobros adicionales/)).toBeInTheDocument();
@@ -1067,8 +1172,9 @@ describe('conciliacion de cobros adicionales', () => {
   test('impide cambiar tipo banco y archivo durante el procesamiento', async () => {
     let resolver;
     montar();
-    window.fetch.mockImplementation(async (url) => url.includes('/previsualizar') ? new Promise((resolve) => { resolver = resolve; }) : json({ pagos: {} }));
+    window.fetch.mockImplementation(async (url) => url.includes('/previsualizar') ? new Promise((resolve) => { resolver = resolve; }) : json({ pagos: { pago_movil: { codigo_banco: '0102' } } }));
     seleccionar('Cobros adicionales');
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Banco', exact: true })).toHaveTextContent('0102'));
     fireEvent.change(screen.getByLabelText('Archivo de conciliacion'), { target: { files: [new File(['QA'], 'banco.txt', { type: 'text/plain' })] } });
     fireEvent.click(screen.getByRole('button', { name: 'Procesar conciliacion' }));
     expect(screen.getByRole('combobox', { name: 'Tipo de conciliacion' })).toHaveAttribute('aria-disabled', 'true');
@@ -1083,7 +1189,98 @@ describe('conciliacion de cobros adicionales', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar Todo' }));
     await waitFor(() => expect(window.fetch.mock.calls.some(([url]) => url.includes('/confirmar-match-total'))).toBe(true));
     const [, options] = window.fetch.mock.calls.find(([url]) => url.includes('/confirmar-match-total'));
-    expect(JSON.parse(options.body)).toEqual({ tipo_conciliacion: tipo, pago_ids: ['pago1', 'pago2'] });
+    expect(JSON.parse(options.body)).toEqual({ tipo_conciliacion: tipo, pago_ids: ['pago1', 'pago2'],
+      pruebas: [{ pago_id: 'pago1', prueba: 'prueba-pago1' }, { pago_id: 'pago2', prueba: 'prueba-pago2' }] });
+  });
+  test('muestra el movimiento bloqueado sin ofrecer su confirmacion', async () => {
+    const data = preview();
+    data.movimientos_bloqueados = [{ ...data.match_total[0], motivo: 'Este movimiento bancario ya fue conciliado.' }];
+    data.match_total = [];
+    data.pago_ids_confirmables = [];
+    data.summary.movimientos_bloqueados = 1;
+    montar(data); seleccionar('Cobros adicionales'); await procesar();
+    expect(screen.getByText('Este movimiento bancario ya fue conciliado.')).toBeInTheDocument();
+    expect(screen.getByText('Bloqueado')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirmar Todo' })).toBeDisabled();
+  });
+
+  test('muestra ambos pagos bloqueados y los detalles de su conflicto', async () => {
+    const data = preview();
+    const [ana, luis] = data.match_total;
+    data.movimientos_bloqueados = [
+      { ...ana, motivo: 'Varios pagos reportados pueden corresponder al mismo movimiento.',
+        conflicto_con: [{ pago_id: 'pago2', alumno: 'Luis QA', contexto: 'Campaña: Torneo QA',
+          referencia: '123456', monto_bs: 1000, fecha: '2026-11-10' }] },
+      { ...luis, motivo: 'Varios pagos reportados pueden corresponder al mismo movimiento.',
+        conflicto_con: [{ pago_id: 'pago1', alumno: 'Ana QA', contexto: 'Campaña: Viaje QA',
+          referencia: '123456', monto_bs: 1000, fecha: '2026-11-10' }] }
+    ];
+    data.match_total = [];
+    data.pago_ids_confirmables = [];
+    data.summary.movimientos_bloqueados = 2;
+    montar(data); seleccionar('Cobros adicionales'); await procesar();
+    const filas = screen.getAllByRole('row').filter((fila) => within(fila).queryByText('Bloqueado'));
+    expect(filas).toHaveLength(2);
+    expect(within(filas[0]).queryByText(/En conflicto con/)).not.toBeInTheDocument();
+    fireEvent.click(within(filas[0]).getByRole('button', { name: 'Ver conflicto de Ana QA' }));
+    let dialog = screen.getByRole('dialog', { name: 'Detalle del conflicto' });
+    expect(within(dialog).getByText('Ana QA')).toBeInTheDocument();
+    expect(within(dialog).getByText('Luis QA')).toBeInTheDocument();
+    expect(within(dialog).getByText('Campaña: Torneo QA')).toBeInTheDocument();
+    expect(within(dialog).getAllByText('Ref. 123456')).toHaveLength(2);
+    expect(within(dialog).getAllByText('Bs 1000.00')).toHaveLength(2);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar' }));
+    await waitFor(() => expect(within(filas[1]).getByRole('button', { name: 'Ver conflicto de Luis QA' })).toBeVisible());
+    fireEvent.click(within(filas[1]).getByRole('button', { name: 'Ver conflicto de Luis QA' }));
+    dialog = screen.getByRole('dialog', { name: 'Detalle del conflicto' });
+    expect(within(dialog).getByText('Campaña: Viaje QA')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Confirmar Todo' })).toBeDisabled());
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+  });
+
+  test('muestra los involucrados en la tarjeta movil', async () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = jest.fn((query) => ({ matches: query.includes('max-width'), media: query, onchange: null,
+      addListener: jest.fn(), removeListener: jest.fn(), addEventListener: jest.fn(),
+      removeEventListener: jest.fn(), dispatchEvent: jest.fn() }));
+    try {
+      const data = preview();
+      data.movimientos_bloqueados = [{ ...data.match_total[0], motivo: 'Varios pagos reportados',
+        conflicto_con: [{ alumno: 'Luis QA', contexto: 'Campaña: Torneo QA', referencia: '123456' }] }];
+      data.match_total = [];
+      data.pago_ids_confirmables = [];
+      data.summary.movimientos_bloqueados = 1;
+      montar(data); seleccionar('Cobros adicionales'); await procesar();
+      fireEvent.click(screen.getByRole('button', { name: 'Ver conflicto de Ana QA' }));
+      const dialog = screen.getByRole('dialog', { name: 'Detalle del conflicto' });
+      expect(within(dialog).getByText('Luis QA')).toBeInTheDocument();
+      expect(within(dialog).getByText('Campaña: Torneo QA')).toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirmar Todo' })).toBeDisabled());
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  test('el detalle muestra multiples involucrados y respeta los pagos con acceso restringido', async () => {
+    const data = preview();
+    data.movimientos_bloqueados = [{ ...data.match_total[0], motivo: 'Varios pagos reportados',
+      conflicto_con: [
+        { pago_id: 'pago2', alumno: 'Luis QA', referencia: '123456' },
+        { pago_id: 'pago3', alumno: 'Eva QA', contexto: 'Uniformes: Franela' },
+        { restringido: true, alumno: 'Pago de otro concepto (sin acceso a sus detalles)' }
+      ] }];
+    data.match_total = [];
+    data.pago_ids_confirmables = [];
+    data.summary.movimientos_bloqueados = 1;
+    montar(data); seleccionar('Cobros adicionales'); await procesar();
+    fireEvent.click(screen.getByRole('button', { name: 'Ver conflicto de Ana QA' }));
+    const dialog = screen.getByRole('dialog', { name: 'Detalle del conflicto' });
+    expect(within(dialog).getByText('Luis QA')).toBeInTheDocument();
+    expect(within(dialog).getByText('Eva QA')).toBeInTheDocument();
+    expect(within(dialog).getByText('Uniformes: Franela')).toBeInTheDocument();
+    expect(within(dialog).getByText('Pago de otro concepto (sin acceso a sus detalles)')).toBeInTheDocument();
   });
 });
 
@@ -1241,37 +1438,41 @@ describe('ajustes de cargos en interfaz', () => {
 describe('aviso de cobros adicionales en el panel', () => {
   const cargo = { alumno: 'ana', estado: 'pendiente', saldo_pendiente: 30, disponible: 30,
     pago_en_revision: false, campania: { estado: 'abierta' } };
-  const abrir = (cargos, ok = true) => {
+  const abrir = async (cargos, ok = true) => {
     localStorage.setItem('aviso-expediente-leido::ana', 'true');
-    window.fetch.mockImplementation(async (url) => ({ ok: url.includes('/mis-cargos') ? ok : true,
-      json: async () => url.includes('/mis-cargos') ? { cargos } : [] }));
+    window.fetch.mockImplementation(async (url) => {
+      if (url.endsWith('/alumnos/ana')) return { ok: true, json: async () => ({ _id: 'ana', nombres: 'Ana' }) };
+      return { ok: url.includes('/mis-cargos') ? ok : true,
+        json: async () => url.includes('/mis-cargos') ? { cargos } : [] };
+    });
     render(<MemoryRouter initialEntries={[{ pathname: '/panel-opciones-usuario/ana',
-      state: { alumno: { _id: 'ana', nombres: 'Ana' } } }]}><PanelOpcionesUsuario /></MemoryRouter>);
-    return screen.getByRole('button', { name: /Cobros adicionales/ });
+      state: { alumno: { _id: 'ana', nombres: 'Ana' } } }]}><Routes>
+      <Route path="/panel-opciones-usuario/:alumnoId" element={<PanelOpcionesUsuario />} /></Routes></MemoryRouter>);
+    return screen.findByRole('button', { name: /Cobros adicionales/ });
   };
   test('avisa de cargos pendientes y abonos con saldo propio', async () => {
-    const tarjeta = within(abrir([cargo, { ...cargo, estado: 'abono', saldo_pendiente: 10, disponible: 10 }]));
+    const tarjeta = within(await abrir([cargo, { ...cargo, estado: 'abono', saldo_pendiente: 10, disponible: 10 }]));
     expect(await tarjeta.findByText('Pago pendiente')).toBeInTheDocument();
     expect(tarjeta.getByText('Tienes 2 cobros adicionales con saldo pendiente')).toBeInTheDocument();
     expect(window.fetch).toHaveBeenCalledWith(expect.stringContaining('/mis-cargos?alumnoId=ana'),
       expect.objectContaining({ headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }, cache: 'no-store' }));
   });
   test('distingue un pago en revision que cubre todo el saldo', async () => {
-    const tarjeta = within(abrir([{ ...cargo, disponible: 0, pago_en_revision: true }]));
+    const tarjeta = within(await abrir([{ ...cargo, disponible: 0, pago_en_revision: true }]));
     expect(await tarjeta.findByText('Pago en revision')).toBeInTheDocument();
     expect(tarjeta.queryByText('Pago pendiente')).not.toBeInTheDocument();
   });
   test('no cuenta cargos pagados, no aplicables o cancelados', async () => {
-    const tarjeta = within(abrir([{ ...cargo, estado: 'pagado', saldo_pendiente: 0, disponible: 0 },
+    const tarjeta = within(await abrir([{ ...cargo, estado: 'pagado', saldo_pendiente: 0, disponible: 0 },
       { ...cargo, estado: 'no_aplica' }, { ...cargo, campania: { estado: 'cancelada' } }]));
     expect(await tarjeta.findByText('Sin pendientes')).toBeInTheDocument();
   });
   test('sin cargos muestra que no hay pendientes', async () => {
-    const tarjeta = within(abrir([]));
+    const tarjeta = within(await abrir([]));
     expect(await tarjeta.findByText('No tienes cobros adicionales por pagar')).toBeInTheDocument();
   });
   test.each([false, true])('no anuncia sin pendientes ante un error o datos ajenos: %s', async (ok) => {
-    const tarjeta = within(abrir([{ ...cargo, alumno: 'otro' }], ok));
+    const tarjeta = within(await abrir([{ ...cargo, alumno: 'otro' }], ok));
     expect(await tarjeta.findByText('Sin datos')).toBeInTheDocument();
     expect(tarjeta.queryByText('Sin pendientes')).not.toBeInTheDocument();
   });
@@ -1355,6 +1556,21 @@ describe('listado representante de campanas', () => {
     expect(tarjetas).toHaveLength(2);
     expect(screen.getByText('1-2 de 2')).toBeInTheDocument();
     expect(window.fetch.mock.calls[0][0]).toContain('/mis-cargos?alumnoId=ana');
+  });
+  test.each([
+    ['parcial', 45, 45, 15, '15,00', '30,00', true],
+    ['completo', 45, 45, 0, '0,00', '45,00', false],
+    ['tras un pago confirmado', 45, 25, 10, '10,00', '15,00', true]
+  ])('muestra el saldo restante y el importe en revision: %s', async (_, monto, saldo, disponible, restante, revision, pagable) => {
+    window.fetch.mockResolvedValue({ ok: true, json: async () => ({ cargos: [{ ...filas[0],
+      monto, saldo_pendiente: saldo, disponible, estado: saldo === monto ? 'pendiente' : 'abono' }] }) });
+    abrir();
+    const tarjeta = within(await screen.findByRole('listitem'));
+    expect(tarjeta.getByText(new RegExp(`USD\\s*${restante}`))).toBeInTheDocument();
+    expect(tarjeta.getByText('Saldo restante (USD)')).toBeInTheDocument();
+    expect(tarjeta.getByText(new RegExp(`En revisión:.*${revision}.*se aplicará al confirmar`))).toBeInTheDocument();
+    expect(tarjeta.getByText(/Monto:.*45,00/)).toBeInTheDocument();
+    expect(tarjeta.getByRole('button', { name: 'Pagar ahora de Viaje QA' }).disabled).toBe(!pagable);
   });
   test('rechaza respuestas de otro atleta y permite reintentar un error', async () => {
     window.fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ cargos: [{ ...filas[0], alumno: 'ajeno' }] }) })
@@ -2034,7 +2250,147 @@ describe('pagos individuales campania', () => {
   });
 });
 
+describe('Excel de cargos filtrados', () => {
+  const filas = Array.from({ length: 10 }, (_, indice) => ({
+    alumno: `atleta${indice}`, nombres: `Atleta ${indice}`, apellidos: 'QA',
+    sede: { _id: indice === 7 ? 'sur' : 'norte', nombre: indice === 7 ? 'Sur' : 'Norte' },
+    modalidad: indice === 8 ? 'general' : 'personalizado', monto: 30,
+    saldo_pendiente: indice === 9 ? 0 : 30, estado: indice === 9 ? 'pagado' : 'pendiente',
+    pago_en_revision: indice === 6, nota_interna: `Nota ${indice}`, incidencias: []
+  }));
+  const totales = { participantes: 10, generales: 1, personalizados: 9, no_aplica: 0, pendientes: 0,
+    con_observaciones: 0, subtotal_calculado: 300, total_esperado: 300 };
+  const publicada = { ...campania(1), estado: 'abierta', participantes: filas.map((fila) => fila.alumno), publicacion: totales };
+  const abrir = async () => {
+    window.fetch.mockImplementation(async (url) => ({ ok: true, json: async () => url.endsWith('/opciones')
+      ? { sedes: [{ _id: 'norte', nombre: 'Norte' }, { _id: 'sur', nombre: 'Sur' }] }
+      : { campania: publicada, filas, totales } }));
+    render(<CampaniaResumenDialog campania={publicada} onClose={jest.fn()} />);
+    await screen.findByRole('table', { name: 'Participantes del resumen' });
+  };
+  const seleccionar = async (label, opcion) => {
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: label }));
+    fireEvent.click(await screen.findByRole('option', { name: opcion, exact: true }));
+  };
+
+  test('exporta todas las paginas con los filtros combinados y valores numericos', async () => {
+    await abrir();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Buscar atleta' }), { target: { value: ' atleta ' } });
+    await seleccionar('Sede', 'Norte');
+    await seleccionar('Condición', 'Personalizado');
+    await seleccionar('Estado', 'Pendiente');
+    expect(screen.getByText('1-5 de 6')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Página siguiente' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Descargar Excel' }));
+    await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
+    expect(exportToExcel).toHaveBeenCalledWith(
+      filas.slice(0, 6).map((fila) => ({
+        Atleta: `${fila.nombres} QA`, Sede: 'Norte', Condición: 'Personalizado', Importe: 30,
+        Moneda: 'USD', 'Nota interna': fila.nota_interna, 'Saldo pendiente': 30, Estado: 'Pendiente'
+      })), 'cargos_Viaje 1.xlsx', [], expect.objectContaining({ numberColumns: ['Importe', 'Saldo pendiente'] }));
+    await seleccionar('Estado', 'En revisión');
+    fireEvent.click(screen.getByRole('button', { name: 'Descargar Excel' }));
+    await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(2));
+    expect(exportToExcel.mock.calls[1][0]).toEqual([expect.objectContaining({ Atleta: 'Atleta 6 QA', Estado: 'En revisión' })]);
+  });
+
+  test('deshabilita la descarga sin coincidencias e informa errores con reintento', async () => {
+    await abrir();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Buscar atleta' }), { target: { value: 'nadie' } });
+    expect(screen.getByRole('button', { name: 'Descargar Excel' })).toBeDisabled();
+    expect(exportToExcel).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Buscar atleta' }), { target: { value: '' } });
+    let rechazar;
+    exportToExcel.mockImplementationOnce(() => new Promise((resolve, reject) => { rechazar = reject; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Descargar Excel' }));
+    expect(screen.getByRole('button', { name: 'Descargando...' })).toBeDisabled();
+    await act(async () => rechazar(new Error('Error de escritura')));
+    expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo descargar el Excel. Intenta nuevamente.');
+    fireEvent.click(screen.getByRole('button', { name: 'Descargar Excel' }));
+    await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  test('exporta una sola fila por representante y respeta el tipo de cobro', async () => {
+    const atletas = filas.slice(0, 2).map((fila) => ({ ...fila, sede: 'norte', nombre_sede: 'Norte' }));
+    const familiares = [{ ...filas[0], tipo_cobro: 'representante', representante_cobro: 'maria',
+      nombre_representante: 'María QA', atletas_cubiertos: atletas },
+    { ...filas[2], tipo_cobro: 'individual_sin_representante',
+      atletas_cubiertos: [{ ...filas[2], sede: 'norte', nombre_sede: 'Norte' }] }];
+    const totalesFamilia = { ...totales, participantes: 3, generales: 0, personalizados: 2,
+      cobros: 2, representantes: 1, individuales: 1, subtotal_calculado: 60, total_esperado: 60 };
+    const familiar = { ...publicada, nombre: 'Viaje / familiar', unidad_cobro: 'representante',
+      participantes: filas.slice(0, 3).map((fila) => fila.alumno), publicacion: totalesFamilia };
+    window.fetch.mockResolvedValue({ ok: true, json: async () => ({ campania: familiar, filas: familiares, totales: totalesFamilia }) });
+    render(<CampaniaResumenDialog campania={familiar} onClose={jest.fn()} />);
+    await screen.findByRole('table', { name: 'Participantes del resumen' });
+    await seleccionar('Tipo de cobro', 'Representantes con varios atletas');
+    fireEvent.click(screen.getByRole('button', { name: 'Descargar Excel' }));
+    await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
+    expect(exportToExcel.mock.calls[0][0]).toEqual([{
+      Responsable: 'María QA', 'Tipo de cobro': 'Cobro compartido', 'Atletas cubiertos': 'Atleta 0 QA / Atleta 1 QA',
+      Sede: 'Norte', Condición: 'Personalizado', Importe: 30, Moneda: 'USD',
+      'Nota interna': 'Nota 0', 'Saldo pendiente': 30, Estado: 'Pendiente'
+    }]);
+    expect(exportToExcel.mock.calls[0][1]).toBe('cargos_Viaje _ familiar.xlsx');
+  });
+
+  test('el archivo Excel conserva el fondo y texto de cada estado visible', async () => {
+    const estados = [
+      { estado: 'pendiente', saldo_pendiente: 30, label: 'Pendiente', colores: ['FFFFF3DC', 'FFB45309'] },
+      { estado: 'abono', saldo_pendiente: 20, pago_en_revision: true, label: 'En revisión', colores: ['FFFFF6CC', 'FFB45309'] },
+      { estado: 'abono', saldo_pendiente: 20, label: 'Abono', colores: ['FFEFE9E7', 'FF6D4C41'] },
+      { estado: 'pagado', saldo_pendiente: 0, label: 'Pagado', colores: ['FFDFF7EA', 'FF0F7A4A'] },
+      { estado: 'no_aplica', saldo_pendiente: 0, modalidad: 'no_aplica', monto: 0, label: 'No aplica', colores: ['FFE3F2FD', 'FF0288D1'] },
+      { estado: 'no_aplica', saldo_pendiente: 0, modalidad: 'no_aplica', monto: 0, retirado: true, label: 'Retirado', colores: ['FFF1F5F9', 'FF64748B'] }
+    ];
+    const exportadas = estados.map((estado, indice) => ({ ...filas[indice], ...estado }));
+    const totalesEstados = { ...totales, participantes: 6, generales: 0, personalizados: 4, no_aplica: 2,
+      subtotal_calculado: 120, total_esperado: 120 };
+    const actual = { ...publicada, participantes: exportadas.map((fila) => fila.alumno), publicacion: totalesEstados };
+    window.fetch.mockResolvedValue({ ok: true, json: async () => ({ campania: actual, filas: exportadas, totales: totalesEstados }) });
+    const ExcelJS = require('exceljs');
+    let workbook;
+    const addWorksheet = ExcelJS.Workbook.prototype.addWorksheet;
+    const spyWorksheet = jest.spyOn(ExcelJS.Workbook.prototype, 'addWorksheet').mockImplementation(function (...args) {
+      workbook = this;
+      return addWorksheet.apply(this, args);
+    });
+    const click = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const createUrl = URL.createObjectURL;
+    const revokeUrl = URL.revokeObjectURL;
+    URL.createObjectURL = jest.fn(() => 'blob:excel-cargos-qa');
+    URL.revokeObjectURL = jest.fn();
+    exportToExcel.mockImplementationOnce(jest.requireActual('../utils/exportExcel').exportToExcel);
+    try {
+      render(<CampaniaResumenDialog campania={actual} onClose={jest.fn()} />);
+      await screen.findByRole('table', { name: 'Participantes del resumen' });
+      fireEvent.click(screen.getByRole('button', { name: 'Descargar Excel' }));
+      await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
+      const buffer = await workbook.xlsx.writeBuffer();
+      spyWorksheet.mockRestore();
+      const archivo = new ExcelJS.Workbook();
+      await archivo.xlsx.load(buffer);
+      const hoja = archivo.worksheets[0];
+      const columnaEstado = hoja.getRow(1).values.indexOf('Estado');
+      expect(hoja.rowCount).toBe(estados.length + 1);
+      estados.forEach(({ label, colores: [fondo, texto] }, indice) => {
+        const celda = hoja.getRow(indice + 2).getCell(columnaEstado);
+        expect(celda.value).toBe(label);
+        expect(celda.fill.fgColor.argb).toBe(fondo);
+        expect(celda.font).toMatchObject({ bold: true, color: { argb: texto } });
+      });
+    } finally {
+      spyWorksheet.mockRestore();
+      click.mockRestore();
+      URL.createObjectURL = createUrl;
+      URL.revokeObjectURL = revokeUrl;
+    }
+  });
+});
+
 beforeEach(() => {
+  exportToExcel.mockClear();
   cacheEstilos = createCache({ key: 'campanias-qa' });
   localStorage.clear();
   localStorage.setItem('token', 'qa');

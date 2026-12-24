@@ -4,6 +4,11 @@ process.env.MONGO_URI_CURRENT = process.env.MONGO_URI_CURRENT || 'mongodb://127.
 jest.mock('../services/paymentExchangeRate', () => ({ obtenerTasaPagoPorFecha: jest.fn(async (fecha, moneda) => ({
   tasa: 872.39, fecha_tasa: fecha, moneda
 })) }));
+jest.mock('../services/conciliacionHistorial', () => ({
+  pagosConfirmados: jest.fn().mockResolvedValue([]),
+  serializarConfirmacion: jest.fn().mockResolvedValue(undefined),
+  verificarConfirmacionManual: jest.fn().mockResolvedValue(undefined)
+}));
 
 jest.mock('../models/User', () => {
   const UserMock = jest.fn().mockImplementation((data = {}) => ({
@@ -177,6 +182,13 @@ jest.mock('../services/tenantModelService', () => ({
       Aspirante: { find: jest.fn(), findOne: jest.fn(), create: jest.fn() },
       Uniforme,
       UniformePedido,
+      PagoCampania: { find: jest.fn(() => ({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]) })) },
+      MovimientoConciliado: {
+        init: jest.fn().mockResolvedValue(undefined),
+        find: jest.fn(() => ({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]) })),
+        create: jest.fn().mockResolvedValue([])
+      },
+      Operacion: { create: jest.fn().mockResolvedValue({}) },
       LandingAtletaFoto: { find: jest.fn() },
       Entrenador: { find: jest.fn(), findById: jest.fn() },
       HistorialEstadoAlumno
@@ -229,9 +241,21 @@ const ConstanciaSolicitud = require('../models/ConstanciaSolicitud');
 const Partido = require('../models/Partido');
 const Torneo = require('../models/Torneo');
 const { app } = require('../app');
+const { crearPrueba, identificarMovimiento, revisionRegistro } = require('../services/conciliacionMovimiento');
 
 function makeToken(payload) {
   return jwt.sign(payload, process.env.JWT_SECRET_CURRENT, { expiresIn: '1h' });
+}
+
+function pruebaConciliacion(tipo, documento, monto) {
+  const movimiento = { referencia: '123456', fecha: '2026-03-06', monto_bs: 16000 };
+  return crearPrueba({ tenant: 'villasport', actor: 'admin1', tipo, pagoId: documento._id, banco: '0102',
+    movimiento, huella: identificarMovimiento(movimiento),
+    fechaSistema: documento.fecha_pago ? new Date(documento.fecha_pago).toISOString().slice(0, 10) : null,
+    revision: revisionRegistro({ id: documento._id, referencia: documento.referencia,
+      fecha: documento.fecha_pago ? new Date(documento.fecha_pago).toISOString().slice(0, 10) : '',
+      monto: monto == null ? null : monto, telefono: documento.telefono_pago,
+      cedula: documento.cedula_titular, actualizado: documento.updatedAt }) });
 }
 
 afterAll(async () => {
@@ -249,7 +273,8 @@ describe('Backend smoke tests', () => {
     Mensualidad.find.mockReturnValue({
       select: jest.fn().mockReturnValue({
         lean: jest.fn().mockResolvedValue([])
-      })
+      }),
+      then: (resolve) => resolve([])
     });
     Mensualidad.aggregate.mockResolvedValue([]);
     Mensualidad.deleteMany.mockResolvedValue({ deletedCount: 0 });
@@ -260,10 +285,11 @@ describe('Backend smoke tests', () => {
     });
     PagoDetalle.deleteMany.mockResolvedValue({ deletedCount: 0 });
     PagoAgrupado.find.mockReturnValue({
-      select: jest.fn().mockResolvedValue([]),
+      select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([]), then: (resolve) => resolve([]) }),
       then: (resolve) => resolve([])
     });
     PagoAgrupado.deleteOne.mockResolvedValue({ deletedCount: 0 });
+    UniformePedido.find.mockReturnValue({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]) });
     UniformePedido.deleteMany.mockResolvedValue({ deletedCount: 0 });
     Reposo.deleteMany.mockResolvedValue({ deletedCount: 0 });
     HistorialEstadoAlumno.deleteMany.mockResolvedValue({ deletedCount: 0 });
@@ -378,7 +404,7 @@ describe('Backend smoke tests', () => {
     });
     PagoDetalle.find
       .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ _id: 'p1', monto_pagado: 100 }]);
+      .mockResolvedValueOnce([{ _id: 'p1', monto_pagado: 100, verificacion_manual: { actor: 'admin1' } }]);
     PagoDetalle.create.mockResolvedValue({ _id: 'p1' });
 
     const response = await request(app)
@@ -400,6 +426,35 @@ describe('Backend smoke tests', () => {
       monto_pagado_bs: 7075,
       monto_esperado_usd: 100,
       monto_esperado_bs: 7075
+    })], { session });
+  });
+
+  test('POST /api/pagos permite al atleta vinculado registrar su propia mensualidad', async () => {
+    const token = makeToken({ id: 'u1', rol: 'usuario' });
+    const session = { withTransaction: async (operacion) => operacion(), endSession: async () => {} };
+    PagoAgrupado.db = { startSession: async () => session };
+    const mensualidad = {
+      _id: 'm1', monto_esperado: 100, estatus: 'Pendiente',
+      id_alumno: { usuario: 'u1', representante: 'r1', habilitar_pago_cuotas: true },
+      save: jest.fn().mockResolvedValue(true)
+    };
+    Representante.findById.mockReturnValue({ select: jest.fn().mockResolvedValue({ usuario: 'otro' }) });
+    Mensualidad.findById.mockReturnValue({ populate: jest.fn().mockResolvedValue(mensualidad) });
+    PagoDetalle.find.mockResolvedValueOnce([]).mockResolvedValueOnce([{ _id: 'p1', monto_pagado: 100 }]);
+    PagoDetalle.create.mockResolvedValue({ _id: 'p1' });
+
+    const response = await request(app).post('/api/pagos')
+      .set('Authorization', `Bearer ${token}`)
+      .field('id_mensualidad', 'm1')
+      .field('monto_pagado', '100')
+      .field('monto_pagado_bs', '7075')
+      .field('fecha_pago', '2026-03-06')
+      .field('metodo_pago', 'Pago movil')
+      .field('referencia', 'ABC123');
+
+    expect(response.status).toBe(200);
+    expect(PagoDetalle.create).toHaveBeenCalledWith([expect.objectContaining({
+      id_mensualidad: 'm1', verificacion_pendiente: true
     })], { session });
   });
 
@@ -498,12 +553,12 @@ describe('Backend smoke tests', () => {
     ['get', '/api/pagos/m1', null],
     ['patch', '/api/pagos/p1', { monto_pagado: 20 }],
     ['delete', '/api/pagos/p1', null]
-  ])('HTTP %s %s rechaza usuario directo que no es representante', async (metodo, ruta, body) => {
+  ])('HTTP %s %s rechaza una cuenta sin vinculo con el atleta ni su representante', async (metodo, ruta, body) => {
     const token = makeToken({ id: 'u1', rol: 'usuario', permisos: [] });
     Representante.findById.mockReturnValue({ select: jest.fn().mockResolvedValue({ _id: 'r1', usuario: 'otro' }) });
     Mensualidad.findById.mockReturnValue({ populate: jest.fn().mockResolvedValue({
       _id: 'm1', monto_esperado: 20, estatus: 'Pendiente',
-      id_alumno: { _id: 'a1', usuario: 'u1', representante: 'r1' }
+      id_alumno: { _id: 'a1', usuario: 'otro', representante: 'r1' }
     }) });
     PagoDetalle.findById.mockReturnValue({ select: jest.fn().mockResolvedValue({ _id: 'p1', id_mensualidad: 'm1' }) });
     const llamada = request(app)[metodo](ruta).set('Authorization', `Bearer ${token}`);
@@ -612,7 +667,7 @@ describe('Backend smoke tests', () => {
     const token = makeToken({ id: 'u1', rol: 'usuario', permisos: [] });
     const fecha = '2026-10-06T00:00:00.000Z';
     const grupo = { _id: 'pa1', representante: 'r1', estado: 'En revision', cantidad_atletas: 2,
-      monto_total: 28, monto_total_bs: 24427, updatedAt: fecha, __v: 0, ediciones: [], increment: jest.fn(), save: jest.fn().mockResolvedValue(undefined) };
+      monto_total: 28, monto_total_bs: 24427, fecha_pago: fecha, updatedAt: fecha, __v: 0, ediciones: [], increment: jest.fn(), save: jest.fn().mockResolvedValue(undefined) };
     const detalles = ['1', '2'].map((numero) => ({ _id: `p${numero}`, id_pago_agrupado: 'pa1', id_mensualidad: `m${numero}`,
       monto_pagado: 14, monto_pagado_bs: 12213.5, save: jest.fn().mockResolvedValue(undefined) }));
     const mensualidades = Object.fromEntries(['1', '2'].map((numero) => [`m${numero}`, { _id: `m${numero}`,
@@ -672,9 +727,13 @@ describe('Backend smoke tests', () => {
     const mensualidad = { _id: 'm1', monto_esperado: 14, monto_sin_recargo_usd: 10, estatus: 'En revision', save: jest.fn() };
     Mensualidad.findById.mockResolvedValue(mensualidad);
     PagoDetalle.find.mockReturnValue({ select: jest.fn().mockResolvedValue([{ id_pago_agrupado: 'pa1' }]) });
-    for (const bloquear of [true, false]) {
+    for (const cambio of [
+      { monto_esperado: 10, bloquear_recargo_automatico: true },
+      { monto_esperado: 10, bloquear_recargo_automatico: false },
+      { monto_sin_recargo_usd: 10 }
+    ]) {
       const res = await request(app).patch('/api/mensualidades/m1').set('Authorization', `Bearer ${token}`)
-        .send({ monto_esperado: 10, bloquear_recargo_automatico: bloquear, nota: 'Prueba de proteccion agrupada' });
+        .send({ ...cambio, nota: 'Prueba de proteccion agrupada' });
       expect(res.status).toBe(409);
     }
     expect(mensualidad.save).not.toHaveBeenCalled();
@@ -717,11 +776,13 @@ describe('Backend smoke tests', () => {
         select: jest.fn().mockResolvedValue(Object.values(mensualidades))
       })
     });
-    PagoDetalle.find.mockReturnValue({ select: jest.fn().mockResolvedValue([]) });
+    PagoDetalle.find.mockImplementation((filtro) => filtro.id_pago_agrupado
+      ? { select: jest.fn().mockReturnValue({ populate: jest.fn().mockResolvedValue([]) }) }
+      : { select: jest.fn().mockResolvedValue([]) });
     PagoAgrupado.find.mockReturnValue({ select: jest.fn().mockResolvedValue([pagoAgrupado]) });
 
     const preview = await request(app)
-      .post('/api/conciliacion/previsualizar')
+      .post('/api/conciliacion/previsualizar?banco=0102')
       .set('Authorization', `Bearer ${token}`)
       .attach('archivo', Buffer.from('Referencia;Monto;Fecha\n123456;4000;05/10/2026\n'), 'banco.txt');
 
@@ -737,22 +798,27 @@ describe('Backend smoke tests', () => {
       withTransaction: jest.fn(async (operacion) => operacion()),
       endSession: jest.fn().mockResolvedValue(undefined)
     }) };
-    PagoAgrupado.find.mockResolvedValue([pagoAgrupado]);
+    PagoAgrupado.find.mockReturnValue({
+      select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([pagoAgrupado]) }),
+      then: (resolve) => resolve([pagoAgrupado])
+    });
     PagoAgrupado.findById.mockResolvedValue(pagoAgrupado);
     Mensualidad.findById.mockImplementation((id) => Promise.resolve(mensualidades[id]));
-    PagoDetalle.find.mockImplementation((filtro) => ({
-      select: jest.fn().mockResolvedValue(filtro._id ? [] : filtro.id_pago_agrupado
+    PagoDetalle.find.mockImplementation((filtro) => {
+      const resultado = filtro._id ? [] : filtro.id_pago_agrupado
         ? [
             { _id: 'pd1', id_mensualidad: 'm1', id_pago_agrupado: 'pa1' },
             { _id: 'pd2', id_mensualidad: 'm2', id_pago_agrupado: 'pa1' }
           ]
-        : [{ monto_pagado: filtro.id_mensualidad === 'm1' ? 40 : 60 }])
-    }));
+        : [{ _id: filtro.id_mensualidad === 'm1' ? 'pd1' : 'pd2', id_pago_agrupado: 'pa1', monto_pagado: filtro.id_mensualidad === 'm1' ? 40 : 60 }];
+      return { select: jest.fn().mockResolvedValue(resultado), then: (resolve) => resolve(resultado) };
+    });
 
     const confirmacion = await request(app)
       .post('/api/conciliacion/confirmar-match-total')
       .set('Authorization', `Bearer ${token}`)
-      .send({ tipo_conciliacion: 'mensualidades', pago_ids: ['pa1'] });
+      .send({ tipo_conciliacion: 'mensualidades', pago_ids: ['pa1'],
+        pruebas: [{ pago_id: 'pa1', prueba: preview.body.match_total[0].prueba }] });
 
     expect(confirmacion.status).toBe(200);
     expect(confirmacion.body.mensualidades_actualizadas).toBe(2);
@@ -776,20 +842,25 @@ describe('Backend smoke tests', () => {
       withTransaction: jest.fn(async (operacion) => operacion()),
       endSession: jest.fn().mockResolvedValue(undefined)
     }) };
-    PagoAgrupado.find.mockResolvedValue([grupo]);
+    PagoAgrupado.find.mockImplementation(() => ({
+      then: (resolve) => resolve([grupo]),
+      select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([grupo]) })
+    }));
     PagoAgrupado.findById.mockResolvedValue(grupo);
     Mensualidad.findById.mockImplementation((id) => Promise.resolve(cuotas[id]));
-    PagoDetalle.find.mockImplementation((filtro) => ({
-      select: jest.fn().mockResolvedValue(filtro._id ? [] : filtro.id_pago_agrupado
+    PagoDetalle.find.mockImplementation((filtro) => {
+      const resultado = filtro._id ? [] : filtro.id_pago_agrupado
         ? [
             { _id: 'pd1', id_mensualidad: 'm1', id_pago_agrupado: 'pa1' },
             { _id: 'pd2', id_mensualidad: 'm2', id_pago_agrupado: 'pa1' }
           ]
-        : [{ monto_pagado: filtro.id_mensualidad === 'm1' ? 39 : 58.5,
-            monto_pagado_bs: filtro.id_mensualidad === 'm1' ? 1560 : 2340 }])
-    }));
+        : [{ id_pago_agrupado: 'pa1', monto_pagado: filtro.id_mensualidad === 'm1' ? 39 : 58.5,
+            monto_pagado_bs: filtro.id_mensualidad === 'm1' ? 1560 : 2340 }];
+      return { select: jest.fn().mockResolvedValue(resultado), then: (resolve) => resolve(resultado) };
+    });
     const response = await request(app)[metodo](ruta).set('Authorization', `Bearer ${token}`)
-      .send({ tipo_conciliacion: 'mensualidades', pago_ids: ['pa1'] });
+      .send({ tipo_conciliacion: 'mensualidades', pago_ids: ['pa1'],
+        pruebas: [{ pago_id: 'pa1', prueba: pruebaConciliacion('mensualidades', grupo, grupo.monto_total_bs) }] });
     expect(response.status).toBe(200);
     expect(response.body.mensualidades_actualizadas).toBe(2);
     expect(grupo.estado).toBe('Conciliado');
@@ -814,7 +885,8 @@ describe('Backend smoke tests', () => {
     PagoAgrupado.findById.mockResolvedValue(grupo);
     try {
       const response = await request(app)[metodo](ruta).set('Authorization', `Bearer ${token}`)
-        .send({ tipo_conciliacion: 'mensualidades', pago_ids: ['pa1'] });
+        .send({ tipo_conciliacion: 'mensualidades', pago_ids: ['pa1'],
+          pruebas: [{ pago_id: 'pa1', prueba: pruebaConciliacion('mensualidades', grupo, grupo.monto_total_bs) }] });
       expect(response.status).toBe(503);
       expect(response.body.error).toContain('No se guardaron cambios');
       expect(grupo.estado).toBe('En revision');
@@ -909,7 +981,7 @@ describe('Backend smoke tests', () => {
       : Buffer.from('Referencia;Monto;Fecha\n123456;7075;06/03/2026\n');
 
     const response = await request(app)
-      .post('/api/conciliacion/previsualizar')
+      .post('/api/conciliacion/previsualizar?banco=0102')
       .set('Authorization', `Bearer ${token}`)
       .attach('archivo', archivo, {
         filename: `conciliacion.${extension}`,
@@ -931,7 +1003,7 @@ describe('Backend smoke tests', () => {
   test.each(['xls', 'XLS'])('POST /api/conciliacion/previsualizar rechaza %s antes de consultar pagos', async (extension) => {
     const token = makeToken({ id: 'admin1', rol: 'admin', nombre: 'Admin' });
     const response = await request(app)
-      .post('/api/conciliacion/previsualizar')
+      .post('/api/conciliacion/previsualizar?banco=0102')
       .set('Authorization', `Bearer ${token}`)
       .attach('archivo', Buffer.from('Referencia;Monto;Fecha\n123456;7075;06/03/2026\n'), {
         filename: `conciliacion.${extension}`, contentType: 'application/vnd.ms-excel'
@@ -961,7 +1033,7 @@ describe('Backend smoke tests', () => {
     });
 
     const response = await request(app)
-      .post('/api/conciliacion/previsualizar')
+      .post('/api/conciliacion/previsualizar?banco=0102')
       .set('Authorization', `Bearer ${token}`)
       .attach('archivo', Buffer.from('Referencia;Monto;Fecha\n898989;11700;02/12/2026\n'), {
         filename: 'conciliacion.txt', contentType: 'text/plain'
@@ -1011,7 +1083,7 @@ describe('Backend smoke tests', () => {
     const archivoTxt = Buffer.from('Referencia;Monto;Fecha\n62138367408;12250;06/03/2026\n');
 
     const response = await request(app)
-      .post('/api/conciliacion/previsualizar')
+      .post('/api/conciliacion/previsualizar?banco=0102')
       .set('Authorization', `Bearer ${token}`)
       .attach('archivo', archivoTxt, {
         filename: 'conciliacion.txt',
@@ -1065,7 +1137,7 @@ describe('Backend smoke tests', () => {
     const archivoTxt = Buffer.from('Fecha;Descripcion;Monto\n17/06/2026;TRAV0017011969000008380;11935,65\n');
 
     const response = await request(app)
-      .post('/api/conciliacion/previsualizar')
+      .post('/api/conciliacion/previsualizar?banco=0102')
       .set('Authorization', `Bearer ${token}`)
       .attach('archivo', archivoTxt, {
         filename: 'conciliacion_provincial.txt',
@@ -1073,8 +1145,8 @@ describe('Backend smoke tests', () => {
       });
 
     expect(response.status).toBe(200);
-    expect(response.body.match_total).toHaveLength(1);
-    expect(response.body.match_total[0]).toEqual(expect.objectContaining({
+    expect(response.body.movimientos_bloqueados).toHaveLength(1);
+    expect(response.body.movimientos_bloqueados[0]).toEqual(expect.objectContaining({
       match_por: 'cedula',
       identificador_banco: '17011969'
     }));
@@ -1172,7 +1244,7 @@ describe('Backend smoke tests', () => {
     const archivoTxt = Buffer.from('Fecha;Descripcion;Monto;Saldo\n17/06/2026;ABO.DRV0018137500;11.935,65;111.207,19\n');
 
     const response = await request(app)
-      .post('/api/conciliacion/previsualizar')
+      .post('/api/conciliacion/previsualizar?banco=0102')
       .set('Authorization', `Bearer ${token}`)
       .attach('archivo', archivoTxt, {
         filename: 'conciliacion_abodrv.txt',
@@ -1180,8 +1252,8 @@ describe('Backend smoke tests', () => {
       });
 
     expect(response.status).toBe(200);
-    expect(response.body.match_total).toHaveLength(1);
-    expect(response.body.match_total[0]).toEqual(expect.objectContaining({
+    expect(response.body.movimientos_bloqueados).toHaveLength(1);
+    expect(response.body.movimientos_bloqueados[0]).toEqual(expect.objectContaining({
       match_por: 'cedula',
       identificador_banco: '18137500'
     }));
@@ -1226,7 +1298,7 @@ describe('Backend smoke tests', () => {
     const archivoTxt = Buffer.from('Fecha;Descripcion;Monto;Saldo\n17/06/2026;ABO.DRV0099999999;11.935,65;111.207,19\n');
 
     const response = await request(app)
-      .post('/api/conciliacion/previsualizar')
+      .post('/api/conciliacion/previsualizar?banco=0102')
       .set('Authorization', `Bearer ${token}`)
       .attach('archivo', archivoTxt, {
         filename: 'conciliacion_identificador_invalido.txt',
@@ -1791,7 +1863,7 @@ describe('Backend smoke tests', () => {
     const archivoTxt = Buffer.from('Referencia;Monto;Fecha\n123456;7075;06/03/2026\n');
 
     const response = await request(app)
-      .post('/api/conciliacion/previsualizar?tipo_conciliacion=uniformes')
+      .post('/api/conciliacion/previsualizar?tipo_conciliacion=uniformes&banco=0102')
       .set('Authorization', `Bearer ${token}`)
       .attach('archivo', archivoTxt, {
         filename: 'conciliacion_uniformes.txt',
@@ -1846,7 +1918,7 @@ describe('Backend smoke tests', () => {
     const archivoTxt = Buffer.from('Referencia;Monto;Fecha\n123456;7075;06/03/2026\n');
 
     const response = await request(app)
-      .post('/api/conciliacion/previsualizar?tipo_conciliacion=uniformes')
+      .post('/api/conciliacion/previsualizar?tipo_conciliacion=uniformes&banco=0102')
       .set('Authorization', `Bearer ${token}`)
       .attach('archivo', archivoTxt, {
         filename: 'conciliacion_uniformes.txt',
@@ -1889,13 +1961,17 @@ describe('Backend smoke tests', () => {
     };
 
     UniformePedido.find.mockResolvedValue([pedidoDoc]);
+    UniformePedido.db = { startSession: jest.fn().mockResolvedValue({
+      withTransaction: jest.fn(async (operacion) => operacion()), endSession: jest.fn().mockResolvedValue(undefined)
+    }) };
 
     const response = await request(app)
       .post('/api/conciliacion/confirmar-match-total')
       .set('Authorization', `Bearer ${token}`)
       .send({
         tipo_conciliacion: 'uniformes',
-        pago_ids: ['u1']
+        pago_ids: ['u1'],
+        pruebas: [{ pago_id: 'u1', prueba: pruebaConciliacion('uniformes', pedidoDoc, pedidoDoc.monto_ultimo_pago_bs) }]
       });
 
     expect(response.status).toBe(200);
@@ -1913,6 +1989,10 @@ describe('Backend smoke tests', () => {
 
   test('POST /api/pagos allows admin overpayment and generates saldo a favor', async () => {
     const token = makeToken({ id: 'admin1', rol: 'admin', nombre: 'Admin' });
+    Mensualidad.find.mockReturnValue({
+      populate: jest.fn().mockResolvedValue([]),
+      then: (resolve) => resolve([])
+    });
 
     const alumnoDoc = {
       _id: 'a1',
@@ -1935,7 +2015,7 @@ describe('Backend smoke tests', () => {
     Alumno.findById.mockResolvedValue(alumnoDoc);
     PagoDetalle.find
       .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ _id: 'p1', monto_pagado: 150 }]);
+      .mockResolvedValueOnce([{ _id: 'p1', monto_pagado: 150, verificacion_manual: { actor: 'admin1' } }]);
     PagoDetalle.create.mockResolvedValue({ _id: 'p1' });
 
     const response = await request(app)
@@ -1964,6 +2044,9 @@ describe('Backend smoke tests', () => {
       _id: 'p1',
       id_mensualidad: 'm1',
       monto_pagado: 50,
+      fecha_pago: '2026-03-06',
+      metodo_pago: 'Transferencia',
+      referencia: '123456',
       comprobante_url: null,
       save: jest.fn().mockResolvedValue(true)
     };
@@ -1982,7 +2065,7 @@ describe('Backend smoke tests', () => {
     });
     PagoDetalle.find
       .mockResolvedValueOnce([{ _id: 'p1', monto_pagado: 50 }])
-      .mockResolvedValueOnce([{ _id: 'p1', monto_pagado: 100 }]);
+      .mockResolvedValueOnce([{ _id: 'p1', monto_pagado: 100, verificacion_pendiente: true }]);
 
     const response = await request(app)
       .patch('/api/pagos/p1')
@@ -1993,7 +2076,7 @@ describe('Backend smoke tests', () => {
       .field('referencia', '123456');
 
     expect(response.status).toBe(200);
-    expect(response.body.estatus).toBe('Pagado');
+    expect(response.body.estatus).toBe('En revision');
   });
 
   test('GET /api/pagos/:id_mensualidad completa monto esperado usd para pagos historicos sin inferir bs', async () => {

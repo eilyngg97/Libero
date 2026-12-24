@@ -157,10 +157,15 @@ function CampaniasAlumno() {
                 </Box>
                 <Box sx={{ gridColumn: { xs: '1 / -1', sm: 'auto' }, display: 'flex', flexDirection: 'column', alignItems: { xs: 'flex-start', sm: 'flex-end' }, gap: 0.7, minWidth: 0 }}>
                   <Typography sx={{ fontWeight: 900, fontSize: { xs: 25, md: 27 }, color: estilo.importe, lineHeight: 1.1, overflowWrap: 'anywhere', maxWidth: '100%' }}>
-                    {formato(estadoCard === 'pagado' ? cargo.monto : cargo.saldo_pendiente, cargo.moneda)}
+                    {formato(estadoCard === 'pagado' ? cargo.monto : cargo.pago_en_revision ? cargo.disponible : cargo.saldo_pendiente, cargo.moneda)}
                   </Typography>
-                  <Typography sx={{ fontSize: 12, color: '#64748b', fontWeight: 700 }}>{estadoCard === 'pagado' ? 'Monto esperado' : 'Saldo pendiente'} ({cargo.moneda})</Typography>
+                  <Typography sx={{ fontSize: 12, color: '#64748b', fontWeight: 700 }}>{estadoCard === 'pagado' ? 'Monto esperado'
+                    : cargo.pago_en_revision ? 'Saldo restante' : 'Saldo pendiente'} ({cargo.moneda})</Typography>
                   <Typography sx={{ fontSize: 12, color: '#64748b', fontWeight: 700 }}>Monto: {formato(cargo.monto, cargo.moneda)}</Typography>
+                  {cargo.pago_en_revision && <Typography sx={{ fontSize: 12, color: '#8a4b08', fontWeight: 700 }}>
+                    En revisión: {formato((Math.round(cargo.saldo_pendiente * 100) - Math.round(cargo.disponible * 100)) / 100, cargo.moneda)}
+                    {' '}(se aplicará al confirmar)
+                  </Typography>}
                   <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center', flexWrap: 'wrap' }}>
             <Button variant="contained" size="small" aria-label={`Pagar ahora de ${cargo.campania.nombre}`} disabled={cargo.campania.estado !== 'abierta'
               || cargo.estado === 'no_aplica' || cargo.disponible === 0 || (!cargo.permitir_abonos && cargo.pago_en_revision)}

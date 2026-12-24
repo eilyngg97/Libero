@@ -158,8 +158,8 @@ test('un login real del formulario crea una nueva sesion y abre el recordatorio'
     return payload;
   } }));
   render(<MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><Routes><Route path="/" element={<Login />} /><Route path="/dashboard" element={<SystemPaymentReminder />} /></Routes></MemoryRouter>);
-  fireEvent.change(screen.getByLabelText('Cédula'), { target: { value: 'qa-admin' } });
-  fireEvent.change(screen.getByPlaceholderText('********'), { target: { value: 'qa-password' } });
+  fireEvent.change(screen.getByLabelText('Número de identificación'), { target: { value: 'qa-admin' } });
+  fireEvent.change(screen.getByLabelText('Contraseña'), { target: { value: 'qa-password' } });
   fireEvent.click(screen.getByRole('button', { name: 'Entrar' }));
   expect(await screen.findByRole('dialog')).toHaveTextContent('Pro QA');
   expect(JSON.parse(sessionStorage.getItem('apex-system-reminder-session')).tenantId).toBe('alfa');
@@ -169,8 +169,8 @@ test('un login rechazado no crea la marca de sesion', async () => {
   sessionStorage.clear();
   global.fetch.mockImplementation(async (url) => ({ ok: !url.endsWith('/api/auth/login'), json: async () => ({ msg: 'Credenciales inválidas' }) }));
   render(<MemoryRouter><Login /></MemoryRouter>);
-  fireEvent.change(screen.getByLabelText('Cédula'), { target: { value: 'qa-admin' } });
-  fireEvent.change(screen.getByPlaceholderText('********'), { target: { value: 'qa-password' } });
+  fireEvent.change(screen.getByLabelText('Número de identificación'), { target: { value: 'qa-admin' } });
+  fireEvent.change(screen.getByLabelText('Contraseña'), { target: { value: 'qa-password' } });
   fireEvent.click(screen.getByRole('button', { name: 'Entrar' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('Credenciales inválidas');
   expect(sessionStorage.getItem('apex-system-reminder-session')).toBe(null);

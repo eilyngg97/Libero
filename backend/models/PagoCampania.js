@@ -42,6 +42,7 @@ const PagoCampaniaSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 PagoCampaniaSchema.index({ cargo: 1, solicitud_id: 1 }, { unique: true });
+PagoCampaniaSchema.index({ estado: 1, fecha_pago: 1 });
 PagoCampaniaSchema.index({ 'agrupacion.id': 1 });
 PagoCampaniaSchema.index({ 'agrupacion.id': 1 }, { name: 'grupo_solicitud_unica', unique: true,
   partialFilterExpression: { es_principal_grupo: true } });

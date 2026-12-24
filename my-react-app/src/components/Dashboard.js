@@ -15,6 +15,7 @@ import Pagination from '@mui/material/Pagination';
 import { exportToExcel } from '../utils/exportExcel';
 import { mediaUrl } from '../utils/mediaUrl';
 import { hasPermission } from '../utils/permissions';
+import WrappedDashboardCard from './apex/WrappedDashboardCard';
 
 function Dashboard() {
   const apiBase = process.env.REACT_APP_API_URL || '';
@@ -146,24 +147,12 @@ function Dashboard() {
         const res = await fetchConSesion(`${apiBase}/api/cumpleaneros/mes`);
         let data = await res.json();
         if (res.ok && Array.isArray(data)) {
-          // Ordenar de mayor a menor día del mes (descendente)
           const cumpleOrdenados = data.slice().sort((a, b) => {
-            if (!a.fecha_nacimiento || !b.fecha_nacimiento) return 0;
-            const getDiaMes = fecha => {
-              const d = new Date(fecha);
-              const parts = new Intl.DateTimeFormat('es-VE', {
-                day: '2-digit',
-                month: '2-digit',
-                timeZone: 'America/Caracas'
-              }).formatToParts(d);
-              const dia = parseInt(parts.find(p => p.type === 'day').value, 10);
-              const mes = parseInt(parts.find(p => p.type === 'month').value, 10);
-              return { dia, mes };
-            };
-            const aDM = getDiaMes(a.fecha_nacimiento);
-            const bDM = getDiaMes(b.fecha_nacimiento);
-            if (aDM.mes !== bDM.mes) return  aDM.mes - bDM.mes;
-            return aDM.dia - bDM.dia;
+            const fechaA = String(a.fecha_nacimiento || '').slice(5, 10);
+            const fechaB = String(b.fecha_nacimiento || '').slice(5, 10);
+            if (!fechaA) return fechaB ? 1 : 0;
+            if (!fechaB) return -1;
+            return fechaA.localeCompare(fechaB);
           });
           setCumpleaneros(cumpleOrdenados);
         } else setCumpleaneros([]);
@@ -280,7 +269,7 @@ function Dashboard() {
       try {
         const anioActual = new Date().getFullYear();
         const res = await fetchConSesion(
-          `${apiBase}/api/mensualidades/dolares-pagados-por-sede?mes=${mesGraficaSeleccionado}&anio=${anioActual}&tipo=mensualidades`
+          `${apiBase}/api/mensualidades/dolares-pagados-por-sede?mes=${mesGraficaSeleccionado}&anio=${anioActual}&tipo=mensualidades&criterio=periodo`
         );
         const data = await res.json();
         if (res.ok && data && Array.isArray(data.sedes)) {
@@ -1059,7 +1048,7 @@ function Dashboard() {
                   <div className="pagos-sede-title-icon">$</div>
                   <div className="pagos-sede-title-block">
                     <h3>Mensualidades confirmadas por sede</h3>
-                    <span className="pagos-sede-subtitle">Solo mensualidades, con fecha real del pago y estado confirmado</span>
+                    <span className="pagos-sede-subtitle">Mensualidades del mes seleccionado con estado confirmado, sin importar la fecha de pago</span>
                   </div>
                 </div>
                 <select
@@ -1104,7 +1093,7 @@ function Dashboard() {
                         <LabelList
                           dataKey="monto_pagado"
                           position="top"
-                          formatter={formatMontoBarra}
+                          formatter={(value) => `${simboloMonedaActiva}${Number(value || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
                           fill="#374151"
                           fontSize={12}
                           fontWeight={700}
@@ -1206,6 +1195,7 @@ function Dashboard() {
           </div>
         </div>
         <div className="dashboard-right">
+          <WrappedDashboardCard />
           <div className="dashboard-card actividades-panel">
             <div className="pagos-sede-header">
               <h3>Actividades pendientes</h3>

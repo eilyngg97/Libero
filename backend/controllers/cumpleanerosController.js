@@ -19,7 +19,7 @@ exports.getCumpleanerosMes = async (req, res) => {
   try {
     const { Alumno, Entrenador } = await getTenantCumpleanerosModels(req);
     const now = new Date();
-    const mesActual = now.getMonth() + 1; // Enero = 1
+    const mesActual = now.getUTCMonth() + 1;
     const [alumnos, entrenadores] = await Promise.all([
       Alumno.find(FILTRO_ALUMNOS_ACTIVOS).populate('sede'),
       Entrenador.find(FILTRO_ENTRENADORES_ACTIVOS).populate('sedes_staff')
@@ -28,7 +28,7 @@ exports.getCumpleanerosMes = async (req, res) => {
     const cumpleEsteMes = (persona) => {
       if (!persona.fecha_nacimiento) return false;
       const fecha = new Date(persona.fecha_nacimiento);
-      return (fecha.getMonth() + 1) === mesActual;
+      return (fecha.getUTCMonth() + 1) === mesActual;
     };
 
     const cumpleaneros = alumnos.filter(cumpleEsteMes).map((alumno) => ({

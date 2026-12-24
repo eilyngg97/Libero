@@ -1,12 +1,15 @@
 import React, { useState } from 'react';
 import ReciboPagoButton from './ReciboPago';
 import { useSearchParams } from 'react-router-dom';
-import { Button, Dialog, DialogTitle, DialogContent, DialogActions, TextField, MenuItem, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Paper, IconButton, Typography, Chip, Box, Snackbar, Alert, Avatar, Tooltip, Checkbox, FormGroup, FormControlLabel, InputAdornment } from '@mui/material';
+import { Button, Dialog, DialogTitle, DialogContent, DialogActions, Accordion, AccordionSummary, AccordionDetails, TextField, Select, MenuItem, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Paper, IconButton, Typography, Chip, Box, Snackbar, Alert, Avatar, Tooltip, Checkbox, FormGroup, FormControlLabel, InputAdornment } from '@mui/material';
 import PaymentIcon from '@mui/icons-material/Payment';
 import InsertDriveFileIcon from '@mui/icons-material/InsertDriveFile';
 import CloseIcon from '@mui/icons-material/Close';
 import EditIcon from '@mui/icons-material/Edit';
+import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
+import CheckCircleOutlineRoundedIcon from '@mui/icons-material/CheckCircleOutlineRounded';
 import HistoryRoundedIcon from '@mui/icons-material/HistoryRounded';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
@@ -29,6 +32,7 @@ import { mediaUrl } from '../utils/mediaUrl';
 import { hasPermission } from '../utils/permissions';
 import PagoAgrupadoEditor from './PagoAgrupadoEditor';
 import ReportePagosMensuales from './ReportePagosMensuales';
+import { obtenerResumenFinancieroMensualidad } from '../utils/monthlyFinancialSummary';
 import './Mensualidades.css';
 
 const meses = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
@@ -102,6 +106,8 @@ const esAlumnoDeBajaMensualidad = (mensualidad) => {
 function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyInsolventes = false, viewMode = 'mensualidades' }) {
 	const [searchParams, setSearchParams] = useSearchParams();
 	const filtroRevisionRecargo = searchParams.get('revision_recargo') === 'true';
+	const filtroAlumnoId = searchParams.get('id_alumno') || '';
+	const mensualidadSolicitada = searchParams.get('id_mensualidad') || '';
 	const { sedeSeleccionada } = useSede();
 	const { dolar } = useDolar();
 	const theme = useTheme();
@@ -112,13 +118,13 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	const esAdmin = rolActual === 'admin' || rolActual === 'super_admin';
 	const [mensualidades, setMensualidades] = useState([]);
 	const [mensualidadesBD, setMensualidadesBD] = useState([]);
-	const [filtroMes, setFiltroMes] = useState(() => filtroRevisionRecargo ? '' : (new Date().getMonth() + 1).toString());
-	const [filtroAnio, setFiltroAnio] = useState(() => filtroRevisionRecargo ? '' : String(new Date().getFullYear()));
+	const [filtroMes, setFiltroMes] = useState(() => mensualidadSolicitada || filtroRevisionRecargo || searchParams.get('mes') === 'todos' ? '' : (new Date().getMonth() + 1).toString());
+	const [filtroAnio, setFiltroAnio] = useState(() => mensualidadSolicitada || filtroRevisionRecargo ? '' : String(new Date().getFullYear()));
 	const anioActual = new Date().getFullYear();
 	const aniosDisponibles = [...new Set([anioActual - 1, anioActual, anioActual + 1,
 		...(filtroAnio ? [Number(filtroAnio)] : []),
 		...mensualidadesBD.map(m => Number(m.anio))])].filter(anio => Number.isInteger(anio) && anio >= 2000).sort((a, b) => b - a);
-	const [filtroAlumno, setFiltroAlumno] = useState('');
+	const [filtroAlumno, setFiltroAlumno] = useState(() => searchParams.get('alumno') || filtroAlumnoId);
 	const [filtroEstado, setFiltroEstado] = useState(() => String(initialEstado || '').trim());
 	const [filtroEstadoAlumno, setFiltroEstadoAlumno] = useState('');
 	const [reportePagosOpen, setReportePagosOpen] = useState(false);
@@ -131,16 +137,24 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	const [notaPago, setNotaPago] = useState('');
 	const [solicitaRevisionRecargo, setSolicitaRevisionRecargo] = useState(false);
 	const [errorRef, setErrorRef] = useState('');
-	const [montoPago, setMontoPago] = useState('');
+	const [montoPago, setMontoPago] = useState({ moneda: 'DIVISA', valor: '' });
+	const [monedaMontoPago, setMonedaMontoPago] = useState('DIVISA');
+	const [cargandoTasaPago, setCargandoTasaPago] = useState(false);
+	const [errorTasaPago, setErrorTasaPago] = useState('');
 	const [pagosPreviosTotal, setPagosPreviosTotal] = useState(0);
 	const [montoPendiente, setMontoPendiente] = useState(0);
 	const [pagosLoading, setPagosLoading] = useState(false);
 	const [fechaPago, setFechaPago] = useState(() => getLocalInputDate());
 	const [modalDetalle, setModalDetalle] = useState(false);
+	const [informacionAdicionalAbierta, setInformacionAdicionalAbierta] = useState(true);
 	const [editorGrupoOpen, setEditorGrupoOpen] = useState(false);
 	const [detallePago, setDetallePago] = useState(null);
 	const [pagosDetalle, setPagosDetalle] = useState([]);
+	const [cargandoPagosDetalle, setCargandoPagosDetalle] = useState(false);
+	const [errorPagosDetalle, setErrorPagosDetalle] = useState('');
 	const [mensualidadDetalle, setMensualidadDetalle] = useState(null);
+	const mensualidadAbiertaRef = React.useRef('');
+	const [errorMensualidadSolicitada, setErrorMensualidadSolicitada] = useState('');
 	const [successMessage, setSuccessMessage] = useState('');
 	const [errorMessage, setErrorMessage] = useState('');
 	const [comprobanteDialogOpen, setComprobanteDialogOpen] = useState(false);
@@ -178,6 +192,10 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	const [archivoError, setArchivoError] = useState('');
 	const [confirmarPagoOpen, setConfirmarPagoOpen] = useState(false);
 	const [confirmandoMensualidad, setConfirmandoMensualidad] = useState(false);
+	const [conflictoConfirmacion, setConflictoConfirmacion] = useState(null);
+	const [pagoAConfirmar, setPagoAConfirmar] = useState(null);
+	const [confirmandoPagoIndividual, setConfirmandoPagoIndividual] = useState(false);
+	const [errorConfirmacionIndividual, setErrorConfirmacionIndividual] = useState(null);
 	const [confirmarRetiroRecargoOpen, setConfirmarRetiroRecargoOpen] = useState(false);
 	const [retiroRecargoGrupo, setRetiroRecargoGrupo] = useState(null);
 	const [corrigiendoRecargo, setCorrigiendoRecargo] = useState(false);
@@ -200,7 +218,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	const [ultimoPagoEsperadoBsManual, setUltimoPagoEsperadoBsManual] = useState(false);
 	const [modalEditarMensualidadOpen, setModalEditarMensualidadOpen] = useState(false);
 	const [mensualidadAEditar, setMensualidadAEditar] = useState(null);
-	const [editarMontoEsperado, setEditarMontoEsperado] = useState('');
+	const [editarMontoBase, setEditarMontoBase] = useState('');
 	const [editarEstatus, setEditarEstatus] = useState('sin_cambio');
 	const [editarNota, setEditarNota] = useState('');
 	const [guardandoEdicionMensualidad, setGuardandoEdicionMensualidad] = useState(false);
@@ -318,7 +336,9 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		setNotaPago('');
 		setSolicitaRevisionRecargo(false);
 		setErrorRef('');
-		setMontoPago('');
+		setMontoPago({ moneda: 'DIVISA', valor: '' });
+		setMonedaMontoPago('DIVISA');
+		setErrorTasaPago('');
 		setPagosPreviosTotal(0);
 		setMontoPendiente(0);
 		setFechaPago(getLocalInputDate());
@@ -394,14 +414,28 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		let cancelled = false;
 
 		const cargarTasaHistorica = async () => {
+			setCargandoTasaPago(true);
+			setErrorTasaPago('');
+			setTasaPagoHistorica(null);
 			try {
 				const tasaHistorica = await obtenerTasaHistoricaSegunMoneda(fechaPago, Number(dolar?.promedio) || 0);
+				if (esAdmin && (!Number.isFinite(Number(tasaHistorica)) || Number(tasaHistorica) <= 0)) {
+					throw new Error('No hay una tasa valida para la fecha del pago.');
+				}
 				if (!cancelled) {
 					setTasaPagoHistorica(Number(tasaHistorica) || 0);
 				}
-			} catch {
+			} catch (err) {
 				if (!cancelled) {
-					setTasaPagoHistorica(Number(dolar?.promedio) || 0);
+					if (esAdmin) {
+						setErrorTasaPago(err.message || 'No se pudo consultar la tasa del pago.');
+					} else {
+						setTasaPagoHistorica(Number(dolar?.promedio) || 0);
+					}
+				}
+			} finally {
+				if (!cancelled) {
+					setCargandoTasaPago(false);
 				}
 			}
 		};
@@ -411,30 +445,37 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		return () => {
 			cancelled = true;
 		};
-	}, [modalPago, fechaPago, dolar?.promedio, obtenerTasaHistoricaSegunMoneda]);
+	}, [modalPago, fechaPago, dolar?.promedio, obtenerTasaHistoricaSegunMoneda, esAdmin]);
 
 	const cargarMensualidades = React.useCallback(async () => {
 		try {
+			if (mensualidadSolicitada) setErrorMensualidadSolicitada('');
 			const token = localStorage.getItem('token');
 			const endpointBase = esVistaInscripciones
 				? `${process.env.REACT_APP_API_URL}/api/mensualidades/inscripciones`
 				: `${process.env.REACT_APP_API_URL}/api/mensualidades`;
 			let url = endpointBase;
 			const params = [];
-			if (sedeSeleccionada && sedeSeleccionada._id) params.push(`id_sede=${sedeSeleccionada._id}`);
+			if (mensualidadSolicitada) params.push(`id_mensualidad=${encodeURIComponent(mensualidadSolicitada)}`);
+			else if (sedeSeleccionada && sedeSeleccionada._id) params.push(`id_sede=${sedeSeleccionada._id}`);
+			if (filtroAlumnoId) params.push(`id_alumno=${encodeURIComponent(filtroAlumnoId)}`);
 			if (filtroMes) params.push(`mes=${filtroMes}`);
 			if (filtroRevisionRecargo && !esVistaInscripciones) params.push('revision_recargo=true');
 			if (params.length) url += '?' + params.join('&');
 			const res = await fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
 			const data = await res.json();
 			if (!res.ok) throw new Error(data?.error || 'Error al obtener mensualidades');
+			if (mensualidadSolicitada && !data.some((m) => String(m._id) === mensualidadSolicitada)) {
+				setErrorMensualidadSolicitada('No se encontró la mensualidad solicitada. Es posible que haya sido eliminada.');
+			}
 			setMensualidadesBD(data);
 			setMensualidades(data);
-		} catch {
+		} catch (error) {
+			if (mensualidadSolicitada) setErrorMensualidadSolicitada(error.message || 'No se pudo cargar la mensualidad solicitada.');
 			setMensualidadesBD([]);
 			setMensualidades([]);
 		}
-	}, [sedeSeleccionada, filtroMes, esVistaInscripciones, filtroRevisionRecargo]);
+	}, [sedeSeleccionada, filtroMes, esVistaInscripciones, filtroRevisionRecargo, filtroAlumnoId, mensualidadSolicitada]);
 
 	const cargarPagosMensualidad = async (mensualidadId) => {
 		const res = await fetch(`${process.env.REACT_APP_API_URL}/api/pagos/${mensualidadId}`, {
@@ -486,7 +527,8 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		setPagosLoading(true);
 		setPagosPreviosTotal(0);
 		setMontoPendiente(Number(mensualidad?.monto_esperado) || 0);
-		setMontoPago(pagoEditar ? (Number(pagoEditar.monto_pagado) || '') : (Number(mensualidad?.monto_esperado) || 0));
+		setMonedaMontoPago('DIVISA');
+		setMontoPago({ moneda: 'DIVISA', valor: pagoEditar ? (Number(pagoEditar.monto_pagado) || '') : (Number(mensualidad?.monto_esperado) || 0) });
 
 		try {
 			const pagos = await cargarPagosMensualidad(mensualidad._id);
@@ -497,7 +539,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			setPagosPreviosTotal(totalPrevio);
 			setMontoPendiente(restante);
 			if (!pagoEditar) {
-				setMontoPago(puedePagarCuotas ? restante : (Number(mensualidad?.monto_esperado) || 0));
+				setMontoPago({ moneda: 'DIVISA', valor: puedePagarCuotas ? restante : (Number(mensualidad?.monto_esperado) || 0) });
 			}
 		} finally {
 			setPagosLoading(false);
@@ -506,6 +548,8 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 
 	const actualizarDetalleMensualidad = async (mensualidad, abrirModal = true) => {
 		setMensualidadDetalle(mensualidad);
+		setCargandoPagosDetalle(true);
+		setErrorPagosDetalle('');
 		try {
 			const data = await cargarPagosMensualidad(mensualidad._id);
 			if (data.length > 0) {
@@ -516,12 +560,34 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 				setDetallePago(null);
 				setPagosDetalle([]);
 			}
-		} catch {
+		} catch (error) {
 			setDetallePago(null);
 			setPagosDetalle([]);
+			setErrorPagosDetalle(error.message || 'No se pudieron consultar los pagos de la mensualidad.');
+			if (mensualidadSolicitada === String(mensualidad._id)) {
+				setErrorMessage(error.message || 'No se pudieron cargar los pagos de la mensualidad.');
+			}
+		} finally {
+			setCargandoPagosDetalle(false);
 		}
-		if (abrirModal) setModalDetalle(true);
+		if (abrirModal) {
+			if (!modalDetalle) setInformacionAdicionalAbierta(true);
+			setModalDetalle(true);
+		}
 	};
+
+	React.useEffect(() => {
+		if (!mensualidadSolicitada) {
+			mensualidadAbiertaRef.current = '';
+			return;
+		}
+		if (mensualidadAbiertaRef.current === mensualidadSolicitada) return;
+		const mensualidad = mensualidadesBD.find((item) => String(item._id) === mensualidadSolicitada);
+		if (mensualidad) {
+			mensualidadAbiertaRef.current = mensualidadSolicitada;
+			actualizarDetalleMensualidad(mensualidad);
+		}
+	});
 
 	// Cargar mensualidades de la sede y mes actual o mes filtrado
 	React.useEffect(() => {
@@ -534,12 +600,15 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	// Filtros
 	React.useEffect(() => {
 		let filtradas = mensualidadesBD;
+		if (mensualidadSolicitada) filtradas = filtradas.filter((m) => String(m._id) === mensualidadSolicitada);
 		if (esVistaInscripciones) {
 			filtradas = filtradas.filter((m) => Number(m?.monto_inscripcion || m?.monto_reingreso || 0) > 0);
 		}
 		if (filtroMes) filtradas = filtradas.filter(m => m.mes === Number(filtroMes) || m.mes === filtroMes);
 		if (filtroAnio) filtradas = filtradas.filter(m => Number(m.anio) === Number(filtroAnio));
-		if (filtroAlumno) {
+		if (filtroAlumnoId) {
+			filtradas = filtradas.filter((m) => String(m.id_alumno?._id || m.id_alumno || '') === filtroAlumnoId);
+		} else if (filtroAlumno) {
 			const filtroTexto = String(filtroAlumno || '').toLowerCase().trim();
 			filtradas = filtradas.filter((m) => {
 				const nombres = String(m?.id_alumno?.nombres || '').toLowerCase().trim();
@@ -572,7 +641,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		});
 
 		setMensualidades(filtradasOrdenadas);
-	}, [filtroMes, filtroAnio, filtroAlumno, filtroEstado, filtroEstadoAlumno, mensualidadesBD, onlyInsolventes, esVistaInscripciones]);
+	}, [filtroMes, filtroAnio, filtroAlumno, filtroAlumnoId, filtroEstado, filtroEstadoAlumno, mensualidadesBD, onlyInsolventes, esVistaInscripciones, mensualidadSolicitada]);
 
 	React.useEffect(() => {
 		if (!onlyInsolventes) return;
@@ -636,6 +705,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		if (!mensualidadDetalle?._id) return;
 		try {
 			setConfirmandoMensualidad(true);
+			setConflictoConfirmacion(null);
 			const esPagoAgrupado = Boolean(mensualidadDetalle?.pago_agrupado?.id);
 			const endpoint = esPagoAgrupado
 				? `${process.env.REACT_APP_API_URL}/api/mensualidades/pagos-agrupados/${mensualidadDetalle.pago_agrupado.id}/confirmar`
@@ -648,6 +718,10 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 				}
 			});
 			const data = await res.json();
+			if (!res.ok && Array.isArray(data?.conflictos) && data.conflictos.length) {
+				setConflictoConfirmacion({ mensaje: data.error, pagos: data.conflictos });
+				return;
+			}
 			if (!res.ok) throw new Error(data?.error || 'Error al confirmar el pago');
 			setConfirmarPagoOpen(false);
 			setModalDetalle(false);
@@ -664,7 +738,34 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 
 	const solicitarConfirmarMensualidad = () => {
 		if (!mensualidadDetalle?._id || confirmandoMensualidad || editandoUltimoPagoInline) return;
+		setConflictoConfirmacion(null);
 		setConfirmarPagoOpen(true);
+	};
+
+	const confirmarPagoIndividual = async () => {
+		if (!pagoAConfirmar?._id || !mensualidadDetalle?._id || confirmandoPagoIndividual) return;
+		try {
+			setConfirmandoPagoIndividual(true);
+			setErrorConfirmacionIndividual(null);
+			const res = await fetch(`${process.env.REACT_APP_API_URL}/api/pagos/${pagoAConfirmar._id}/confirmar`, {
+				method: 'PATCH',
+				headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
+				body: JSON.stringify({ revision: pagoAConfirmar.revision_confirmacion })
+			});
+			const data = await res.json();
+			if (!res.ok) {
+				setErrorConfirmacionIndividual({ mensaje: data?.error || 'No se pudo confirmar el pago.', pagos: data?.conflictos || [] });
+				return;
+			}
+			setPagoAConfirmar(null);
+			await actualizarDetalleMensualidad({ ...mensualidadDetalle, ...data.mensualidad, id_alumno: mensualidadDetalle.id_alumno }, false);
+			await cargarMensualidades();
+			setSuccessMessage('Pago confirmado manualmente.');
+		} catch (error) {
+			setErrorConfirmacionIndividual({ mensaje: error.message || 'No se pudo confirmar el pago.', pagos: [] });
+		} finally {
+			setConfirmandoPagoIndividual(false);
+		}
 	};
 
 	// eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1100,7 +1201,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			const data = await res.json();
 			if (!res.ok) throw new Error(data?.error || 'No se pudo cargar el pago agrupado.');
 			if (!data.transacciones_disponibles) throw new Error('La eliminacion agrupada requiere MongoDB con transacciones.');
-			if (data.pago?.estado !== 'En revision') throw new Error('Solo se pueden eliminar pagos agrupados en revision.');
+			if (!['En revision', 'Conciliado'].includes(data.pago?.estado)) throw new Error('Solo se pueden eliminar pagos agrupados en revision o conciliados.');
 			if (!data.version || !data.asignaciones?.length
 				|| !data.asignaciones.some((item) => String(item.id_mensualidad) === String(mensualidadDetalle?._id))
 				|| data.asignaciones.some((item) => !item.id_mensualidad || !item.version_mensualidad)) {
@@ -1145,7 +1246,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	const abrirModalEditarMensualidad = (mensualidad) => {
 		if (!mensualidad?._id) return;
 		setMensualidadAEditar(mensualidad);
-		setEditarMontoEsperado(Number(mensualidad?.monto_esperado || 0).toFixed(2));
+		setEditarMontoBase(obtenerDesgloseRecargo(mensualidad).montoSinRecargo.toFixed(2));
 		setEditarEstatus('sin_cambio');
 		setEditarNota('');
 		setModalEditarMensualidadOpen(true);
@@ -1155,7 +1256,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		if (guardandoEdicionMensualidad) return;
 		setModalEditarMensualidadOpen(false);
 		setMensualidadAEditar(null);
-		setEditarMontoEsperado('');
+		setEditarMontoBase('');
 		setEditarEstatus('sin_cambio');
 		setEditarNota('');
 	};
@@ -1163,10 +1264,10 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	const guardarEdicionMensualidad = async () => {
 		if (!mensualidadAEditar?._id || guardandoEdicionMensualidad) return;
 
-		const montoNumerico = Number(editarMontoEsperado);
+		const montoNumerico = Number(editarMontoBase);
 		const notaNormalizada = String(editarNota || '').trim();
-		if (!Number.isFinite(montoNumerico) || montoNumerico < 0) {
-			setErrorMessage('Ingresa un monto esperado válido.');
+		if (!String(editarMontoBase).trim() || !Number.isFinite(montoNumerico) || montoNumerico < 0) {
+			setErrorMessage('Ingresa un monto base válido.');
 			return;
 		}
 
@@ -1176,7 +1277,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		}
 
 		const payload = {
-			monto_esperado: Number(montoNumerico.toFixed(2)),
+			monto_sin_recargo_usd: Number(montoNumerico.toFixed(2)),
 			nota: notaNormalizada
 		};
 		if (editarEstatus === 'exonerado') {
@@ -1198,7 +1299,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 
 			setModalEditarMensualidadOpen(false);
 			setMensualidadAEditar(null);
-			setEditarMontoEsperado('');
+			setEditarMontoBase('');
 			setEditarEstatus('sin_cambio');
 			setEditarNota('');
 			await cargarMensualidades();
@@ -1281,6 +1382,10 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 
 	const registrarPago = async () => {
 		if (guardandoPago) return;
+		if (esAdmin && requiereTasaPago && (cargandoTasaPago || !tasaConversionPagoValida || errorTasaPago)) {
+			setErrorMessage(errorTasaPago || 'Espera una tasa valida para registrar el pago.');
+			return;
+		}
 		// Validar numero de digitos de referencia
 		if (!referenciaPagoValida(referencia, metodoPago)) {
 			setErrorRef(esMetodoPagoAdicional(metodoPago) ? 'Ingresa una referencia valida (3 a 100 caracteres).' : 'Debes ingresar al menos 6 dígitos de la referencia');
@@ -1290,10 +1395,10 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		const habilitarCuotas = esAdmin || pagoInfo?.id_alumno?.habilitar_pago_cuotas === true || esMensualidadAbono;
 		const permiteSobrepagoAdelantado = esAdmin;
 		const montoEsperado = Number(pagoInfo?.monto_esperado) || 0;
-		const montoToPay = habilitarCuotas ? Number(montoPago) : montoEsperado;
+		const montoToPay = habilitarCuotas ? montoPagoEnDivisa : montoEsperado;
 		const tasaParaTolerancia = Number(tasaPagoHistorica || tasaBCV) || 0;
 		const toleranciaUsd = tasaParaTolerancia > 0 ? (5 / tasaParaTolerancia) : 0;
-		if (!montoToPay || Number.isNaN(montoToPay) || montoToPay <= 0) {
+		if (!Number.isFinite(montoToPay) || montoToPay <= 0) {
 			alert('Monto a pagar inválido');
 			return;
 		}
@@ -1325,7 +1430,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			}
 			formData.append('monto_pagado', montoToPay);
 			if (!esMetodoPagoAdicional(metodoPago)) {
-				formData.append('monto_pagado_bs', ((Number(montoToPay) || 0) * (tasaPagoHistorica || tasaBCV)).toFixed(2));
+				formData.append('monto_pagado_bs', (habilitarCuotas ? montoPagoEnBs : montoToPay * tasaPagoActiva).toFixed(2));
 			} else if (pagoEnEdicion) {
 				formData.append('monto_pagado_bs', '');
 			}
@@ -1343,12 +1448,14 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			} else {
 				formData.append('referencia', '');
 			}
-			formData.append(
-				'telefono_pago',
-				metodoPagoNormalizado === 'Efectivo' || esMetodoPagoAdicional(metodoPagoNormalizado)
-					? ''
-					: String(telefonoPago || '').replace(/[^0-9]/g, '').slice(-10)
-			);
+			if (!esAdmin || pagoEnEdicion) {
+				formData.append(
+					'telefono_pago',
+					metodoPagoNormalizado === 'Efectivo' || esMetodoPagoAdicional(metodoPagoNormalizado)
+						? ''
+						: String(telefonoPago || '').replace(/[^0-9]/g, '').slice(-10)
+				);
+			}
 			formData.append('nota', String(notaPago || '').trim());
 			formData.append('solicita_revision_recargo', solicitaRevisionRecargo ? 'true' : 'false');
 			if (comprobante) {
@@ -1379,10 +1486,21 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 
 	const tasaBCV = dolar?.promedio || 0;
 	const tasaPagoActiva = tasaPagoHistorica || tasaBCV;
+	const tasaConversionPagoValida = Number.isFinite(Number(tasaPagoActiva)) && Number(tasaPagoActiva) > 0;
+	const montoPagoEnDivisa = montoPago.moneda === 'BS'
+		? (tasaConversionPagoValida ? Number(montoPago.valor) / Number(tasaPagoActiva) : NaN)
+		: Number(montoPago.valor);
+	const montoPagoEnBs = montoPago.moneda === 'BS'
+		? Number(montoPago.valor)
+		: (tasaConversionPagoValida ? Number(montoPago.valor) * Number(tasaPagoActiva) : NaN);
+	const requiereTasaPago = !esMetodoPagoAdicional(metodoPago) || montoPago.moneda === 'BS' || monedaMontoPago === 'BS';
 	const formatMoney = (value) => {
 		if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
 		return Number(value).toFixed(2);
 	};
+	const montoPagoVisible = montoPago.moneda === monedaMontoPago || montoPago.valor === ''
+		? montoPago.valor
+		: formatMoney(monedaMontoPago === 'BS' ? montoPagoEnBs : montoPagoEnDivisa);
 
 	const formatTelefonoPago = React.useCallback((value) => {
 		const digits = String(value || '').replace(/\D/g, '');
@@ -1675,6 +1793,15 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		obtenerMontoInscripcionVisual(mensualidad) > 0 && obtenerMontoMensualidadVisual(mensualidad) > 0
 	);
 
+	const obtenerBaseMensualInscripcion = (mensualidad) => {
+		const importe = Number(mensualidad?.monto_inscripcion) > 0
+			? mensualidad?.monto_primera_mensualidad
+			: mensualidad?.monto_mensualidad_reingreso;
+		if (importe === null || importe === undefined || importe === '') return null;
+		const numero = Number(importe);
+		return Number.isFinite(numero) && numero >= 0 ? numero : null;
+	};
+
 	const renderEstatusChip = (estatusRaw) => <EstadoPagoChip estado={estatusRaw} />;
 
 	const renderEstadoMensualidad = (mensualidad) => {
@@ -1834,17 +1961,28 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			return { mensualidad: m, fecha, orden: parsePagoDate(fecha) || Infinity };
 		}).sort((a, b) => a.orden === b.orden ? 0 : a.orden - b.orden);
 
+		let resumenesInvalidos = 0;
+		let saldosInvalidos = 0;
 		const rows = fuenteOrdenada.map(({ mensualidad: m, fecha }) => {
-			const montoTotal = Number(Number(obtenerMontoTablaMensualidad(m) || 0).toFixed(2));
-			const recargo = Number(Number(m.recargo_aplicado_usd || 0).toFixed(2));
+			const resumen = obtenerResumenFinancieroMensualidad(m);
+			if (resumen.error) resumenesInvalidos += 1;
+			if (resumen.advertenciaSaldo) saldosInvalidos += 1;
+			const cuotaMixta = obtenerMontoInscripcionVisual(m) > 0;
+			const importeConcepto = esVistaInscripciones
+				? obtenerMontoInscripcionVisual(m) : obtenerBaseMensualInscripcion(m);
+			const importeExportado = cuotaMixta
+				? resumen.error ? 'No disponible' : importeConcepto ?? 'No disponible'
+				: null;
 			const row = {
 				Categoria: m.id_alumno?.categoria || '-',
 				Sede: m.id_alumno?.sede?.nombre || '-',
 				Mes: meses[(m.mes || 1) - 1],
 				Anio: m.anio || '-',
-				'Monto total sin recargo': Number(Math.max(0, montoTotal - recargo).toFixed(2)),
-				Recargo: recargo,
-				'Monto total': montoTotal,
+				'Monto base': cuotaMixta ? importeExportado : resumen.montoBase ?? 'No disponible',
+				Recargo: cuotaMixta ? 'Consultar detalle' : resumen.recargo ?? 'No disponible',
+				'Total generado': cuotaMixta ? importeExportado : resumen.totalGenerado ?? 'No disponible',
+				'Saldo a favor aplicado': cuotaMixta ? 'Consultar detalle' : resumen.creditoAplicado ?? 'No disponible',
+				'Monto a pagar': cuotaMixta ? importeExportado : resumen.importeNeto ?? 'No disponible',
 				Estado: m.estatus || '-',
 				'Fecha de pago': fecha ? formatFechaBonita(fecha) : ''
 			};
@@ -1859,15 +1997,24 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			return row;
 		});
 
+		if (resumenesInvalidos > 0) {
+			alert(`No se pudieron calcular los importes de ${resumenesInvalidos} mensualidad(es). Apareceran como "No disponible" en el Excel.`);
+		}
+		if (saldosInvalidos > 0) {
+			alert(`${saldosInvalidos} mensualidad(es) tienen saldo a favor disponible negativo. Revisa sus movimientos; los importes de la cuota se exportarán con normalidad.`);
+		}
+
 		const headers = [
 			...nombreColumnas,
 			'Categoria',
 			'Sede',
 			'Mes',
 			'Anio',
-			'Monto total sin recargo',
+			'Monto base',
 			'Recargo',
-			'Monto total',
+			'Total generado',
+			'Saldo a favor aplicado',
+			'Monto a pagar',
 			'Estado',
 			'Fecha de pago'
 		];
@@ -1883,7 +2030,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			{
 				statusColumnName: 'Estado',
 				statusStyleMap: estilosEstadoExcel,
-				numberColumns: ['Monto total sin recargo', 'Recargo', 'Monto total'],
+				numberColumns: ['Monto base', 'Recargo', 'Total generado', 'Saldo a favor aplicado', 'Monto a pagar'],
 				numberFormat: '#,##0.00'
 			}
 		);
@@ -1970,19 +2117,31 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	const mensualidadesPaginadas = mensualidades.slice(pagina * filasPorPagina, pagina * filasPorPagina + filasPorPagina);
 	const tituloVerDetalle = esVistaInscripciones ? 'Ver detalle mixto' : 'Ver detalle';
 	const desgloseRecargoDetalle = obtenerDesgloseRecargo(mensualidadDetalle);
+	const resumenFinancieroDetalle = obtenerResumenFinancieroMensualidad(mensualidadDetalle,
+		cargandoPagosDetalle || errorPagosDetalle ? undefined : pagosDetalle);
+	const cuotaInicialDetalle = mensualidadDetalle?.es_inscripcion === true
+		|| ['inscripcion', 'reingreso'].includes(mensualidadDetalle?.tipo_registro_inicial)
+		|| obtenerMontoInscripcionVisual(mensualidadDetalle) > 0;
+	const cuotaInicialSinRecargo = cuotaInicialDetalle && resumenFinancieroDetalle?.recargo === 0
+		&& desgloseRecargoDetalle?.recargoAplicado === 0
+		&& mensualidadDetalle?.aplica_recargo !== true && !mensualidadDetalle?.fecha_aplicacion_recargo;
+	const exentaSinDesgloseRecargo = resumenFinancieroDetalle?.cuotaExenta
+		&& resumenFinancieroDetalle.totalGenerado === null
+		&& desgloseRecargoDetalle?.recargoAplicado === 0
+		&& !mensualidadDetalle?.fecha_aplicacion_recargo;
+	const desgloseEdicion = obtenerDesgloseRecargo(mensualidadAEditar);
+	const montoBaseEdicion = Number(editarMontoBase);
+	const montoBaseEdicionValido = String(editarMontoBase).trim() !== '' && Number.isFinite(montoBaseEdicion) && montoBaseEdicion >= 0;
+	const exonerarEdicion = editarEstatus === 'exonerado';
+	const recargoEdicion = desgloseEdicion?.recargoAplicado || 0;
+	const totalEdicion = exonerarEdicion ? 0
+		: (montoBaseEdicionValido ? Number((Number(montoBaseEdicion.toFixed(2)) + recargoEdicion).toFixed(2)) : null);
 	const pagoAgrupadoDetalle = mensualidadDetalle?.pago_agrupado || null;
 	const ajusteExtraordinarioDetalle = Number(mensualidadDetalle?.ajuste_extraordinario) || 0;
 	const ajusteDescripcionDetalle = String(mensualidadDetalle?.ajuste_descripcion || '').trim();
 	const tieneAjusteMontoDetalle = Math.abs(ajusteExtraordinarioDetalle) >= 0.005 || !!ajusteDescripcionDetalle;
-	const montoEsperadoAjusteDetalle = Number(mensualidadDetalle?.monto_esperado) || 0;
-	const creditoAjusteDetalle = Number(mensualidadDetalle?.credito_aplicado) || 0;
-	const montoBaseGuardadoDetalle = Number(mensualidadDetalle?.monto_base);
-	const montoBaseAjusteDetalle = Number.isFinite(montoBaseGuardadoDetalle)
-		? montoBaseGuardadoDetalle
-		: montoEsperadoAjusteDetalle + creditoAjusteDetalle + ajusteExtraordinarioDetalle;
 	const esAumentoMontoDetalle = ajusteExtraordinarioDetalle < 0;
 	const tipoAjusteMontoDetalle = esAumentoMontoDetalle ? 'Aumento' : ajusteExtraordinarioDetalle > 0 ? 'Reducción' : 'Ajuste';
-	const variacionAjusteMontoDetalle = Math.abs(ajusteExtraordinarioDetalle);
 	const fechaAjusteMontoDetalle = mensualidadDetalle?.ajuste_fecha
 		? formatFechaBonitaCaracas(mensualidadDetalle.ajuste_fecha)
 		: '';
@@ -1998,6 +2157,16 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		: 'No aplicado';
 	const diaRecargoPersonalizadoDetalle = obtenerDiaLimitePersonalizado(mensualidadDetalle);
 	const formatMontoCorto = (value) => `${simboloMonedaCobro}${formatMoney(value)}`;
+	const formatMontoMensualRegistrado = (value) => (
+		value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) || Number(value) < 0
+			? 'No disponible'
+			: `${formatMontoCorto(value)} ${monedaCobro}`
+	);
+	const formatSaldoRestante = (value) => (
+		value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) || Number(value) < 0
+			? 'No disponible'
+			: formatMontoCorto(value)
+	);
 	const detallePagoEnDivisa = esMetodoPagoAdicional(detallePago?.metodo_pago);
 	const tasaDetallePago = (() => {
 		if (detallePagoEnDivisa) return null;
@@ -2073,9 +2242,23 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	return (
 		<div>
 			<Typography variant="h5" sx={{ mb: 2, fontWeight: 'bold' }}>{pageTitle}</Typography>
+			{mensualidadSolicitada && (
+				<Alert severity="info" sx={{ mb: 2 }} action={
+					<Button color="inherit" size="small" onClick={() => {
+						const params = new URLSearchParams(searchParams);
+						params.delete('id_mensualidad');
+						setSearchParams(params);
+					}}>Ver todas</Button>
+				}>
+					Mostrando la mensualidad solicitada, independientemente de la sede seleccionada.
+				</Alert>
+			)}
+			{mensualidadSolicitada && errorMensualidadSolicitada && (
+				<Alert severity="error" sx={{ mb: 2 }}>{errorMensualidadSolicitada}</Alert>
+			)}
 			{reportePagosOpen && filtroMes && filtroAnio && <ReportePagosMensuales mes={Number(filtroMes)} anioInicial={Number(filtroAnio)} sede={sedeSeleccionada} onClose={() => setReportePagosOpen(false)} />}
 			<Box className="mensualidades-filters-row" sx={{ display: 'grid', gap: 1.5, mb: 1, gridTemplateColumns: { xs: 'minmax(0, 1fr) 100px', sm: 'repeat(2, minmax(0, 1fr))', md: 'minmax(120px, 1fr) 100px minmax(180px, 1fr) minmax(120px, 1fr) minmax(150px, 1fr)' }, '& > .MuiTextField-root:nth-of-type(n+3)': { gridColumn: { xs: '1 / -1', sm: 'auto' } } }}>
-				<TextField select label="Mes" value={filtroMes} onChange={e => setFiltroMes(e.target.value)} sx={{ minWidth: 120, width: '100%' }}>
+				<TextField select label="Mes" value={filtroMes} SelectProps={{ displayEmpty: true }} InputLabelProps={{ shrink: true }} onChange={e => setFiltroMes(e.target.value)} sx={{ minWidth: 120, width: '100%' }}>
 					<MenuItem value="">Todos</MenuItem>
 					{[...Array(12)].map((_, i) => <MenuItem key={i + 1} value={i + 1}>{meses[i]}</MenuItem>)}
 				</TextField>
@@ -2083,7 +2266,15 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 					<MenuItem value="">Todos</MenuItem>
 					{aniosDisponibles.map(anio => <MenuItem key={anio} value={String(anio)}>{anio}</MenuItem>)}
 				</TextField>
-				<TextField label="Alumno o código de pago" value={filtroAlumno} onChange={e => setFiltroAlumno(e.target.value)} sx={{ minWidth: 180, width: '100%' }} />
+				<TextField label="Alumno o código de pago" value={filtroAlumno} onChange={e => {
+					setFiltroAlumno(e.target.value);
+					if (searchParams.has('id_alumno') || searchParams.has('alumno')) {
+						const params = new URLSearchParams(searchParams);
+						params.delete('id_alumno');
+						params.delete('alumno');
+						setSearchParams(params, { replace: true });
+					}
+				}} sx={{ minWidth: 180, width: '100%' }} />
 				<TextField
 					select
 					label="Estado"
@@ -2120,6 +2311,8 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 								setFiltroEstado('');
 								setFiltroEstadoAlumno('');
 								setFiltroAlumno('');
+								params.delete('id_alumno');
+								params.delete('alumno');
 							} else params.delete('revision_recargo');
 							setSearchParams(params);
 							setPagina(0);
@@ -2193,6 +2386,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 				<Box sx={{ mt: 2, display: 'grid', gap: 1.5 }}>
 					{mensualidadesPaginadas.map((m) => {
 						const estadoAlumno = obtenerEstadoAlumnoVisual(m.id_alumno);
+						const resumen = obtenerResumenFinancieroMensualidad(m);
 
 						return (
 								<Paper
@@ -2246,34 +2440,32 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 										{renderEtiquetasAlumno(m.id_alumno)}
 									</Box>
 									<Typography sx={{ fontSize: 12.5, color: '#475569' }}><b>Mes:</b> {meses[(m.mes || 1) - 1]}{!filtroAnio && ` ${m.anio}`}</Typography>
-									<Typography sx={{ fontSize: 12.5, color: '#475569' }}><b>Crédito aplicado:</b> {formatMontoCorto(m.credito_aplicado || 0)}</Typography>
-									<Typography sx={{ fontSize: 12.5, color: '#475569' }}><b>Recargo:</b> {formatMontoCorto(m.recargo_aplicado_usd || 0)}</Typography>
-									<Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-										<Typography sx={{ fontSize: 12.5, color: '#475569' }}><b>Fecha recargo:</b></Typography>
-										{(() => {
-											const diaLimitePersonalizado = obtenerDiaLimitePersonalizado(m);
-											if (!diaLimitePersonalizado) {
-												return (
-													<Chip
-														size="small"
-														label="Global"
-														sx={{ height: 22, bgcolor: '#e2e8f0', color: '#475569', fontWeight: 700, fontSize: 11 }}
-													/>
-												);
-											}
-
-											return (
-												<Chip
-													size="small"
-													label={`Personalizado: dia ${diaLimitePersonalizado}`}
-													sx={{ height: 22, bgcolor: '#fff7ed', color: '#9a3412', fontWeight: 800, fontSize: 11 }}
-												/>
-											);
-										})()}
-									</Box>
-									<Typography sx={{ fontSize: 12.5, color: '#0f172a' }}><b>Monto total:</b> {simboloMonedaCobro}{formatMoney(obtenerMontoTablaMensualidad(m))}</Typography>
-									<Typography sx={{ fontSize: 12.5, color: '#475569' }}><b>Saldo a favor:</b> {formatMontoCorto(m.saldo_a_favor_restante ?? m.saldo_a_favor_generado ?? 0)}</Typography>
-									{m.saldo_a_favor_provisional > 0 && <Typography sx={{ fontSize: 12, color: '#92400e' }}>En revision: {formatMontoCorto(m.saldo_a_favor_provisional)}</Typography>}
+									{resumen.error ? <Alert severity="error">{resumen.error}</Alert> : <>
+										{obtenerMontoInscripcionVisual(m) > 0 ? <>
+											<Typography sx={{ fontSize: 12.5, color: '#0f172a' }}><b>Total generado:</b> {esVistaInscripciones ? formatMontoCorto(obtenerMontoInscripcionVisual(m)) : formatSaldoRestante(obtenerBaseMensualInscripcion(m))}</Typography>
+											<Typography sx={{ fontSize: 12.5, color: '#0f172a' }}><b>Monto a pagar:</b> {esVistaInscripciones ? formatMontoCorto(obtenerMontoInscripcionVisual(m)) : formatSaldoRestante(obtenerBaseMensualInscripcion(m))}</Typography>
+											<Typography sx={{ fontSize: 12, color: '#64748b' }}>{esVistaInscripciones ? 'Solo inscripción o reingreso, sin mensualidad.' : 'Sin inscripción o reingreso ni recargo.'}</Typography>
+											<Typography sx={{ fontSize: 12, color: '#64748b' }}>Importe del concepto registrado. Ajustes, pagos y total conjunto en el detalle.</Typography>
+										</> : <>
+											<Typography sx={{ fontSize: 12.5, color: '#0f172a' }}><b>Total generado:</b> {resumen.totalGenerado === null ? 'No disponible' : formatMontoCorto(resumen.totalGenerado)}</Typography>
+											{resumen.montoBase !== null && <Typography sx={{ fontSize: 12, color: '#64748b' }}>Base {formatMontoCorto(resumen.montoBase)} + recargo {formatMontoCorto(resumen.recargo)}</Typography>}
+										{resumen.reduccion > 0 && <Typography sx={{ fontSize: 12.5, color: '#475569' }}><b>Descuento o reducción:</b> −{formatMontoCorto(resumen.reduccion)}</Typography>}
+										{resumen.aumento > 0 && <Typography sx={{ fontSize: 12.5, color: '#475569' }}><b>Aumento:</b> +{formatMontoCorto(resumen.aumento)}</Typography>}
+										{resumen.cuotaExenta && resumen.exoneracion !== null && <Typography sx={{ fontSize: 12.5, color: '#475569' }}><b>Exoneración o exención:</b> {formatMontoCorto(resumen.exoneracion)}</Typography>}
+										<Typography sx={{ fontSize: 12.5, color: '#475569' }}><b>Saldo a favor usado:</b> {formatMontoCorto(resumen.creditoAplicado)}{resumen.creditoAplicado > 0 && ' (descontado de la cuota)'}</Typography>
+										<Typography sx={{ fontSize: 12.5, color: '#0f172a' }}><b>Monto a pagar:</b> {formatMontoCorto(resumen.importeNeto)}</Typography>
+										<Typography sx={{ fontSize: 12.5, color: '#475569' }}><b>Pagos aplicados:</b> {formatSaldoRestante(resumen.pagosAplicados)}</Typography>
+										<Typography sx={{ fontSize: 14, fontWeight: 800, color: '#0f172a' }}><b>Pendiente:</b> {formatSaldoRestante(resumen.pendiente)}</Typography>
+										{resumen.creditoPrevisto > 0 && <Typography sx={{ fontSize: 12, color: '#64748b' }}>Saldo previsto sin aplicar: {formatMontoCorto(resumen.creditoPrevisto)}</Typography>}
+										{resumen.creditoPrevisto > 0 && <Typography sx={{ fontSize: 12, color: '#047857' }}>Pendiente tras saldo previsto: {resumen.pendienteTrasCreditoPrevisto === null ? 'No disponible' : formatMontoCorto(resumen.pendienteTrasCreditoPrevisto)}</Typography>}
+										{(resumen.creditoEnRevision > 0 || resumen.pagosEnRevision) && <Typography sx={{ fontSize: 12, color: '#92400e' }}>Incluye importes en revisión.</Typography>}
+										{resumen.aviso && <Typography sx={{ fontSize: 12, color: '#64748b' }}>{resumen.aviso}</Typography>}
+										{resumen.diferenciaCierre > 0 && <Typography sx={{ fontSize: 12, color: '#64748b' }}>Diferencia de cierre: {formatMontoCorto(resumen.diferenciaCierre)}</Typography>}
+										</>}
+									</>}
+									{resumen.advertenciaSaldo && <Alert severity="warning">{resumen.advertenciaSaldo}</Alert>}
+									<Typography sx={{ fontSize: 12.5, color: '#475569' }}><b>Saldo a favor restante tras esta cuota:</b> {formatSaldoRestante(m.saldo_a_favor_restante)}</Typography>
+									{m.saldo_a_favor_provisional > 0 && <Typography sx={{ fontSize: 12, color: '#92400e' }}>Saldo restante en revisión: {formatMontoCorto(m.saldo_a_favor_provisional)}</Typography>}
 								</Box>
 								<Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1, mt: 0.5 }}>
 									<Tooltip title={tituloVerDetalle}>
@@ -2356,10 +2548,9 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 								<TableCell sx={{ color: '#64748b', fontSize: 12, fontWeight: 700, letterSpacing: '0.06em' }}>ALUMNO</TableCell>
 								<TableCell sx={{ color: '#64748b', fontSize: 12, fontWeight: 700, letterSpacing: '0.06em' }}>CATEGORIA</TableCell>
 								<TableCell sx={{ color: '#64748b', fontSize: 12, fontWeight: 700, letterSpacing: '0.06em' }}>MES</TableCell>
-								<TableCell sx={{ color: '#64748b', fontSize: 12, fontWeight: 700, letterSpacing: '0.06em' }}>CREDITO APLICADO</TableCell>
-								<TableCell sx={{ color: '#64748b', fontSize: 12, fontWeight: 700, letterSpacing: '0.06em' }}>RECARGO {monedaCobro}</TableCell>
-								<TableCell sx={{ color: '#64748b', fontSize: 12, fontWeight: 700, letterSpacing: '0.06em' }}>FECHA RECARGO</TableCell>
-								<TableCell sx={{ color: '#64748b', fontSize: 12, fontWeight: 700, letterSpacing: '0.06em' }}>MONTO TOTAL</TableCell>
+								<TableCell sx={{ color: '#64748b', fontSize: 12, fontWeight: 700, letterSpacing: '0.06em' }}>TOTAL GENERADO</TableCell>
+								<TableCell sx={{ color: '#64748b', fontSize: 12, fontWeight: 700, letterSpacing: '0.06em' }}>AJUSTES APLICADOS</TableCell>
+								<TableCell sx={{ color: '#64748b', fontSize: 12, fontWeight: 700, letterSpacing: '0.06em' }}>MONTO A PAGAR</TableCell>
 								<TableCell sx={{ color: '#64748b', fontSize: 12, fontWeight: 700, letterSpacing: '0.06em' }}>SALDO A FAVOR</TableCell>
 								<TableCell sx={{ color: '#64748b', fontSize: 12, fontWeight: 700, letterSpacing: '0.06em' }}>ESTADO</TableCell>
 								<TableCell sx={{ color: '#64748b', fontSize: 12, fontWeight: 700, letterSpacing: '0.06em' }}>ACCIONES</TableCell>
@@ -2368,6 +2559,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 						<TableBody>
 							{mensualidadesPaginadas.map((m) => {
 								const estadoAlumno = obtenerEstadoAlumnoVisual(m.id_alumno);
+								const resumen = obtenerResumenFinancieroMensualidad(m);
 
 								return (
 									<TableRow
@@ -2399,22 +2591,45 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 											<Chip label={m.id_alumno ? m.id_alumno.categoria : '-'} sx={{ backgroundColor: '#fdfdfd', color: '#64748b', fontWeight: 700, fontSize: 12 }} />
 										</TableCell>
 										<TableCell sx={{ color: '#64748b' }}>{meses[(m.mes || 1) - 1]}{!filtroAnio && ` ${m.anio}`}</TableCell>
-										<TableCell sx={{ color: '#0f172a', fontWeight: 600 }}>{formatMontoCorto(m.credito_aplicado || 0)}</TableCell>
-										<TableCell sx={{ color: '#0f172a', fontWeight: 600 }}>{formatMontoCorto(m.recargo_aplicado_usd || 0)}</TableCell>
-										<TableCell>
-											{(() => {
-												const diaLimitePersonalizado = obtenerDiaLimitePersonalizado(m);
-												if (!diaLimitePersonalizado) {
-													return <Chip size="small" label="Global" sx={{ bgcolor: '#e2e8f0', color: '#475569', fontWeight: 700, fontSize: 11 }} />;
-												}
-												return <Chip size="small" label={`Dia ${diaLimitePersonalizado}`} sx={{ bgcolor: '#fff7ed', color: '#9a3412', fontWeight: 800, fontSize: 11 }} />;
-											})()}
-										</TableCell>
-										<TableCell sx={{ fontWeight: 700, color: '#0f172a' }}>{simboloMonedaCobro}{formatMoney(obtenerMontoTablaMensualidad(m))}</TableCell>
-										<TableCell sx={{ color: '#0f172a', fontWeight: 600 }}>
-											{formatMontoCorto(m.saldo_a_favor_restante ?? m.saldo_a_favor_generado ?? 0)}
-											{m.saldo_a_favor_provisional > 0 && <Typography sx={{ fontSize: 12, color: '#92400e' }}>En revision: {formatMontoCorto(m.saldo_a_favor_provisional)}</Typography>}
-										</TableCell>
+											<TableCell sx={{ fontWeight: 800, color: '#0f172a' }}>
+												{resumen.error ? <Typography role="alert" sx={{ fontSize: 12, color: '#b91c1c' }}>{resumen.error}</Typography>
+													: <>
+														{obtenerMontoInscripcionVisual(m) > 0 ? <>
+															{esVistaInscripciones ? formatMontoCorto(obtenerMontoInscripcionVisual(m)) : formatSaldoRestante(obtenerBaseMensualInscripcion(m))}
+															<Typography sx={{ fontSize: 11, color: '#64748b' }}>{esVistaInscripciones ? 'Solo inscripción o reingreso, sin mensualidad.' : 'Base mensual registrada, sin inscripción o reingreso ni recargo.'}</Typography>
+														</> : <>
+															{resumen.totalGenerado === null ? 'No disponible' : formatMontoCorto(resumen.totalGenerado)}
+															{resumen.montoBase !== null && <Typography sx={{ fontSize: 11, color: '#64748b' }}>Base {formatMontoCorto(resumen.montoBase)} + recargo {formatMontoCorto(resumen.recargo)}</Typography>}
+														</>}
+														{obtenerMontoInscripcionVisual(m) === 0 && resumen.aviso && <Tooltip title={resumen.aviso}><InfoOutlinedIcon fontSize="small" sx={{ color: '#64748b', verticalAlign: 'middle', ml: 0.5 }} /></Tooltip>}
+													</>}
+											</TableCell>
+											<TableCell sx={{ color: '#475569', fontSize: 12 }}>
+												{resumen.error ? '-' : obtenerMontoInscripcionVisual(m) > 0 ? 'Consultar detalle' : <>
+													{resumen.reduccion > 0 && <Typography sx={{ fontSize: 12 }}>Reducción: −{formatMontoCorto(resumen.reduccion)}</Typography>}
+													{resumen.aumento > 0 && <Typography sx={{ fontSize: 12 }}>Aumento: +{formatMontoCorto(resumen.aumento)}</Typography>}
+													{resumen.cuotaExenta && resumen.exoneracion !== null && <Typography sx={{ fontSize: 12 }}>Exención: {formatMontoCorto(resumen.exoneracion)}</Typography>}
+													<Typography sx={{ fontSize: 12 }}>Saldo a favor usado: {formatMontoCorto(resumen.creditoAplicado)}</Typography>
+													{resumen.creditoAplicado > 0 && <Typography sx={{ fontSize: 11, color: '#64748b' }}>Descontado de la cuota</Typography>}
+													{resumen.creditoEnRevision > 0 && <Typography sx={{ fontSize: 11, color: '#92400e' }}>En revisión: {formatMontoCorto(resumen.creditoEnRevision)}</Typography>}
+													{resumen.creditoPrevisto > 0 && <Typography sx={{ fontSize: 12, color: '#047857' }}>Saldo a favor previsto: {formatMontoCorto(resumen.creditoPrevisto)} (sin aplicar)</Typography>}
+												</>}
+											</TableCell>
+											<TableCell sx={{ fontWeight: 700, color: '#475569' }}>
+												{resumen.error ? '-' : obtenerMontoInscripcionVisual(m) > 0
+													? esVistaInscripciones ? formatMontoCorto(obtenerMontoInscripcionVisual(m)) : formatSaldoRestante(obtenerBaseMensualInscripcion(m))
+													: formatMontoCorto(resumen.importeNeto)}
+												{obtenerMontoInscripcionVisual(m) > 0 ? <Typography sx={{ fontSize: 11, color: '#64748b' }}>Importe del concepto registrado. Neto conjunto en el detalle.</Typography> : <>
+													{resumen.excedente > 0 && <Typography sx={{ fontSize: 11, color: '#64748b' }}>Total registrado: {formatMontoCorto(resumen.pagosRegistrados)}</Typography>}
+													{resumen.pagosEnRevision && <Typography sx={{ fontSize: 11, color: '#92400e' }}>En revisión</Typography>}
+													{resumen.creditoPrevisto > 0 && <Typography sx={{ fontSize: 12, color: '#047857' }}>Pendiente tras saldo previsto: {resumen.pendienteTrasCreditoPrevisto === null ? 'No disponible' : formatMontoCorto(resumen.pendienteTrasCreditoPrevisto)}</Typography>}
+												</>}
+											</TableCell>
+											<TableCell sx={{ color: '#0f172a', fontWeight: 600 }}>
+												{formatSaldoRestante(m.saldo_a_favor_restante)}
+												{m.saldo_a_favor_provisional > 0 && <Typography sx={{ fontSize: 11, color: '#92400e' }}>En revisión: {formatMontoCorto(m.saldo_a_favor_provisional)}</Typography>}
+												{resumen.advertenciaSaldo && <Typography role="alert" sx={{ fontSize: 11, color: '#b45309' }}>{resumen.advertenciaSaldo}</Typography>}
+											</TableCell>
 										<TableCell>{renderEstadoMensualidad(m)}</TableCell>
 										<TableCell>
 											<Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: 0.5 }}>
@@ -2471,7 +2686,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 						</TableBody>
 						<tfoot>
 							<TableRow>
-								<TableCell colSpan={12}>
+								<TableCell colSpan={9}>
 									<div style={{ display: 'flex', justifyContent: 'flex-end' }}>
 										<TablePagination
 											component="div"
@@ -2523,6 +2738,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 					nombre={mensualidadDetalle?.id_alumno ? obtenerNombreAlumnoMensualidad(mensualidadDetalle) : ''}
 					onClose={() => setModalDetalle(false)} />
 				<DialogContent sx={{ bgcolor: '#f3f5fb', pt: 2.5, pb: 2.5 }}>
+					{errorPagosDetalle && <Alert severity="error" sx={{ mb: 2 }}>{errorPagosDetalle}</Alert>}
 					<Box
 						sx={{
 							display: 'grid',
@@ -2593,13 +2809,13 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 														{editandoUltimoPagoInline ? 'Cancelar' : 'Editar'}
 													</Button>
 												)}
-													{pagoAgrupadoDetalle?.estado === 'En revision' && hasPermission('mensualidades.manage') && (
+													{['En revision', 'Conciliado'].includes(pagoAgrupadoDetalle?.estado) && hasPermission('mensualidades.manage') && (
 														<Button variant="contained" startIcon={<EditIcon fontSize="small" />} onClick={() => setEditorGrupoOpen(true)}
 															disabled={confirmandoMensualidad || corrigiendoRecargo} sx={{ borderRadius: 999, px: 2, minWidth: 108, textTransform: 'none', fontWeight: 800, bgcolor: '#0b2a57', color: '#ffffff', borderColor: '#93a7c7', '&:hover': { bgcolor: '#103469' } }}>
 															Editar grupo
 														</Button>
 													)}
-												{hasPermission('mensualidades.manage') && (!pagoAgrupadoDetalle || pagoAgrupadoDetalle.estado === 'En revision') && (
+												{hasPermission('mensualidades.manage') && (!pagoAgrupadoDetalle || ['En revision', 'Conciliado'].includes(pagoAgrupadoDetalle.estado)) && (
 													<Tooltip title={pagoAgrupadoDetalle ? 'Eliminar pago para todos los atletas' : 'Eliminar pago'}>
 														<span><IconButton aria-label={pagoAgrupadoDetalle ? 'Eliminar pago agrupado' : 'Eliminar pago'} onClick={() => solicitarEliminarPago(detallePago)}
 															disabled={cargandoGrupoEliminar || !!eliminandoPagoId || guardandoUltimoPagoInline || confirmandoMensualidad || corrigiendoRecargo}
@@ -2610,6 +2826,11 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 												)}
 													</Box>
 															</Box>
+											{editandoUltimoPagoInline && detallePago?.estado_verificacion && detallePago.estado_verificacion !== 'pendiente' && (
+												<Alert severity="warning" sx={{ mt: 1.5 }}>
+													Cambiar el monto, la fecha o el método devolverá el pago a revisión. Corregir solo la referencia conserva su verificación.
+												</Alert>
+											)}
 											{	detalleEsMixto && (
 												<Alert severity="info" sx={{ mt: 1.75, mb: 1.4 }}>
 													Este es un pago mixto: se registra en una sola transacción que combina mensualidad e inscripción. Es decir, es un pago de mensualidad que incluye inscripción y viceversa.
@@ -2860,218 +3081,247 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 									</PagoTransaccionDetalle>
 								</>
 							) : (
-								<Typography sx={{ color: '#334155' }}>No hay información de pago registrada.</Typography>
+								<Typography sx={{ color: '#334155' }}>{errorPagosDetalle ? 'No se pudo cargar el ultimo pago.' : 'No hay información de pago registrada.'}</Typography>
 							)}
 						</Box>
 
-						{(tieneAjusteMontoDetalle || desgloseRecargoDetalle || historialNotasDetalle.length > 0) && (
+						{mensualidadDetalle && (
 							<Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-								{tieneAjusteMontoDetalle && (
-									<Box
-										sx={{
-											bgcolor: '#ffffff',
-											border: '1px solid #fed7aa',
-											borderLeft: `4px solid ${esAumentoMontoDetalle ? '#f97316' : '#2563eb'}`,
-											borderRadius: 2,
-											p: { xs: 1.5, sm: 2 }
-										}}
-									>
-										<Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1, mb: 1.4, flexWrap: 'wrap' }}>
-											<Typography sx={{ fontSize: 11, letterSpacing: '0.16em', textTransform: 'uppercase', color: '#4b5563', fontWeight: 800 }}>
-												Ajuste del monto
-											</Typography>
-											<Chip
-												size="small"
-												label={tipoAjusteMontoDetalle}
-												sx={{
-													bgcolor: esAumentoMontoDetalle ? '#ffedd5' : '#dbeafe',
-													color: esAumentoMontoDetalle ? '#9a3412' : '#1d4ed8',
-													fontWeight: 800
-												}}
-											/>
-										</Box>
+								<Box role="group" aria-label="Resumen de la cuota"
+									sx={{ bgcolor: '#ffffff', border: '1px solid #fed7aa',
+										borderLeft: `4px solid ${esAumentoMontoDetalle ? '#f97316' : '#2563eb'}`,
+										borderRadius: 2, p: { xs: 1.5, sm: 2 } }}>
+									<Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1, mb: 1.4, flexWrap: 'wrap' }}>
+										<Typography sx={{ fontSize: 11, letterSpacing: '0.16em', textTransform: 'uppercase', color: '#4b5563', fontWeight: 800 }}>
+											{tieneAjusteMontoDetalle ? 'Ajuste del monto' : 'Resumen de la cuota'}
+										</Typography>
+										{tieneAjusteMontoDetalle && <Chip size="small" label={tipoAjusteMontoDetalle}
+											sx={{ bgcolor: esAumentoMontoDetalle ? '#ffedd5' : '#dbeafe', color: esAumentoMontoDetalle ? '#9a3412' : '#1d4ed8', fontWeight: 800 }} />}
+										{resumenFinancieroDetalle?.cuotaExenta && <Chip size="small" label={mensualidadDetalle.estatus}
+											sx={{ bgcolor: '#e3f2fd', color: '#0369a1', fontWeight: 800 }} />}
+									</Box>
+									{resumenFinancieroDetalle?.error ? <Alert severity="error">{resumenFinancieroDetalle.error}</Alert> : resumenFinancieroDetalle && <>
 										<Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 1 }}>
 											<Box>
-												<Typography sx={{ fontSize: 10.5, color: '#64748b', fontWeight: 700 }}>MONTO BASE</Typography>
+												<Typography sx={{ fontSize: 10.5, color: '#64748b', fontWeight: 700 }}>TOTAL GENERADO</Typography>
 												<Typography sx={{ mt: 0.25, color: '#0b2a57', fontWeight: 900 }}>
-													{`${simboloMonedaCobro}${formatMoney(montoBaseAjusteDetalle)}`}
+													{resumenFinancieroDetalle.totalGenerado === null ? 'No disponible' : formatMontoCorto(resumenFinancieroDetalle.totalGenerado)}
 												</Typography>
+												{obtenerMontoInscripcionVisual(mensualidadDetalle) > 0 ? <Typography sx={{ mt: 0.5, fontSize: 11, color: '#64748b' }}>
+													Importes registrados: {Number(mensualidadDetalle.monto_inscripcion) > 0 ? 'Inscripción' : 'Reingreso'}: {formatMontoMensualRegistrado(obtenerMontoInscripcionVisual(mensualidadDetalle))}
+													{' · '}Mensualidad: {formatMontoMensualRegistrado(obtenerBaseMensualInscripcion(mensualidadDetalle))}
+													{resumenFinancieroDetalle.recargo > 0 && ` · Recargo: ${formatMontoCorto(resumenFinancieroDetalle.recargo)}`}
+												</Typography> : resumenFinancieroDetalle.montoBase !== null && <Typography sx={{ mt: 0.5, fontSize: 11, color: '#64748b' }}>
+													Base: {formatMontoCorto(resumenFinancieroDetalle.montoBase)}
+													{' · '}Recargo: {resumenFinancieroDetalle.recargo === null ? 'No disponible' : formatMontoCorto(resumenFinancieroDetalle.recargo)}
+												</Typography>}
 											</Box>
 											<Box>
-												<Typography sx={{ fontSize: 10.5, color: '#64748b', fontWeight: 700 }}>{tipoAjusteMontoDetalle.toUpperCase()}</Typography>
-												<Typography sx={{ mt: 0.25, color: esAumentoMontoDetalle ? '#c2410c' : '#1d4ed8', fontWeight: 900 }}>
-													{`${esAumentoMontoDetalle ? '+' : '-'}${simboloMonedaCobro}${formatMoney(variacionAjusteMontoDetalle)}`}
-												</Typography>
+												<Typography sx={{ fontSize: 10.5, color: '#64748b', fontWeight: 700 }}>SALDO A FAVOR APLICADO</Typography>
+												<Typography sx={{ mt: 0.25, color: '#0b2a57', fontWeight: 900 }}>{formatMontoCorto(resumenFinancieroDetalle.creditoAplicado)}</Typography>
 											</Box>
 											<Box>
-												<Typography sx={{ fontSize: 10.5, color: '#64748b', fontWeight: 700 }}>MONTO ESPERADO</Typography>
-												<Typography sx={{ mt: 0.25, color: '#0b2a57', fontWeight: 900 }}>
-													{`${simboloMonedaCobro}${formatMoney(montoEsperadoAjusteDetalle)}`}
-												</Typography>
+												<Typography sx={{ fontSize: 10.5, color: '#64748b', fontWeight: 700 }}>MONTO A PAGAR</Typography>
+												<Typography sx={{ mt: 0.25, color: '#0b2a57', fontWeight: 900 }}>{formatMontoCorto(resumenFinancieroDetalle.importeNeto)}</Typography>
 											</Box>
 										</Box>
-										{creditoAjusteDetalle > 0 && (
-											<Typography sx={{ mt: 1, fontSize: 12, color: '#64748b' }}>
-												Crédito aplicado: {simboloMonedaCobro}{formatMoney(creditoAjusteDetalle)}
-											</Typography>
-										)}
-										<Box sx={{ mt: 1.4, pt: 1.2, borderTop: '1px solid #e2e8f0' }}>
-											<Typography sx={{ fontSize: 10.5, letterSpacing: '0.1em', color: '#64748b', fontWeight: 800 }}>
-												MOTIVO{fechaAjusteMontoDetalle ? ` · ${fechaAjusteMontoDetalle}` : ''}
-											</Typography>
-											<Typography sx={{ mt: 0.45, fontSize: 13, color: '#334155', lineHeight: 1.45 }}>
-												{ajusteDescripcionDetalle || 'Sin motivo registrado'}
-											</Typography>
-										</Box>
-									</Box>
-								)}
-								{desgloseRecargoDetalle && (
-									<Box
-										sx={{
-											bgcolor: '#ffffff',
-											border: '1px solid #e8ebf2',
-											borderRadius: 2,
-											borderLeft: '4px solid #d6c7ff',
-											p: { xs: 1.5, sm: 2 }
-										}}
-									>
-										<Typography sx={{ fontSize: 11, letterSpacing: '0.16em', textTransform: 'uppercase', color: '#4b5563', fontWeight: 800, mb: 1.2 }}>
-											Desglose de recargo
+										{resumenFinancieroDetalle.aumento > 0 && <Typography sx={{ mt: 1, fontSize: 12, color: '#64748b' }}>Aumento: +{formatMontoCorto(resumenFinancieroDetalle.aumento)}</Typography>}
+										{resumenFinancieroDetalle.reduccion > 0 && <Typography sx={{ mt: 1, fontSize: 12, color: '#64748b' }}>Reducción: −{formatMontoCorto(resumenFinancieroDetalle.reduccion)}</Typography>}
+										{resumenFinancieroDetalle.cuotaExenta && resumenFinancieroDetalle.exoneracion !== null && <Typography sx={{ mt: 1, fontSize: 12, color: '#64748b' }}>
+											Exoneración o exención: {formatMontoCorto(resumenFinancieroDetalle.exoneracion)}
+										</Typography>}
+										{resumenFinancieroDetalle.creditoEnRevision > 0 && <Typography sx={{ mt: 1, fontSize: 12, color: '#92400e' }}>
+											Del saldo aplicado, {formatMontoCorto(resumenFinancieroDetalle.creditoEnRevision)} está en revisión.
+										</Typography>}
+										{resumenFinancieroDetalle.creditoPrevisto > 0 && <Typography sx={{ mt: 1, fontSize: 12, color: '#64748b' }}>
+											Saldo previsto sin aplicar: {formatMontoCorto(resumenFinancieroDetalle.creditoPrevisto)}.
+										</Typography>}
+										{resumenFinancieroDetalle.pagosEnRevision && <Typography sx={{ mt: 1, fontSize: 12, color: '#92400e' }}>Hay pagos registrados en revisión.</Typography>}
+										{resumenFinancieroDetalle.aviso && <Typography sx={{ mt: 1, fontSize: 12, color: '#64748b' }}>{resumenFinancieroDetalle.aviso}</Typography>}
+										{resumenFinancieroDetalle.advertenciaSaldo && <Alert severity="warning" sx={{ mt: 1 }}>{resumenFinancieroDetalle.advertenciaSaldo}</Alert>}
+									</>}
+									{tieneAjusteMontoDetalle && <Box sx={{ mt: 1.4, pt: 1.2, borderTop: '1px solid #e2e8f0' }}>
+										<Typography sx={{ fontSize: 10.5, letterSpacing: '0.1em', color: '#64748b', fontWeight: 800 }}>
+											MOTIVO{fechaAjusteMontoDetalle ? ` · ${fechaAjusteMontoDetalle}` : ''}
 										</Typography>
-										<Box sx={{ mb: 1.2, display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-											<Typography sx={{ fontSize: 12, color: '#475569', fontWeight: 700 }}>
-												Regla usada:
-											</Typography>
-											{diaRecargoPersonalizadoDetalle ? (
-												<Chip
-													size="small"
-													label={`Personalizado: dia ${diaRecargoPersonalizadoDetalle}`}
-													sx={{ bgcolor: '#fff7ed', color: '#9a3412', fontWeight: 800 }}
-												/>
-											) : (
-												<Chip
-													size="small"
-													label="Global"
-													sx={{ bgcolor: '#e2e8f0', color: '#475569', fontWeight: 700 }}
-												/>
+										<Typography sx={{ mt: 0.45, fontSize: 13, color: '#334155', lineHeight: 1.45 }}>
+											{ajusteDescripcionDetalle || 'Sin motivo registrado'}
+										</Typography>
+									</Box>}
+								</Box>
+								<Accordion disableGutters expanded={informacionAdicionalAbierta}
+									onChange={(_, expanded) => setInformacionAdicionalAbierta(expanded)}
+									sx={{ border: '1px solid #e2e8f0', borderRadius: 2, boxShadow: 'none', '&::before': { display: 'none' } }}>
+									<AccordionSummary expandIcon={<ExpandMoreIcon />}>
+										<Typography sx={{ fontWeight: 800, color: '#0B0F2A' }}>Información adicional</Typography>
+									</AccordionSummary>
+									<AccordionDetails>
+										<Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+											{Number(mensualidadDetalle?.saldo_a_favor_provisional) > 0 && (
+												<Typography sx={{ fontSize: 12, color: '#92400e' }}>
+													Saldo histórico en revisión de esta cuota: {formatMontoCorto(mensualidadDetalle.saldo_a_favor_provisional)} {monedaCobro}
+												</Typography>
 											)}
-										</Box>
-										<Typography sx={{ fontSize: 12, color: '#475569', fontWeight: 700, mb: 1.2 }}>
-											Fecha aplicada: {fechaRecargoAplicadoTexto}
-										</Typography>
-										<Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr 1fr', md: '1fr' }, gap: 1.2 }}>
-											<Box>
-												<Typography sx={{ fontSize: 11, letterSpacing: '0.14em', textTransform: 'uppercase', color: '#6b7280', fontWeight: 800 }}>
-													Monto base (sin recargo)
-												</Typography>
-												<Typography sx={{ mt: 0.35, color: '#0b2a57', fontWeight: 900 }}>
-													{`${simboloMonedaCobro}${formatMoney(desgloseRecargoDetalle.montoSinRecargo)} ${monedaCobro}`}
-												</Typography>
-											</Box>
-											<Box>
-												<Typography sx={{ fontSize: 11, letterSpacing: '0.14em', textTransform: 'uppercase', color: '#6b7280', fontWeight: 800 }}>
-													Recargo aplicado
-												</Typography>
-												<Typography sx={{ mt: 0.35, color: '#0b2a57', fontWeight: 900 }}>
-													{`${simboloMonedaCobro}${formatMoney(desgloseRecargoDetalle.recargoAplicado)} ${monedaCobro}`}
-												</Typography>
-											</Box>
-											<Box>
-												<Typography sx={{ fontSize: 11, letterSpacing: '0.14em', textTransform: 'uppercase', color: '#6b7280', fontWeight: 800 }}>
-													Total con recargo
-												</Typography>
-												<Typography sx={{ mt: 0.35, color: '#0b2a57', fontWeight: 900 }}>
-													{`${simboloMonedaCobro}${formatMoney(desgloseRecargoDetalle.totalConRecargo)} ${monedaCobro}`}
-												</Typography>
-											</Box>
-										</Box>
-										{esAdmin && Number(desgloseRecargoDetalle.recargoAplicado || 0) > 0 && (
-											<Box sx={{ mt: 1.4, width: '100%' }}>
-												<Button
-													variant="outlined"
-													onClick={solicitarRetiroRecargo}
-													disabled={corrigiendoRecargo || confirmandoMensualidad || editorGrupoOpen}
-													fullWidth
-													sx={{ borderRadius: 999, fontWeight: 800 }}
+											{exentaSinDesgloseRecargo && <Typography sx={{ fontSize: 12, color: '#64748b' }}>
+												No hay recargo vigente para esta cuota.
+											</Typography>}
+											{cuotaInicialSinRecargo && !exentaSinDesgloseRecargo && <Typography sx={{ fontSize: 12, color: '#64748b' }}>
+												No hay recargo registrado para esta cuota.
+											</Typography>}
+											{desgloseRecargoDetalle && !exentaSinDesgloseRecargo && !cuotaInicialSinRecargo && (
+												<Box
+													role="group"
+													aria-label="Desglose de recargo"
+													sx={{
+														bgcolor: '#ffffff',
+														border: '1px solid #e8ebf2',
+														borderRadius: 2,
+														borderLeft: '4px solid #d6c7ff',
+														p: { xs: 1.5, sm: 2 }
+													}}
 												>
-													{corrigiendoRecargo ? 'Corrigiendo...' : (pagoAgrupadoDetalle || pagosDetalle.some((pago) => pago.id_pago_agrupado) ? 'Retirar recargos del grupo' : 'Retirar recargo')}
-												</Button>
-											</Box>
-										)}
-									</Box>
-								)}
-
-								{historialNotasDetalle.length > 0 && (
-									<Box>
-										<Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.25 }}>
-											<Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-												<HistoryRoundedIcon sx={{ color: '#8ea0bc', fontSize: 19 }} />
-												<Typography sx={{ fontSize: { xs: 16, sm: 19 }, fontWeight: 900, color: '#0b2a57', lineHeight: 1.15 }}>
-													Historial de notas
-												</Typography>
-											</Box>
-											<Chip label={`${historialNotasDetalle.length} total`} size="small" sx={{ bgcolor: '#d9e4f7', color: '#4b6ca7', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.06em' }} />
-										</Box>
-
-										<Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-											{historialNotasDetalle.map((item, idx) => {
-												const actor = String(item?.actor_nombre || '').trim() || 'Usuario';
-												const rol = String(item?.actor_rol || '').trim();
-												const accion = String(item?.accion || '').trim() || 'edicion_manual';
-												const fechaItem = item?.fecha ? formatFechaBonita(item.fecha) : '-';
-												const anteriorMonto = Number(item?.anterior?.monto_esperado);
-												const nuevoMonto = Number(item?.nuevo?.monto_esperado);
-												const anteriorEstatus = item?.anterior?.estatus || '-';
-												const nuevoEstatus = item?.nuevo?.estatus || '-';
-
-												return (
-													<Box
-														key={item?._id || `${accion}-${idx}`}
-														sx={{
-															bgcolor: '#ffffff',
-															border: '1px solid #e8ebf2',
-															borderRadius: 2,
-															borderLeft: '4px solid #d6c7ff',
-															px: 1.7,
-															py: 1.2
-														}}
-													>
-														<Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-															<Typography sx={{ fontWeight: 800, color: '#0b2a57' }}>
-																{actor}{rol ? ` (${rol})` : ''}
-															</Typography>
-															<Typography sx={{ color: '#64748b', fontSize: 12 }}>{fechaItem}</Typography>
-														</Box>
-														<Typography sx={{ mt: 0.5, color: '#334155', fontSize: 13 }}>
-															{String(item?.nota || '').trim()}
+													<Typography sx={{ fontSize: 11, letterSpacing: '0.16em', textTransform: 'uppercase', color: '#4b5563', fontWeight: 800, mb: 1.2 }}>
+														Desglose de recargo
+													</Typography>
+													<Box sx={{ mb: 1.2, display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+														<Typography sx={{ fontSize: 12, color: '#475569', fontWeight: 700 }}>
+															Regla usada:
 														</Typography>
-														<Box sx={{ mt: 0.75, display: 'flex', gap: 0.7, flexWrap: 'wrap', alignItems: 'center' }}>
+														{diaRecargoPersonalizadoDetalle ? (
 															<Chip
 																size="small"
-																label={`Acción: ${accion}`}
-																sx={{ bgcolor: '#eef2ff', color: '#3730a3', fontWeight: 700 }}
+																label={`Personalizado: dia ${diaRecargoPersonalizadoDetalle}`}
+																sx={{ bgcolor: '#fff7ed', color: '#9a3412', fontWeight: 800 }}
 															/>
-															{Number.isFinite(anteriorMonto) && Number.isFinite(nuevoMonto) && (
-																<Chip
-																	size="small"
-																	label={`Monto: $${formatMoney(anteriorMonto)} - $${formatMoney(nuevoMonto)}`}
-																	sx={{ bgcolor: '#ecfeff', color: '#0f766e', fontWeight: 700 }}
-																/>
-															)}
-															{(anteriorEstatus || nuevoEstatus) && (
-																<Chip
-																	size="small"
-																	label={`Estatus: ${anteriorEstatus} - ${nuevoEstatus}`}
-																	sx={{ bgcolor: '#f1f5f9', color: '#334155', fontWeight: 700 }}
-																/>
-															)}
-														</Box>
+														) : (
+															<Chip
+																size="small"
+																label="Global"
+																sx={{ bgcolor: '#e2e8f0', color: '#475569', fontWeight: 700 }}
+															/>
+														)}
 													</Box>
-												);
-											})}
+													<Typography sx={{ fontSize: 12, color: '#475569', fontWeight: 700, mb: 1.2 }}>
+														Fecha aplicada: {fechaRecargoAplicadoTexto}
+													</Typography>
+													{resumenFinancieroDetalle?.error ? (
+														<Alert severity="error">{resumenFinancieroDetalle.error}</Alert>
+													) : resumenFinancieroDetalle && <>
+														<Typography sx={{ fontSize: 12, color: '#64748b', mb: 1.2 }}>
+															Importes antes de descontar pagos registrados.
+														</Typography>
+														<Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr 1fr', md: '1fr' }, gap: 1.2 }}>
+															{[
+																{ titulo: 'Monto base (sin recargo)', monto: resumenFinancieroDetalle.montoBase },
+																{ titulo: 'Recargo aplicado', monto: resumenFinancieroDetalle.recargo, signo: '+' },
+																{ titulo: 'Total con recargo (antes de ajustes)', monto: resumenFinancieroDetalle.totalGenerado },
+																...(resumenFinancieroDetalle.aumento > 0 ? [{ titulo: 'Aumento', monto: resumenFinancieroDetalle.aumento, signo: '+' }] : []),
+																...(resumenFinancieroDetalle.reduccion > 0 ? [{ titulo: 'Descuento o reducción', monto: resumenFinancieroDetalle.reduccion, signo: '−' }] : []),
+																{ titulo: 'Saldo a favor aplicado', monto: resumenFinancieroDetalle.creditoAplicado },
+																...(resumenFinancieroDetalle.cuotaExenta ? [{ titulo: 'Exoneración o exención', monto: resumenFinancieroDetalle.exoneracion, signo: '−' }] : []),
+																{ titulo: 'Monto a pagar', monto: resumenFinancieroDetalle.importeNeto }
+															].map(({ titulo, monto, signo }) => (
+																<Box key={titulo}>
+																	<Typography sx={{ fontSize: 11, letterSpacing: '0.14em', textTransform: 'uppercase', color: '#6b7280', fontWeight: 800 }}>
+																		{titulo}
+																	</Typography>
+																	<Typography sx={{ mt: 0.35, color: '#0b2a57', fontWeight: 900 }}>
+																		{monto === null ? 'No disponible' : `${monto > 0 ? signo || '' : ''}${formatMontoCorto(monto)} ${monedaCobro}`}
+																	</Typography>
+																</Box>
+															))}
+														</Box>
+														{resumenFinancieroDetalle.creditoAplicado > 0 && <Typography sx={{ mt: 1.2, fontSize: 12, color: '#64748b' }}>
+															El saldo a favor aplicado se descuenta de la cuota.
+														</Typography>}
+														{resumenFinancieroDetalle.creditoEnRevision > 0 && <Typography sx={{ mt: 1.2, fontSize: 12, color: '#92400e' }}>
+															Del saldo aplicado, {formatMontoCorto(resumenFinancieroDetalle.creditoEnRevision)} {monedaCobro} está en revisión.
+														</Typography>}
+													</>}
+													{esAdmin && Number(desgloseRecargoDetalle.recargoAplicado || 0) > 0 && (
+														<Button variant="outlined" onClick={solicitarRetiroRecargo}
+															disabled={corrigiendoRecargo || confirmandoMensualidad || editorGrupoOpen}
+															fullWidth sx={{ mt: 1.4, borderRadius: 999, fontWeight: 800 }}>
+															{corrigiendoRecargo ? 'Corrigiendo...' : (pagoAgrupadoDetalle || pagosDetalle.some((pago) => pago.id_pago_agrupado) ? 'Retirar recargos del grupo' : 'Retirar recargo')}
+														</Button>
+													)}
+												</Box>
+											)}
+
+											{historialNotasDetalle.length > 0 && (
+												<Box>
+													<Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.25 }}>
+														<Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+															<HistoryRoundedIcon sx={{ color: '#8ea0bc', fontSize: 19 }} />
+															<Typography sx={{ fontSize: { xs: 16, sm: 19 }, fontWeight: 900, color: '#0b2a57', lineHeight: 1.15 }}>
+																Historial de notas
+															</Typography>
+														</Box>
+														<Chip label={`${historialNotasDetalle.length} total`} size="small" sx={{ bgcolor: '#d9e4f7', color: '#4b6ca7', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.06em' }} />
+													</Box>
+
+													<Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+														{historialNotasDetalle.map((item, idx) => {
+															const actor = String(item?.actor_nombre || '').trim() || 'Usuario';
+															const rol = String(item?.actor_rol || '').trim();
+															const accion = String(item?.accion || '').trim() || 'edicion_manual';
+															const fechaItem = item?.fecha ? formatFechaBonita(item.fecha) : '-';
+															const anteriorMonto = Number(item?.anterior?.monto_esperado);
+															const nuevoMonto = Number(item?.nuevo?.monto_esperado);
+															const anteriorEstatus = item?.anterior?.estatus || '-';
+															const nuevoEstatus = item?.nuevo?.estatus || '-';
+
+															return (
+																<Box
+																	key={item?._id || `${accion}-${idx}`}
+																	sx={{
+																		bgcolor: '#ffffff',
+																		border: '1px solid #e8ebf2',
+																		borderRadius: 2,
+																		borderLeft: '4px solid #d6c7ff',
+																		px: 1.7,
+																		py: 1.2
+																	}}
+																>
+																	<Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+																		<Typography sx={{ fontWeight: 800, color: '#0b2a57' }}>
+																			{actor}{rol ? ` (${rol})` : ''}
+																		</Typography>
+																		<Typography sx={{ color: '#64748b', fontSize: 12 }}>{fechaItem}</Typography>
+																	</Box>
+																	<Typography sx={{ mt: 0.5, color: '#334155', fontSize: 13 }}>
+																		{String(item?.nota || '').trim()}
+																	</Typography>
+																	<Box sx={{ mt: 0.75, display: 'flex', gap: 0.7, flexWrap: 'wrap', alignItems: 'center' }}>
+																		<Chip
+																			size="small"
+																			label={`Acción: ${accion}`}
+																			sx={{ bgcolor: '#eef2ff', color: '#3730a3', fontWeight: 700 }}
+																		/>
+																		{Number.isFinite(anteriorMonto) && Number.isFinite(nuevoMonto) && (
+																			<Chip
+																				size="small"
+																				label={`Monto: $${formatMoney(anteriorMonto)} - $${formatMoney(nuevoMonto)}`}
+																				sx={{ bgcolor: '#ecfeff', color: '#0f766e', fontWeight: 700 }}
+																			/>
+																		)}
+																		{(anteriorEstatus || nuevoEstatus) && (
+																			<Chip
+																				size="small"
+																				label={`Estatus: ${anteriorEstatus} - ${nuevoEstatus}`}
+																				sx={{ bgcolor: '#f1f5f9', color: '#334155', fontWeight: 700 }}
+																			/>
+																		)}
+																	</Box>
+																</Box>
+															);
+														})}
+													</Box>
+												</Box>
+											)}
 										</Box>
-									</Box>
-								)}
+									</AccordionDetails>
+								</Accordion>
 							</Box>
 						)}
 					</Box>
@@ -3081,7 +3331,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 						|| (mensualidadDetalle?.monto_reingreso !== undefined && mensualidadDetalle?.monto_reingreso !== null)
 						|| (mensualidadDetalle?.monto_mensualidad_reingreso !== undefined && mensualidadDetalle?.monto_mensualidad_reingreso !== null)
 						|| (mensualidadDetalle?.monto_equivalente_bs !== undefined && mensualidadDetalle?.monto_equivalente_bs !== null)) && (
-							<Box
+							<Box role="group" aria-label="Resumen de pagos"
 								sx={{
 									mt: 2,
 									bgcolor: '#ffffff',
@@ -3091,7 +3341,8 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 								}}
 							>
 								<Typography sx={{ fontSize: 11, letterSpacing: '0.16em', textTransform: 'uppercase', color: '#4b5563', fontWeight: 800, mb: 1.2 }}>
-									Resumen de pagos
+									{Number(mensualidadDetalle?.monto_inscripcion) > 0 ? 'Desglose de inscripción y mensualidad'
+										: Number(mensualidadDetalle?.monto_reingreso) > 0 ? 'Desglose de reingreso y mensualidad' : 'Resumen de pagos'}
 								</Typography>
 								<Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1.2 }}>
 									{mensualidadDetalle?.monto_inscripcion !== undefined && mensualidadDetalle?.monto_inscripcion !== null && (
@@ -3104,13 +3355,14 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 											</Typography>
 										</Box>
 									)}
-									{mensualidadDetalle?.monto_primera_mensualidad !== undefined && mensualidadDetalle?.monto_primera_mensualidad !== null && (
+									{((mensualidadDetalle?.monto_primera_mensualidad !== undefined && mensualidadDetalle?.monto_primera_mensualidad !== null)
+										|| Number(mensualidadDetalle?.monto_inscripcion) > 0) && (
 										<Box>
 											<Typography sx={{ fontSize: 11, letterSpacing: '0.14em', textTransform: 'uppercase', color: '#6b7280', fontWeight: 800 }}>
 												Monto de primera mensualidad
 											</Typography>
 											<Typography sx={{ mt: 0.35, color: '#0b2a57', fontWeight: 900 }}>
-												{`${simboloMonedaCobro}${formatMoney(mensualidadDetalle?.monto_primera_mensualidad)} ${monedaCobro}`}
+												{formatMontoMensualRegistrado(mensualidadDetalle?.monto_primera_mensualidad)}
 											</Typography>
 										</Box>
 									)}
@@ -3124,13 +3376,14 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 											</Typography>
 										</Box>
 									)}
-									{mensualidadDetalle?.monto_mensualidad_reingreso !== undefined && mensualidadDetalle?.monto_mensualidad_reingreso !== null && (
+									{((mensualidadDetalle?.monto_mensualidad_reingreso !== undefined && mensualidadDetalle?.monto_mensualidad_reingreso !== null)
+										|| Number(mensualidadDetalle?.monto_reingreso) > 0) && (
 										<Box>
 											<Typography sx={{ fontSize: 11, letterSpacing: '0.14em', textTransform: 'uppercase', color: '#6b7280', fontWeight: 800 }}>
 												Monto de mensualidad de reingreso
 											</Typography>
 											<Typography sx={{ mt: 0.35, color: '#0b2a57', fontWeight: 900 }}>
-												{`${simboloMonedaCobro}${formatMoney(mensualidadDetalle?.monto_mensualidad_reingreso)} ${monedaCobro}`}
+												{formatMontoMensualRegistrado(mensualidadDetalle?.monto_mensualidad_reingreso)}
 											</Typography>
 										</Box>
 									)}
@@ -3171,7 +3424,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 											px: 1.7,
 											py: 1.2,
 											display: 'grid',
-											gridTemplateColumns: { xs: '1fr', md: '1.05fr 1.15fr 0.85fr 0.85fr 1fr minmax(140px, 0.8fr) auto' },
+											gridTemplateColumns: { xs: '1fr', md: '1.05fr 1.15fr 0.85fr 0.85fr 1fr minmax(140px, 0.8fr) 136px' },
 											alignItems: 'center',
 											gap: 1.3
 										}}
@@ -3179,6 +3432,11 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 										<Box>
 											<Typography sx={{ fontSize: 11, letterSpacing: '0.14em', textTransform: 'uppercase', color: '#6b7280', fontWeight: 800 }}>Pago #{idx + 1}</Typography>
 											<Typography sx={{ fontWeight: 800, color: '#0b2a57', mt: 0.25 }}>{pago.metodo_pago || '-'}</Typography>
+											{pago.estado_verificacion && (
+												<Chip size="small" sx={{ mt: 0.5 }} color={pago.estado_verificacion === 'pendiente' ? 'warning' : 'success'}
+													label={{ pendiente: 'Pendiente de verificación', conciliado: 'Conciliado',
+														confirmado_manual: 'Confirmado manualmente', historico: 'Histórico' }[pago.estado_verificacion]} />
+											)}
 										</Box>
 										<Box>
 											<Typography sx={{ fontSize: 11, letterSpacing: '0.14em', textTransform: 'uppercase', color: '#6b7280', fontWeight: 800 }}>Monto</Typography>
@@ -3260,15 +3518,27 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 											)}
 										</Box>
 										<Box sx={{ display: 'flex', gap: 0.6, flexWrap: 'nowrap', justifyContent: { xs: 'flex-start', md: 'flex-end' }, alignItems: 'center', height: '100%' }}>
+											{hasPermission('mensualidades.manage') && pago.estado_verificacion === 'pendiente' && !pago.id_pago_agrupado && (
+												<Tooltip title="Confirmar pago">
+													<span><IconButton size="small" aria-label={`Confirmar pago #${idx + 1}`}
+														disabled={confirmandoMensualidad || confirmandoPagoIndividual || corrigiendoRecargo || editandoUltimoPagoInline}
+														onClick={() => { setErrorConfirmacionIndividual(null); setPagoAConfirmar(pago); }}
+														sx={{ bgcolor: '#e4f6e8', color: '#15803d', '&:hover': { bgcolor: '#cef0d5' } }}>
+														<CheckCircleOutlineRoundedIcon fontSize="small" />
+													</IconButton></span>
+												</Tooltip>
+											)}
 											{pago.comprobante_url && (
 												<IconButton size="small" onClick={() => handleVerComprobante(pago.comprobante_url)} sx={{ bgcolor: '#f3f4f6', '&:hover': { bgcolor: '#e9edf3' } }}>
 													<InsertDriveFileIcon fontSize="small" sx={{ color: '#4b5563' }} />
 												</IconButton>
 											)}
-											<IconButton size="small" onClick={() => handleEditarPago(pago)} sx={{ bgcolor: '#e0f1fb', '&:hover': { bgcolor: '#d1e9f8' } }}>
-												<EditIcon fontSize="small" sx={{ color: '#0a78b8' }} />
-											</IconButton>
-											{hasPermission('mensualidades.manage') && (!pago.id_pago_agrupado || pagoAgrupadoDetalle?.estado === 'En revision') && (
+											<Tooltip title="Editar pago">
+												<IconButton size="small" aria-label="Editar pago" onClick={() => handleEditarPago(pago)} sx={{ bgcolor: '#e0f1fb', '&:hover': { bgcolor: '#d1e9f8' } }}>
+													<EditIcon fontSize="small" sx={{ color: '#0a78b8' }} />
+												</IconButton>
+											</Tooltip>
+											{hasPermission('mensualidades.manage') && (!pago.id_pago_agrupado || ['En revision', 'Conciliado'].includes(pagoAgrupadoDetalle?.estado)) && (
 												<Tooltip title={pago.id_pago_agrupado ? 'Eliminar pago para todos los atletas' : 'Eliminar pago'}>
 													<span><IconButton aria-label={pago.id_pago_agrupado ? 'Eliminar grupo desde historial' : 'Eliminar pago desde historial'} size="small" onClick={() => solicitarEliminarPago(pago)} disabled={cargandoGrupoEliminar || !!eliminandoPagoId || confirmandoMensualidad || corrigiendoRecargo} sx={{ bgcolor: '#fdecec', '&:hover': { bgcolor: '#fbdede' } }}>
 														<DeleteOutlineIcon fontSize="small" sx={{ color: '#d32727' }} />
@@ -3293,7 +3563,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 							disabled={editandoUltimoPagoInline}
 							sx={{ bgcolor: '#0e1334', color: '#fff', boxShadow: 'none', '&:hover': { bgcolor: '#0b102b', boxShadow: 'none' }, borderRadius: 999, px: 2.2, fontWeight: 800 }}
 						>
-							{pagoAgrupadoDetalle ? 'Confirmar pago agrupado' : 'Confirmar'}
+							{pagoAgrupadoDetalle ? 'Confirmar pago agrupado' : 'Confirmar mensualidad'}
 						</Button>
 					)}
 				</DialogActions>
@@ -3347,22 +3617,89 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 				</DialogActions>
 			</Dialog>
 			<Dialog
+				open={Boolean(pagoAConfirmar)}
+				onClose={() => !confirmandoPagoIndividual && setPagoAConfirmar(null)}
+				maxWidth="xs"
+				fullWidth
+				aria-labelledby="confirmar-pago-individual-titulo"
+				PaperProps={{ sx: { borderRadius: 3 } }}
+			>
+				<DialogTitle id="confirmar-pago-individual-titulo" sx={{ fontWeight: 800, color: '#0f172a' }}>
+					Confirmar pago individual
+				</DialogTitle>
+				<DialogContent>
+					<Typography sx={{ color: '#334155' }}>
+						¿Deseas confirmar manualmente este pago?
+					</Typography>
+					<Box sx={{ mt: 1.5, p: 1.5, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#f8fafc', overflowWrap: 'anywhere' }}>
+						<Typography variant="body2" sx={{ color: '#475569' }}>
+							<strong>Método:</strong> {pagoAConfirmar?.metodo_pago || '-'}
+						</Typography>
+						<Typography variant="body2" sx={{ color: '#475569', mt: 0.5 }}>
+							<strong>Monto:</strong> {formatMontoConBs(pagoAConfirmar)}
+						</Typography>
+						<Typography variant="body2" sx={{ color: '#475569', mt: 0.5 }}>
+							<strong>Referencia:</strong> {pagoAConfirmar?.referencia || '-'}
+						</Typography>
+					</Box>
+					<Alert severity="warning" sx={{ mt: 1.5 }}>
+						Los demás pagos pendientes no se confirmarán.
+					</Alert>
+					{errorConfirmacionIndividual && (
+						<Alert severity="error" sx={{ mt: 2 }}>
+							{errorConfirmacionIndividual.mensaje}
+							{errorConfirmacionIndividual.pagos.length > 0 && (
+								<Box component="ul" sx={{ pl: 2, mb: 0 }}>
+									{errorConfirmacionIndividual.pagos.map((pago, indice) => (
+										<li key={`${pago.registro_tipo || 'restringido'}-${pago.pago_id || indice}`}>
+											{pago.alumno}{pago.contexto ? ` — ${pago.contexto}` : ''}
+										</li>
+									))}
+								</Box>
+							)}
+						</Alert>
+					)}
+				</DialogContent>
+				<DialogActions sx={{ px: 3, pb: 2 }}>
+					<Button variant="outlined" autoFocus onClick={() => setPagoAConfirmar(null)} disabled={confirmandoPagoIndividual}
+						sx={{ borderColor: '#94a3b8', color: '#475569', '&:hover': { borderColor: '#64748b', bgcolor: '#f8fafc' } }}>
+						Cancelar
+					</Button>
+					<Button variant="contained" onClick={confirmarPagoIndividual} disabled={confirmandoPagoIndividual}
+						sx={{ bgcolor: '#0e1334', color: '#fff', boxShadow: 'none', '&:hover': { bgcolor: '#0b102b', boxShadow: 'none' } }}>
+						{confirmandoPagoIndividual ? 'Confirmando...' : 'Confirmar manualmente'}
+					</Button>
+				</DialogActions>
+			</Dialog>
+			<Dialog
 				open={confirmarPagoOpen}
 				onClose={() => !confirmandoMensualidad && setConfirmarPagoOpen(false)}
 				maxWidth="xs"
 				fullWidth
 			>
 				<DialogTitle sx={{ fontWeight: 800, color: '#0f172a' }}>
-					{pagoAgrupadoDetalle ? 'Confirmar pago agrupado' : 'Confirmar pago'}
+					{pagoAgrupadoDetalle ? 'Confirmar pago agrupado' : 'Confirmar mensualidad'}
 				</DialogTitle>
 				<DialogContent>
+					{conflictoConfirmacion && (
+						<Alert severity="error" sx={{ mb: 2 }}>
+							{conflictoConfirmacion.mensaje}
+							<Box component="ul" sx={{ pl: 2, mb: 0 }}>
+								{conflictoConfirmacion.pagos.map((pago, indice) => (
+									<li key={`${pago.registro_tipo || 'restringido'}-${pago.pago_id || indice}`}>
+										{pago.alumno}{pago.contexto ? ` — ${pago.contexto}` : ''}
+									</li>
+								))}
+							</Box>
+						</Alert>
+					)}
 					{pagoAgrupadoDetalle ? (
 						<Alert severity="warning" sx={{ mt: 0.5 }}>
-							Confirmarás manualmente la transferencia completa de {simboloMonedaCobro}{formatMoney(pagoAgrupadoDetalle.monto_total)}. Las {pagoAgrupadoDetalle.cantidad_atletas} mensualidades vinculadas pasarán juntas a Pagado, aunque la operación no haya coincidido en Conciliación.
+							Confirmarás manualmente la transferencia completa de {simboloMonedaCobro}{formatMoney(pagoAgrupadoDetalle.monto_total)}. Se actualizarán las {pagoAgrupadoDetalle.cantidad_atletas} mensualidades vinculadas; solo pasarán a pagadas si cumplen las condiciones de pago y verificación.
 						</Alert>
 					) : (
 						<Typography sx={{ color: '#334155' }}>
-							¿Estas seguro de confirmar este pago?
+							Se confirmarán manualmente los pagos individuales de esta mensualidad, no solo uno. Esto no registra una conciliación bancaria.
 						</Typography>
 					)}
 				</DialogContent>
@@ -3437,59 +3774,127 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			<Dialog
 				open={modalEditarMensualidadOpen}
 				onClose={cerrarModalEditarMensualidad}
-				maxWidth="xs"
+				maxWidth="md"
 				fullWidth
+				aria-labelledby="editar-mensualidad-titulo"
 			>
-				<DialogTitle sx={{ fontWeight: 800, color: '#0f172a' }}>Editar mensualidad</DialogTitle>
+				<DialogTitle id="editar-mensualidad-titulo" sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2, fontWeight: 800, color: '#0f172a' }}>
+					Editar mensualidad
+					<IconButton aria-label="Cerrar edición de mensualidad" onClick={cerrarModalEditarMensualidad}
+						disabled={guardandoEdicionMensualidad} size="small" sx={{ color: '#6b7280' }}>
+						<CloseIcon fontSize="small" />
+					</IconButton>
+				</DialogTitle>
 				<DialogContent>
 					{mensualidadAEditar && (
-						<Box sx={{ mt: 0.5, p: 1.25, borderRadius: 2, bgcolor: '#f8fafc', border: '1px solid #e2e8f0' }}>
-							<Typography variant="body2"><b>Alumno:</b> {mensualidadAEditar.id_alumno ? `${mensualidadAEditar.id_alumno.nombres || ''} ${mensualidadAEditar.id_alumno.apellidos || ''}`.trim() : '-'}</Typography>
+						<Box sx={{ display: 'flex', flexWrap: 'wrap', columnGap: 3, rowGap: 0.5, mt: 0.5, p: 1.25, borderRadius: 2, bgcolor: '#f8fafc', border: '1px solid #e2e8f0' }}>
+							<Typography variant="body2" sx={{ flex: '1 1 240px', overflowWrap: 'anywhere' }}><b>Alumno:</b> {mensualidadAEditar.id_alumno ? `${mensualidadAEditar.id_alumno.nombres || ''} ${mensualidadAEditar.id_alumno.apellidos || ''}`.trim() : '-'}</Typography>
 							<Typography variant="body2"><b>Mes:</b> {meses[(mensualidadAEditar.mes || 1) - 1] || '-'}</Typography>
 							<Typography variant="body2"><b>Estado actual:</b> {mensualidadAEditar.estatus || '-'}</Typography>
 						</Box>
 					)}
-					<TextField
-						label={`Monto esperado (${monedaCobro})`}
-						type="number"
-						fullWidth
-						margin="normal"
-						value={editarMontoEsperado}
-						onChange={(e) => setEditarMontoEsperado(e.target.value)}
-						inputProps={{ min: 0, step: '0.01' }}
-						helperText="Este ajuste solo modifica la mensualidad seleccionada."
-					/>
-					<TextField
-						select
-						label="Estatus"
-						fullWidth
-						margin="normal"
-						value={editarEstatus}
-						onChange={(e) => setEditarEstatus(e.target.value)}
-					>
-						<MenuItem value="sin_cambio">Sin cambio</MenuItem>
-						<MenuItem value="exonerado">Exonerado</MenuItem>
-					</TextField>
-					<TextField
-						label="Nota del cambio"
-						fullWidth
-						margin="normal"
-						multiline
-						minRows={3}
-						value={editarNota}
-						onChange={(e) => setEditarNota(e.target.value)}
-						helperText="Especifica el motivo del ajuste. Esta nota quedará guardada en la traza de la mensualidad."
-						required
-					/>
-					<Alert severity="info" sx={{ mt: 1 }}>
-						Este cambio solo afecta la mensualidad seleccionada y quedará registrado en el historial con la nota indicada.
-					</Alert>
+					<Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(0, 1.15fr) minmax(0, 1fr)' }, gap: { xs: 2, sm: 3 }, mt: 2 }}>
+						<Box sx={{ minWidth: 0 }}>
+							<TextField
+								label={`Monto base sin recargo (${monedaCobro})`}
+								type="number"
+								fullWidth
+								margin="none"
+								value={editarMontoBase}
+								onChange={(e) => setEditarMontoBase(e.target.value)}
+								inputProps={{ min: 0, step: '0.01', 'aria-describedby': 'edicion-mensualidad-alcance' }}
+								InputProps={{ startAdornment: <InputAdornment position="start">{simboloMonedaCobro}</InputAdornment> }}
+								disabled={exonerarEdicion}
+							/>
+							<Box role="note" aria-label="Alcance del ajuste"
+								sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.25, p: 1.5, mt: 1.25,
+									borderRadius: 2, bgcolor: '#f8fafc', border: '1px solid #e2e8f0',
+									borderLeft: '3px solid', borderLeftColor: exonerarEdicion ? 'warning.main' : 'secondary.main' }}>
+								<InfoOutlinedIcon aria-hidden="true" sx={{ fontSize: 18, mt: 0.25, color: exonerarEdicion ? 'warning.main' : 'secondary.main' }} />
+								<Box>
+									<Typography sx={{ fontSize: 12, fontWeight: 800, color: '#0B0F2A', mb: 0.5 }}>
+										{exonerarEdicion ? 'Exonerar esta cuota' : 'Solo se modifica el monto base'}
+									</Typography>
+									<Typography id="edicion-mensualidad-alcance" sx={{ fontSize: 12, lineHeight: 1.6, color: '#475569' }}>
+										{exonerarEdicion
+											? 'La exoneracion anula el monto base y el recargo de esta cuota. El total final sera cero.'
+											: <>El recargo se conserva y se suma a la base. Para quitarlo, usa <Box component="span" sx={{ fontWeight: 700, color: '#0B0F2A' }}>Retirar recargo</Box> en el detalle de la mensualidad.</>}
+									</Typography>
+								</Box>
+							</Box>
+							<TextField
+								select
+								label="Estatus"
+								fullWidth
+								margin="normal"
+								value={editarEstatus}
+								onChange={(e) => setEditarEstatus(e.target.value)}
+							>
+								<MenuItem value="sin_cambio">Sin cambio</MenuItem>
+								<MenuItem value="exonerado">Exonerado</MenuItem>
+							</TextField>
+							<TextField
+								label="Nota del cambio"
+								fullWidth
+								margin="normal"
+								multiline
+								minRows={2}
+								value={editarNota}
+								onChange={(e) => setEditarNota(e.target.value)}
+								helperText="Indica el motivo. Quedará registrado en la mensualidad."
+								FormHelperTextProps={{ sx: { color: '#6b7280' } }}
+								required
+							/>
+						</Box>
+						<Box sx={{ minWidth: 0 }}>
+							{desgloseEdicion && (
+								<Box role="group" aria-label="Desglose actual" sx={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 1 }}>
+									{[
+										{ etiqueta: 'Base actual', monto: desgloseEdicion.montoSinRecargo },
+										{ etiqueta: 'Recargo actual', monto: desgloseEdicion.recargoAplicado },
+										{ etiqueta: 'Total actual', monto: desgloseEdicion.totalConRecargo }
+									].map(({ etiqueta, monto }) => (
+										<Box key={etiqueta} sx={{ p: 1.25, minWidth: 0, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#f8fafc' }}>
+											<Typography sx={{ fontSize: 11, color: '#64748b', mb: 0.5 }}>{etiqueta}</Typography>
+											<Typography sx={{ fontSize: 15, fontWeight: 800, color: '#0f172a', overflowWrap: 'anywhere' }}>
+												{simboloMonedaCobro}{formatMoney(monto)} {monedaCobro}
+											</Typography>
+										</Box>
+									))}
+								</Box>
+							)}
+							<Box role="group" aria-label="Vista previa al guardar" aria-live="polite" aria-atomic="true"
+								sx={{ mt: 1.5, p: 2, borderRadius: 2, bgcolor: '#f8fafc', border: '1px solid #e2e8f0' }}>
+								<Typography sx={{ fontSize: 12, fontWeight: 800, color: '#0B0F2A', mb: 1 }}>Vista previa al guardar</Typography>
+								{totalEdicion === null ? (
+									<Typography variant="body2">Ingresa un monto base valido para ver el total.</Typography>
+								) : (
+									<>
+										<Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2, mb: 0.75 }}>
+											<Typography variant="body2">Monto base</Typography>
+											<Typography variant="body2" sx={{ fontWeight: 700 }}>{simboloMonedaCobro}{formatMoney(exonerarEdicion ? 0 : montoBaseEdicion)} {monedaCobro}</Typography>
+										</Box>
+										<Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2, mb: 1.25 }}>
+											<Typography variant="body2">Recargo</Typography>
+											<Typography variant="body2" sx={{ fontWeight: 700 }}>{simboloMonedaCobro}{formatMoney(exonerarEdicion ? 0 : recargoEdicion)} {monedaCobro}</Typography>
+										</Box>
+										<Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 2, pt: 1.25, borderTop: '1px solid #e2e8f0' }}>
+											<Typography sx={{ fontWeight: 800, color: '#0B0F2A' }}>Total final</Typography>
+											<Typography sx={{ fontSize: 22, fontWeight: 900, color: '#0B0F2A' }}>{simboloMonedaCobro}{formatMoney(totalEdicion)} {monedaCobro}</Typography>
+										</Box>
+										<Typography sx={{ fontSize: 11, color: '#475569', mt: 0.75 }}>Total de la cuota, antes de descontar pagos registrados.</Typography>
+									</>
+								)}
+							</Box>
+						</Box>
+					</Box>
 				</DialogContent>
 				<DialogActions>
-					<Button onClick={cerrarModalEditarMensualidad} disabled={guardandoEdicionMensualidad}>
+					<Button onClick={cerrarModalEditarMensualidad} disabled={guardandoEdicionMensualidad}
+						sx={{ color: '#64748b' }}>
 						Cancelar
 					</Button>
-					<Button variant="contained" onClick={guardarEdicionMensualidad} disabled={guardandoEdicionMensualidad}>
+					<Button variant="contained" onClick={guardarEdicionMensualidad} disabled={guardandoEdicionMensualidad || !montoBaseEdicionValido || !editarNota.trim()}>
 						{guardandoEdicionMensualidad ? 'Guardando...' : 'Guardar cambios'}
 					</Button>
 				</DialogActions>
@@ -3511,6 +3916,9 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 						{pagoAEliminar?.id_pago_agrupado
 							? 'Se eliminara la transferencia completa para todos los atletas indicados. Se recalcularan sus mensualidades y saldos a favor. No se puede deshacer esta accion.'
 							: '¿Seguro que deseas eliminar este pago? Esta acción recalculará el estado de la mensualidad y no se puede deshacer.'}
+					</Typography>
+					<Typography sx={{ mt: 1.5, color: '#92400e' }}>
+						Si existe un recibo, se anulará. Si el pago estaba conciliado, su movimiento bancario quedará disponible nuevamente.
 					</Typography>
 					{cargandoGrupoEliminar && <Typography role="status" sx={{ mt: 1.5 }}>Cargando pago agrupado...</Typography>}
 					{pagoAEliminar?.grupo && (
@@ -3961,6 +4369,11 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 					</Box>
 				</DialogTitle>
 				<DialogContent sx={{ p: 3, pt: 1.5, bgcolor: '#f8fafc' }}>
+					{pagoEnEdicion?.estado_verificacion && pagoEnEdicion.estado_verificacion !== 'pendiente' && (
+						<Alert severity="warning" sx={{ mb: 2 }}>
+							Cambiar el monto, la fecha o el método devolverá el pago a revisión. Corregir solo la referencia conserva su verificación.
+						</Alert>
+					)}
 					{(pagoInfo?.estatus || '').toLowerCase() === 'abono' && (
 						<Button
 							variant="text"
@@ -4000,6 +4413,12 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 						value={metodoPago}
 						onChange={e => {
 							const nuevoMetodo = normalizeMetodoPago(e.target.value);
+							if (esAdmin && esMetodoPagoAdicional(nuevoMetodo)) {
+								setMonedaMontoPago('DIVISA');
+								if (montoPago.moneda === 'BS' && tasaConversionPagoValida && !cargandoTasaPago && !errorTasaPago) {
+									setMontoPago({ moneda: 'DIVISA', valor: montoPago.valor === '' ? '' : String(montoPagoEnDivisa) });
+								}
+							}
 							setMetodoPago(nuevoMetodo);
 							if (!metodoRequiereReferencia(nuevoMetodo)) setReferencia('');
 							if (nuevoMetodo === 'Efectivo') setTelefonoPago('');
@@ -4016,7 +4435,11 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 						size="small"
 						sx={inputSx}
 						value={fechaPago}
-						onChange={e => setFechaPago(e.target.value)}
+						onChange={e => {
+							setFechaPago(e.target.value);
+							setTasaPagoHistorica(null);
+							setCargandoTasaPago(true);
+						}}
 						InputLabelProps={{ shrink: true }}
 					/>
 					{(esAdmin || pagoInfo?.id_alumno?.habilitar_pago_cuotas || (pagoInfo?.estatus || '').toLowerCase() === 'abono') ? (
@@ -4028,21 +4451,39 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 								margin="normal"
 								size="small"
 								sx={inputSx}
-								value={montoPago}
-								onChange={e => setMontoPago(e.target.value)}
+								value={montoPagoVisible}
+								onChange={e => setMontoPago({ moneda: monedaMontoPago, valor: e.target.value })}
+								InputProps={esAdmin ? {
+									endAdornment: <InputAdornment position="end">
+										<Select variant="standard" disableUnderline value={monedaMontoPago}
+											onChange={e => setMonedaMontoPago(e.target.value)}
+											inputProps={{ 'aria-label': 'Moneda del monto' }}
+											disabled={pagosLoading || guardandoPago || cargandoTasaPago || !tasaConversionPagoValida || !!errorTasaPago}
+											sx={{ borderLeft: '1px solid #e2e8f0', pl: 1.25, fontSize: 13, fontWeight: 800, color: '#0f172a' }}>
+											<MenuItem value="DIVISA">{monedaCobro}</MenuItem>
+											<MenuItem value="BS" disabled={esMetodoPagoAdicional(metodoPago)}>Bs</MenuItem>
+										</Select>
+									</InputAdornment>
+								} : undefined}
 								inputProps={{ min: 0, step: '0.01', max: esAdmin ? undefined : (montoPendiente || undefined) }}
 								helperText={
 									esAdmin
-										? `Pagado: ${formatMoney(pagosPreviosTotal)} | Pendiente: ${formatMoney(montoPendiente)} | Si superas el pendiente, el excedente se guarda como saldo a favor.`
+										? `Pagado: ${formatMoney(pagosPreviosTotal)} ${monedaCobro} | Pendiente: ${formatMoney(montoPendiente)} ${monedaCobro} | Si superas el pendiente, el excedente se aplica a otras deudas; solo el sobrante queda a favor.`
 										: `Pagado: ${formatMoney(pagosPreviosTotal)} | Pendiente: ${formatMoney(montoPendiente)}`
 								}
-								disabled={pagosLoading}
+								disabled={pagosLoading || guardandoPago}
 							/>
+							{esAdmin && requiereTasaPago && errorTasaPago && <Alert severity="error" sx={{ mb: 1 }}>{errorTasaPago}</Alert>}
 							<Typography variant="body2" sx={{ mt: -0.5, mb: 1, color: '#64748b', display: esMetodoPagoAdicional(metodoPago) ? 'none' : 'block' }}>
-								Monto en Bs: {formatMoney((Number(montoPago) || 0) * tasaPagoActiva)} Bs
+								{esAdmin && cargandoTasaPago
+									? 'Consultando tasa del pago...'
+									: esAdmin && errorTasaPago ? 'Equivalente no disponible.'
+										: monedaMontoPago === 'BS'
+											? `Equivalente en ${monedaCobro}: ${formatMoney(montoPagoEnDivisa)} ${monedaCobro}`
+											: `Monto en Bs: ${formatMoney(montoPagoEnBs)} Bs`}
 							</Typography>
 							<Typography variant="caption" sx={{ mt: -0.5, mb: 1, color: '#94a3b8', display: esMetodoPagoAdicional(metodoPago) ? 'none' : 'block' }}>
-								Tasa aplicada: {formatMoney(tasaPagoActiva)} Bs/{monedaCobro}
+								Tasa aplicada: {esAdmin && (cargandoTasaPago || errorTasaPago) ? '-' : formatMoney(tasaPagoActiva)} Bs/{monedaCobro}
 							</Typography>
 						</>
 					) : (
@@ -4078,7 +4519,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 							helperText={errorRef}
 						/>
 					)}
-					{normalizeMetodoPago(metodoPago) !== 'Efectivo' && !esMetodoPagoAdicional(metodoPago) && (
+					{!esAdmin && normalizeMetodoPago(metodoPago) !== 'Efectivo' && !esMetodoPagoAdicional(metodoPago) && (
 						<TextField
 							label="Telefono de pago"
 							fullWidth
@@ -4222,7 +4663,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 					<Button
 						onClick={registrarPago}
 						variant="contained"
-						disabled={pagosLoading || guardandoPago}
+						disabled={pagosLoading || guardandoPago || (esAdmin && requiereTasaPago && (cargandoTasaPago || !tasaConversionPagoValida || !!errorTasaPago || !fechaPago))}
 						sx={{
 							bgcolor: '#ff7a00',
 							'&:hover': { bgcolor: '#f97316' },

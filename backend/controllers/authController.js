@@ -5,6 +5,7 @@ const { getTenantBusinessConnection } = require('../config/tenantBusinessConnect
 const { getTenantModel } = require('../services/tenantModelService');
 const { resolveRequestTenantId } = require('../services/tenantFallbackService');
 const { normalizePermissionList, getDefaultPermissionsByLegacyRole, getSafeRoleSlug } = require('../config/permissions');
+const { registrarOperacion } = require('../services/operacionService');
 
 function normalizeRoleList(rawRoles = [], legacyRole = '') {
   const roles = Array.isArray(rawRoles)
@@ -172,6 +173,12 @@ exports.login = async (req, res) => {
       activeRole: rolPorDefecto,
       tenantId
     });
+
+    await registrarOperacion(req, {
+      tipo: 'inicio_sesion',
+      nombre: 'Inicio de sesion',
+      detalle: 'Inicio de sesion exitoso.'
+    }, { id: user._id, nombre: user.nombre });
 
     const requiereSeleccionRol = roles.length > 1;
 

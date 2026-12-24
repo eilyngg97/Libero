@@ -52,16 +52,21 @@ exports.cargosAgrupables = async (req, res) => {
       { tipo_cobro: 'representante', representante_cobro: representante }
     ],
       saldo_pendiente: { $gt: 0 }, modalidad: { $ne: 'no_aplica' } })
-      .select('campania alumno tipo_cobro representante_cobro nombre_representante atletas_cubiertos nombres apellidos moneda saldo_pendiente __v')
+      .select('campania alumno tipo_cobro representante_cobro nombre_representante atletas_cubiertos nombres apellidos moneda saldo_pendiente permitir_abonos __v')
       .populate('campania', 'nombre descripcion estado publicacion').sort({ _id: 1 }).lean();
-    const reservas = await models.PagoCampania.find({ cargo: { $in: cargos.map((cargo) => cargo._id) }, estado: 'en_revision' }).select('cargo').lean();
+    const reservas = await models.PagoCampania.find({ cargo: { $in: cargos.map((cargo) => cargo._id) }, estado: 'en_revision' }).select('cargo monto_pagado').lean();
     const disponibles = [];
     for (const cargo of cargos) {
       try { await verificarPropiedadCargo(models, req, cargo); disponibles.push(cargo); }
       catch (error) { if (error.status !== 404) throw error; }
     }
-    return res.json({ representante: String(representante), cargos: disponibles.filter((cargo) => cargo.campania?.estado === 'abierta'
-      && cargo.campania.publicacion && !reservas.some((pago) => String(pago.cargo) === String(cargo._id)))
+    return res.json({ representante: String(representante), cargos: disponibles.map((cargo) => {
+      const reservado = reservas.filter((pago) => String(pago.cargo) === String(cargo._id))
+        .reduce((suma, pago) => suma + centimos(pago.monto_pagado), 0);
+      if (reservado > centimos(cargo.saldo_pendiente)) throw fallo(409, 'No se pudo verificar el saldo del cargo.');
+      return { ...cargo, disponible: (centimos(cargo.saldo_pendiente) - reservado) / 100 };
+    }).filter((cargo) => cargo.campania?.estado === 'abierta' && cargo.campania.publicacion
+      && cargo.disponible > 0 && (cargo.permitir_abonos || cargo.disponible === cargo.saldo_pendiente))
       .map((cargo) => ({ ...cargo, campania: { _id: cargo.campania._id, nombre: cargo.campania.nombre, descripcion: cargo.campania.descripcion || '' } })) });
   } catch (error) { return responderError(res, error); }
 };
@@ -115,15 +120,18 @@ exports.registrarAgrupado = async (req, res) => {
         const campania = await aplicarSession(models.CampaniaCobro.findById(cargo.campania), session).lean();
         if (!campania?.publicacion || campania.estado !== 'abierta' || cargo.__v !== item.version || cargo.moneda !== data.moneda
           || cargo.modalidad === 'no_aplica' || !(cargo.saldo_pendiente > 0)) throw fallo(409, 'Un cargo cambio o no admite este pago agrupado.');
-        const reserva = await aplicarSession(models.PagoCampania.findOne({ cargo: cargo._id, estado: 'en_revision' }), session).lean();
-        if (reserva) throw fallo(409, 'Un cargo ya tiene un pago en revision.');
-        cargos.push(cargo);
+        const reservas = await aplicarSession(models.PagoCampania.find({ cargo: cargo._id, estado: 'en_revision' }), session).lean();
+        const disponible = centimos(cargo.saldo_pendiente) - reservas.reduce((suma, pago) => suma + centimos(pago.monto_pagado), 0);
+        if (disponible <= 0 || (!cargo.permitir_abonos && disponible !== centimos(cargo.saldo_pendiente))) {
+          throw fallo(409, 'Un cargo no tiene saldo disponible para este pago agrupado.');
+        }
+        cargos.push({ ...cargo, disponible: disponible / 100 });
       }
-      const total = cargos.reduce((suma, cargo) => suma + centimos(cargo.saldo_pendiente), 0);
+      const total = cargos.reduce((suma, cargo) => suma + centimos(cargo.disponible), 0);
       if (total !== centimos(data.monto_pagado)) throw fallo(409, 'El pago agrupado debe cubrir exactamente los saldos completos seleccionados.');
       for (const id of [...new Set(cargos.map((cargo) => String(cargo.campania)))].sort()) await bloquearCampania(models, id, session);
       const tasas = await validarMetodo(models, data, session, total / 100);
-      const partesBs = data.monto_pagado_bs === null ? cargos.map(() => null) : repartirBs(data.monto_pagado_bs, cargos.map((cargo) => cargo.saldo_pendiente));
+      const partesBs = data.monto_pagado_bs === null ? cargos.map(() => null) : repartirBs(data.monto_pagado_bs, cargos.map((cargo) => cargo.disponible));
       if (req.file && !archivoNuevo) archivoNuevo = await guardarComprobante(req);
       const agrupacion = { id: data.solicitud_id, representante, cargos: cargos.map((cargo) => cargo._id),
         monto_total: data.monto_pagado, monto_total_bs: data.monto_pagado_bs };
@@ -132,10 +140,10 @@ exports.registrarAgrupado = async (req, res) => {
       for (const [indice, cargo] of cargos.entries()) {
         const { version, ...registro } = data;
         const [pago] = await models.PagoCampania.create([{ ...registro, ...tasas, huella, agrupacion, es_principal_grupo: indice === 0,
-          campania: cargo.campania, cargo: cargo._id, alumno: cargo.alumno, monto_pagado: cargo.saldo_pendiente,
+          campania: cargo.campania, cargo: cargo._id, alumno: cargo.alumno, monto_pagado: cargo.disponible,
           monto_pagado_bs: partesBs[indice], comprobante_url: archivoNuevo?.url || '', registrado_por: actor,
           ...(data.estado === 'confirmado' ? { confirmado_por: actor, confirmado_en: new Date() } : {}) }], { session });
-        if (data.estado === 'confirmado') await actualizarCargo(models, cargo, cargo.saldo_pendiente, session);
+        if (data.estado === 'confirmado') await actualizarCargo(models, cargo, cargo.disponible, session);
         else {
           const actualizado = await models.CargoCampania.findOneAndUpdate({ _id: cargo._id, __v: cargo.__v }, { $inc: { __v: 1 } }, { new: true, session }).lean();
           if (!actualizado) throw fallo(409, 'El cargo cambio durante el pago agrupado.');

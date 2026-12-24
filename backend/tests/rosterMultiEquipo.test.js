@@ -17,6 +17,87 @@ jest.mock('../services/operacionService', () => ({
 const rosterController = require('../controllers/rosterController');
 const Roster = require('../models/Roster');
 const PDFDocument = require('pdfkit');
+const Torneo = require('../models/Torneo');
+const { DEFAULT_ROSTER_COLUMNS, resolveRosterColumns } = require('../services/rosterColumns');
+
+describe('columnas compartidas por torneo', () => {
+  let torneos;
+  let equipos;
+  const response = () => ({ status: jest.fn().mockReturnThis(), json: jest.fn() });
+  beforeEach(() => {
+    jest.clearAllMocks();
+    torneos = [0, 1].map(() => ({ _id: new mongoose.Types.ObjectId(), nombre: 'Torneo QA' }));
+    equipos = [torneos[0], torneos[0], torneos[1]].map(torneo => ({ _id: new mongoose.Types.ObjectId(), torneo: torneo._id, jugadores: [] }));
+    models.Roster = { findById: jest.fn(id => {
+      const roster = equipos.find(item => String(item._id) === String(id));
+      return { select: () => ({ lean: async () => roster }), populate: () => ({ lean: async () => roster }) };
+    }) };
+    models.Torneo = {
+      find: jest.fn(filter => ({ select: () => ({ lean: async () => torneos.filter(torneo => filter._id.$in.includes(String(torneo._id))) }) })),
+      findById: jest.fn(id => ({ select: () => ({ lean: async () => torneos.find(torneo => String(torneo._id) === String(id)) }) })),
+      findOneAndUpdate: jest.fn(async (filter, update) => {
+        const torneo = torneos.find(item => String(item._id) === String(filter._id));
+        const expected = filter.version_columnas_roster ?? 0;
+        if ((torneo.version_columnas_roster ?? 0) !== expected) return null;
+        Object.assign(torneo, update.$set, { version_columnas_roster: expected + 1 });
+        return torneo;
+      })
+    };
+    models.TenantConfig = { findOne: jest.fn(() => ({ select: () => ({ lean: async () => null }) })) };
+  });
+
+  test('guarda en el torneo y todos sus equipos lo leen, sin afectar a otro torneo', async () => {
+    const saved = response();
+    await rosterController.actualizarColumnasTorneo({
+      params: { id: String(equipos[0]._id) },
+      body: { visibles: ['foto', 'nombres', 'cedula'], version: 0, torneo: String(torneos[1]._id) }
+    }, saved);
+    expect(saved.status).not.toHaveBeenCalled();
+    expect(models.Torneo.findOneAndUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: torneos[0]._id }),
+      { $set: { columnas_roster: ['foto', 'nombres', 'cedula'] }, $inc: { version_columnas_roster: 1 } },
+      { new: true, runValidators: true }
+    );
+    for (const [index, equipo] of equipos.entries()) {
+      const res = response();
+      await rosterController.obtenerDocumentoRoster({ params: { id: String(equipo._id) } }, res);
+      expect(res.status).not.toHaveBeenCalled();
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+        columnas_torneo: expect.objectContaining({ visibles: index === 2 ? DEFAULT_ROSTER_COLUMNS : ['foto', 'nombres', 'cedula'], version: index === 2 ? 0 : 1 })
+      }));
+    }
+    expect(torneos[1].columnas_roster).toBeUndefined();
+  });
+
+  test('rechaza una version atrasada de otro equipo sin sobrescribir el torneo', async () => {
+    torneos[0].version_columnas_roster = 2;
+    torneos[0].columnas_roster = ['nombres', 'foto'];
+    const res = response();
+    await rosterController.actualizarColumnasTorneo({
+      params: { id: String(equipos[1]._id) }, body: { visibles: ['foto'], version: 1 }
+    }, res);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(torneos[0].columnas_roster).toEqual(['nombres', 'foto']);
+  });
+
+  test.each([
+    [[], 0], [['foto', 'foto'], 0], [['inexistente'], 0], [['foto'], -1], [['foto'], undefined]
+  ])('rechaza configuraciones invalidas %j, version %s', async (visibles, version) => {
+    const res = response();
+    await rosterController.actualizarColumnasTorneo({ params: { id: String(equipos[0]._id) }, body: { visibles, version } }, res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(models.Torneo.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  test('el schema valida las columnas y redistribuye todo el ancho sin alterar el formato antiguo', async () => {
+    await expect(new Torneo({ nombre: 'Antiguo' }).validate()).resolves.toBeUndefined();
+    await expect(new Torneo({ nombre: 'Invalido', columnas_roster: ['foto', 'foto'] }).validate()).rejects.toThrow(/columna/);
+    const columns = resolveRosterColumns({ columnas_roster: ['foto', 'nombres'] });
+    expect(columns.map(column => column.key)).toEqual(['foto', 'nombres']);
+    expect(columns.reduce((sum, column) => sum + column.width, 0)).toBeCloseTo(100);
+    expect(resolveRosterColumns({}).map(column => column.key)).toEqual(DEFAULT_ROSTER_COLUMNS);
+  });
+});
 
 test('el documento incluye el estado de las atletas inactivas sin excluirlas', async () => {
   const rosterId = new mongoose.Types.ObjectId();
@@ -369,6 +450,39 @@ describe('estudiantes elegibles con inactivos del roster', () => {
       expect(separacion[1]).toContain('mso-line-height-rule:exactly');
       expect(html).toContain('Asistente tecnico QA, Segundo asistente QA');
       if (entrenador) expect(html).toContain(entrenador);
+    });
+
+    test('DOC y PDF respetan las mismas columnas y orden del torneo sin incluir las ocultas', async () => {
+      torneo.columnas_roster = ['foto', 'nombres', 'franela'];
+      roster.jugadores = alumnos.slice(0, 2).map(item => item._id);
+      roster.jugadores_datos = [
+        { alumno: alumnos[0]._id, numero_franela: '2' },
+        { alumno: alumnos[1]._id, numero_franela: '1' }
+      ];
+      const text = jest.spyOn(PDFDocument.prototype, 'text');
+      try {
+        const pdf = response();
+        let terminar;
+        const enviado = new Promise(resolve => { terminar = resolve; });
+        pdf.send.mockImplementation(terminar);
+        await rosterController.exportarRosterPdf(requestFor(), pdf);
+        expect(pdf.status).not.toHaveBeenCalled();
+        await enviado;
+        const headerLabels = ['Foto', 'Nombres y Apellidos de la Atleta', 'Número\nfranela'];
+        expect(text.mock.calls.map(([value]) => value).filter(value => headerLabels.includes(value))).toEqual(headerLabels);
+        expect(text.mock.calls.some(([value]) => value === 'Cédula' || value === 'Club de procedencia y fecha de cambio o préstamo')).toBe(false);
+        const doc = response();
+        await rosterController.exportarRosterDoc(requestFor(), doc);
+        expect(doc.status).not.toHaveBeenCalled();
+        const html = String(doc.send.mock.calls[0][0]);
+        const headers = [...html.matchAll(/<th style="width:[^"]+">([\s\S]*?)<\/th>/g)].map(match => match[1].replace(/<br \/>/g, '\n'));
+        expect(headers).toEqual(headerLabels);
+        const body = html.match(/<tbody>([\s\S]*?)<\/tbody>/)[1];
+        expect(body.match(/<td /g)).toHaveLength(6);
+        expect(body).toMatch(/<tr><td class="photo-cell"><\/td><td class="name">Maria QA<\/td><td class="center">1<\/td><\/tr>/);
+      } finally {
+        text.mockRestore();
+      }
     });
 
     test('el PDF y DOC usan los numeros del roster y no los numeros habituales', async () => {

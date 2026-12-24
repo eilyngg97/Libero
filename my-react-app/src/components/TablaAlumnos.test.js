@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import TablaAlumnos from './TablaAlumnos';
 
@@ -82,4 +82,59 @@ test('ofrece orden en todas las columnas de datos y compara categorias en orden 
   expect(screen.getAllByRole('button', { name: /^Ordenar por/ })).toHaveLength(6);
   fireEvent.click(screen.getByRole('button', { name: /Ordenar por categor.* ascendente/ }));
   expect(nombresVisibles()).toEqual(['Berta Prueba', 'Diego Prueba', 'Fabio Prueba', 'Ana Prueba', 'Carla Prueba']);
+});
+
+function prepararSaldoReingreso(credito, deudaAnterior = 0, error = false) {
+  const alumno = { _id: 'alumno-0', nombres: 'Ana', apellidos: 'Prueba', activo: false, dado_de_baja: true,
+    tipo_mensualidad: 'monto_personalizado', monto_personalizado_valor: 18, saldo_a_favor_mensualidades: credito,
+    solvencia_mensualidades: 'solvente' };
+  const anterior = new Date();
+  anterior.setMonth(anterior.getMonth() - 1, 1);
+  global.fetch = jest.fn(async (url, opciones) => {
+    if (url.includes('/api/mensualidades')) return { ok: !error, json: async () => error
+      ? { error: 'No se pudo consultar el credito' }
+      : [{ _id: 'anterior', mes: anterior.getMonth() + 1, anio: anterior.getFullYear(),
+        estatus: 'Pagado', saldo_a_favor_disponible: credito, credito_a_aplicar: deudaAnterior }] };
+    if (opciones?.method === 'PATCH') return { ok: true, json: async () => ({
+      alumno: { ...alumno, activo: true, dado_de_baja: false, saldo_a_favor_mensualidades: 0 }
+    }) };
+    return { ok: true, json: async () => [alumno] };
+  });
+}
+
+test.each([[6, 0, 6, 18], [50, 0, 24, 0], [12, 8, 4, 20]])(
+  'reingreso muestra credito y saldo neto sin contarlo como nuevo pago (%s, deuda previa=%s)',
+  async (credito, deuda, aplicado, pendiente) => {
+    prepararSaldoReingreso(credito, deuda);
+    await renderAlumnos();
+    fireEvent.click(screen.getByRole('button', { name: 'reingresar con cobro' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Registrar reingreso' })).toBeEnabled());
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Monto de reingreso (USD)' }), { target: { value: '6' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Primera mensualidad (USD)' }), { target: { value: '18' } });
+    expect(screen.getByText('Saldo a favor a aplicar USD').nextElementSibling).toHaveTextContent(`$${aplicado.toFixed(2)}`);
+    expect(screen.getByText('Saldo USD').nextElementSibling).toHaveTextContent(`$${pendiente.toFixed(2)}`);
+    expect(screen.getByText('Pagado USD').nextElementSibling).toHaveTextContent('$0.00');
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar reingreso' }));
+    await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/alumnos/alumno-0/reactivar'), expect.objectContaining({ method: 'PATCH' })
+    ));
+    const [, peticion] = global.fetch.mock.calls.find(([, opciones]) => opciones?.method === 'PATCH');
+    expect(peticion.body.get('monto_pagado')).toBe('');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'reingresar con cobro' })).not.toBeInTheDocument());
+    const tarjeta = await screen.findByRole('status', { name: 'Reingreso registrado' });
+    expect(tarjeta.closest('.MuiSnackbar-anchorOriginTopRight')).not.toBeNull();
+    expect(within(tarjeta).getByText(/Debes reasignar el nro de franela/)).toBeInTheDocument();
+    fireEvent.click(within(tarjeta).getByRole('button', { name: 'Cerrar notificacion' }));
+    await waitFor(() => expect(screen.queryByRole('status', { name: 'Reingreso registrado' })).not.toBeInTheDocument());
+    expect(screen.getByText('Ana Prueba', { exact: true })).toBeInTheDocument();
+  }
+);
+
+test('no permite reingresar si falla la consulta del saldo a favor', async () => {
+  prepararSaldoReingreso(6, 0, true);
+  await renderAlumnos();
+  fireEvent.click(screen.getByRole('button', { name: 'reingresar con cobro' }));
+  expect(await screen.findByText('No se pudo consultar el credito')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Registrar reingreso' })).toBeDisabled();
+  expect(screen.getByText('Saldo USD').nextElementSibling).toHaveTextContent('Sin consultar');
 });

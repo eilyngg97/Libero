@@ -1,4 +1,10 @@
+process.env.JWT_SECRET_CURRENT = 'qa-grupos-conciliacion-secret';
 jest.mock('../config/tenantBusinessConnection', () => ({ getTenantBusinessConnection: jest.fn().mockResolvedValue({}) }));
+jest.mock('../services/conciliacionHistorial', () => ({
+  pagosConfirmados: jest.fn().mockResolvedValue([]),
+  serializarConfirmacion: jest.fn().mockResolvedValue(undefined),
+  verificarConfirmacionManual: jest.fn().mockResolvedValue(undefined)
+}));
 jest.mock('../services/tenantModelService', () => ({ getTenantModel: jest.fn() }));
 jest.mock('../models/PagoDetalle', () => ({}));
 jest.mock('../models/Mensualidad', () => ({}));
@@ -22,6 +28,7 @@ const conciliacion = require('../controllers/conciliacionController');
 const { ejecutarConTransaccion } = require('../services/financeTransaction');
 const { obtenerTasaPagoPorFecha } = require('../services/paymentExchangeRate');
 const ownership = require('../middleware/ownership');
+const { identificarMovimiento, revisionRegistro, crearPrueba } = require('../services/conciliacionMovimiento');
 
 const copiar = (value) => JSON.parse(JSON.stringify(value));
 const fechaOriginal = '2026-10-06T12:00:00.000Z';
@@ -80,7 +87,7 @@ beforeEach(() => {
       m2: { _id: 'm2', id_alumno: alumno('a2'), monto_esperado: 14, estatus: 'En revision', saldo_a_favor_generado: 0, updatedAt: fechaOriginal }
     },
     Alumno: { a1: alumno('a1'), a2: alumno('a2') },
-    Representante: {}, TenantConfig: {}, UniformePedido: {}
+    Representante: {}, TenantConfig: {}, UniformePedido: {}, PagoCampania: {}, MovimientoConciliado: {}
   };
   models = Object.fromEntries(Object.keys(datos).map((nombre) => [nombre, {
     findById: jest.fn((id) => consulta(nombre, (store) => store[id])),
@@ -115,6 +122,13 @@ beforeEach(() => {
     };
     return session;
   }), db: { admin: () => ({ command: jest.fn().mockResolvedValue({ setName: 'test' }) }) } };
+  models.MovimientoConciliado.init = jest.fn().mockResolvedValue(undefined);
+  models.MovimientoConciliado.find = jest.fn((filter) => consulta('MovimientoConciliado', (store) =>
+    Object.values(store).filter((value) => filter.$or
+      ? filter.$or.some((condicion) => Object.entries(condicion).some(([key, esperado]) =>
+        esperado.$in.some((id) => (Array.isArray(value[key]) ? value[key] : [value[key]]).includes(id))))
+      : Object.entries(filter).every(([key, esperado]) => esperado?.$in
+        ? esperado.$in.includes(value[key]) : value[key] === esperado))));
   getTenantModel.mockImplementation((connection, nombre) => models[nombre]);
 });
 
@@ -201,7 +215,8 @@ test.each([
       populate: jest.fn().mockResolvedValue(detalles)
     }) }));
   const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-  await conciliacion.previsualizarConciliacion({ tenantId: 'test', query: { tipo_conciliacion: 'mensualidades' },
+  await conciliacion.previsualizarConciliacion({ tenantId: 'test', user: { id: 'admin', rol: 'admin' },
+    query: { tipo_conciliacion: 'mensualidades', banco: '0102' },
     file: { originalname: 'estado.txt', buffer: Buffer.from(`Referencia;Monto;Fecha\n${referencia};${monto};${categoria === 'sin_coincidencia_sistema' ? '01/01/2025' : '06/10/2026'}`) }
   }, res);
   expect(res.status).not.toHaveBeenCalled();
@@ -235,7 +250,8 @@ test.each([
       populate: jest.fn().mockResolvedValue(opcion.incompleto ? detalles.slice(0, 1) : detalles)
     }) }));
   const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-  await conciliacion.previsualizarConciliacion({ tenantId: 'test', query: { tipo_conciliacion: 'mensualidades' },
+  await conciliacion.previsualizarConciliacion({ tenantId: 'test', user: { id: 'admin', rol: 'admin' },
+    query: { tipo_conciliacion: 'mensualidades', banco: '0102' },
     file: { originalname: 'estado.txt', buffer: Buffer.from('Referencia;Monto;Fecha\n111111;17897.75;06/10/2026') }
   }, res);
   expect(res.status).not.toHaveBeenCalled();
@@ -254,7 +270,7 @@ test('elimina el grupo completo y recalcula ambas atletas conservando pagos ajen
   expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ mensualidades_actualizadas: 2 }));
   expect(datos.PagoAgrupado).toEqual({});
   expect(Object.keys(datos.PagoDetalle)).toEqual(['otro']);
-  expect(datos.Mensualidad.m1.estatus).toBe('Abono');
+  expect(datos.Mensualidad.m1.estatus).toBe('En revision');
   expect(datos.Mensualidad.m2.estatus).toBe('Pendiente');
   expect((await eliminarGrupo()).status).toHaveBeenCalledWith(404);
 });
@@ -271,7 +287,7 @@ test('eliminar revierte los excedentes de todas las atletas', async () => {
   expect(datos.Alumno.a2.saldo_a_favor_mensualidades).toBe(0);
 });
 
-test.each(['fallo segunda atleta', 'saldo consumido', 'grupo conciliado', 'version grupo', 'version mensualidad', 'asignacion faltante', 'sin permiso', 'sin transacciones'])('no elimina nada ante %s', async (caso) => {
+test.each(['fallo segunda atleta', 'saldo consumido', 'version grupo', 'version mensualidad', 'asignacion faltante', 'sin permiso', 'sin transacciones'])('no elimina nada ante %s', async (caso) => {
   let body = {};
   let usuario;
   if (caso === 'fallo segunda atleta') falloGuardado = 'm2';
@@ -279,7 +295,6 @@ test.each(['fallo segunda atleta', 'saldo consumido', 'grupo conciliado', 'versi
     datos.Mensualidad.m2.saldo_a_favor_generado = 4;
     datos.Alumno.a2.saldo_a_favor_mensualidades = 0;
   }
-  if (caso === 'grupo conciliado') datos.PagoAgrupado.g1.estado = 'Conciliado';
   if (caso === 'version grupo') body = { version: 'antigua' };
   if (caso === 'version mensualidad') datos.Mensualidad.m2.__v = 1;
   if (caso === 'asignacion faltante') delete datos.PagoDetalle.p2;
@@ -306,6 +321,67 @@ function prepararEdicionSeptiembre() {
     monto_esperado: 20, estatus: 'Pendiente', saldo_a_favor_generado: 0 };
   models.PagoDetalle.db = models.PagoAgrupado.db;
 }
+
+function prepararDeudaBaja() {
+  prepararEdicionSeptiembre();
+  delete datos.PagoDetalle.p1;
+  Object.assign(datos.Alumno.a1, { activo: false, dado_de_baja: true });
+  Object.assign(datos.Mensualidad.m1, { mes: 8, monto_esperado: 18, estatus: 'Insolvente',
+    id_alumno: copiar(datos.Alumno.a1) });
+  Object.assign(datos.Mensualidad.oct, { mes: 9, monto_esperado: 18, estatus: 'Insolvente' });
+}
+
+async function registrarAbonoBaja(monto = 30) {
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+  await controller.registrarPago(solicitud({ id_mensualidad: 'm1', credito_a_aplicar: '0',
+    monto_pagado: monto, monto_pagado_bs: monto * 1000 }), res);
+  return res;
+}
+
+test.each([false, true])('registro administrativo aplica 30 a deudas de 18 y 18 sin reactivar (baja=%s)', async (baja) => {
+  prepararDeudaBaja();
+  datos.Alumno.a1.activo = !baja;
+  datos.Alumno.a1.dado_de_baja = baja;
+  datos.Mensualidad.m1.id_alumno = copiar(datos.Alumno.a1);
+  expect((await registrarAbonoBaja()).status).not.toHaveBeenCalled();
+  expect(datos.Mensualidad.m1).toMatchObject({ estatus: 'Pagado', saldo_a_favor_generado: 12 });
+  expect(datos.Mensualidad.oct).toMatchObject({ monto_esperado: 6, credito_aplicado: 12,
+    estatus: 'Abono', credito_en_revision: 0 });
+  expect(datos.Alumno.a1).toMatchObject({ saldo_a_favor_mensualidades: 0, activo: !baja, dado_de_baja: baja });
+  const pagos = Object.values(datos.PagoDetalle).filter((pago) => pago.id_mensualidad === 'm1');
+  expect(pagos).toHaveLength(1);
+  expect(pagos[0].monto_pagado).toBe(30);
+  expect(Object.values(datos.PagoDetalle).filter((pago) => pago.id_mensualidad === 'oct')).toHaveLength(0);
+});
+
+test.each([[48, 0, 6], [60, 6, 0]])('registro de baja reparte %s entre meses existentes y solo conserva sobrante real', async (monto, saldo, pendiente) => {
+  prepararDeudaBaja();
+  datos.Mensualidad.nov = { ...datos.Mensualidad.oct, _id: 'nov', mes: 10 };
+  expect((await registrarAbonoBaja(monto)).status).not.toHaveBeenCalled();
+  expect(datos.Mensualidad.oct).toMatchObject({ monto_esperado: 0, credito_aplicado: 18, estatus: 'Pagado' });
+  expect(datos.Mensualidad.nov).toMatchObject({ monto_esperado: pendiente, credito_aplicado: 18 - pendiente,
+    estatus: pendiente ? 'Abono' : 'Pagado' });
+  expect(datos.Alumno.a1.saldo_a_favor_mensualidades).toBe(saldo);
+  expect(Object.keys(datos.Mensualidad)).toHaveLength(4);
+});
+
+test('registro de baja respeta abonos previos en el mes siguiente', async () => {
+  prepararDeudaBaja();
+  datos.Mensualidad.oct.estatus = 'Abono';
+  datos.PagoDetalle.abono = { _id: 'abono', id_mensualidad: 'oct', monto_pagado: 10 };
+  expect((await registrarAbonoBaja()).status).not.toHaveBeenCalled();
+  expect(datos.Mensualidad.oct).toMatchObject({ monto_esperado: 10, credito_aplicado: 8, estatus: 'Pagado' });
+  expect(datos.Alumno.a1.saldo_a_favor_mensualidades).toBe(4);
+  expect(datos.PagoDetalle.abono.monto_pagado).toBe(10);
+});
+
+test('fallo aplicando excedente de baja revierte el pago y todas las mensualidades', async () => {
+  prepararDeudaBaja();
+  falloGuardado = 'oct';
+  const originales = copiar(datos);
+  expect((await registrarAbonoBaja()).status).toHaveBeenCalledWith(500);
+  expect(datos).toEqual(originales);
+});
 
 test('editar septiembre aplica el excedente a octubre ya generado sin duplicarlo al repetir', async () => {
   prepararEdicionSeptiembre();
@@ -359,13 +435,13 @@ test('edicion respeta abonos de octubre y no genera excedentes ficticios', async
   expect(datos.Alumno.a1.saldo_a_favor_mensualidades).toBe(2.48);
 });
 
-test('edicion no salta una deuda anterior aunque Mongo entregue octubre primero', async () => {
+test('edicion aplica saldo de septiembre a octubre sin usarlo retroactivamente en agosto', async () => {
   prepararEdicionSeptiembre();
   datos.Mensualidad.ago = { ...datos.Mensualidad.oct, _id: 'ago', mes: 8 };
   expect((await editarSeptiembre()).status).not.toHaveBeenCalled();
-  expect(datos.Mensualidad.oct.monto_esperado).toBe(20);
+  expect(datos.Mensualidad.oct).toMatchObject({ monto_esperado: 15.52, credito_aplicado: 4.48 });
   expect(datos.Mensualidad.ago.monto_esperado).toBe(20);
-  expect(datos.Alumno.a1.saldo_a_favor_mensualidades).toBe(4.48);
+  expect(datos.Alumno.a1.saldo_a_favor_mensualidades).toBe(0);
 });
 
 test('edicion sin transacciones no guarda cambios', async () => {
@@ -376,12 +452,11 @@ test('edicion sin transacciones no guarda cambios', async () => {
   expect(datos).toEqual(originales);
 });
 
-test('reducir un excedente ya consumido no guarda parcialmente el pago', async () => {
+test('reducir un excedente ya consumido revierte el credito aplicado', async () => {
   prepararEdicionSeptiembre();
   await editarSeptiembre();
-  const originales = copiar(datos);
-  expect((await editarSeptiembre(24)).status).toHaveBeenCalledWith(500);
-  expect(datos).toEqual(originales);
+  expect((await editarSeptiembre(24)).status).not.toHaveBeenCalled();
+  expect(datos.Mensualidad.oct).toMatchObject({ monto_esperado: 20, credito_aplicado: 0 });
 });
 
 function prepararOctubreConCredito() {
@@ -406,43 +481,64 @@ async function registrarConCredito(agrupado = false, credito = 1.03) {
   return res;
 }
 
-test.each([false, true])('registrar pago no acepta el usuario directo de atletas de otro representante (agrupado=%s)', async (agrupado) => {
+test('registrar pago agrupado no acepta el usuario directo de atletas de otro representante', async () => {
   prepararOctubreConCredito();
   datos.Representante.r1.usuario = 'otro';
   for (const mensualidad of [datos.Mensualidad.oct1, datos.Mensualidad.oct2]) mensualidad.id_alumno.usuario = 'u1';
   const originales = copiar(datos);
 
-  expect((await registrarConCredito(agrupado)).status).toHaveBeenCalledWith(403);
+  expect((await registrarConCredito(true)).status).toHaveBeenCalledWith(403);
   expect(datos).toEqual(originales);
   expect(models.PagoDetalle.create).not.toHaveBeenCalled();
   expect(models.PagoAgrupado.create).not.toHaveBeenCalled();
 });
 
-test('aplicar credito exige ser representante aunque la atleta este vinculada directamente al usuario', async () => {
+test('el usuario directo registra un pago individual aunque el representante sea otra cuenta', async () => {
   prepararOctubreConCredito();
   datos.Representante.r1.usuario = 'otro';
   datos.Mensualidad.oct1.id_alumno.usuario = 'u1';
-  const originales = copiar(datos);
+  const res = await registrarConCredito();
+  expect(res.status).not.toHaveBeenCalled();
+  expect(Object.values(datos.PagoDetalle).filter((pago) => pago.id_mensualidad === 'oct1')).toHaveLength(1);
+  expect(datos.Alumno.a1.saldo_a_favor_mensualidades).toBe(0);
+});
+
+test('el usuario directo aplica credito a su propia mensualidad', async () => {
+  prepararOctubreConCredito();
+  datos.Representante.r1.usuario = 'otro';
+  datos.Mensualidad.oct1.id_alumno.usuario = 'u1';
+  datos.Alumno.a1.saldo_a_favor_mensualidades = 19;
+  datos.Mensualidad.oct1.id_alumno.saldo_a_favor_mensualidades = 19;
   const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
   await controller.aplicarCreditoSinTransferencia({
-    ...solicitud({ id_mensualidad: 'oct1', credito_a_aplicar: 1.03 }), user: { id: 'u1', rol: 'usuario' }
+    ...solicitud({ id_mensualidad: 'oct1', credito_a_aplicar: 19 }), user: { id: 'u1', rol: 'usuario' }
   }, res);
-  expect(res.status).toHaveBeenCalledWith(403);
-  expect(datos).toEqual(originales);
+  expect(res.status).not.toHaveBeenCalled();
+  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ credito_aplicado: 19, restante: 0 }));
+});
+
+test('el pago individual revalida el usuario directo dentro de la transaccion', async () => {
+  prepararOctubreConCredito();
+  datos.Representante.r1.usuario = 'otro';
+  datos.Mensualidad.oct1.id_alumno.usuario = 'u1';
+  antesDeTransaccion = () => { datos.Mensualidad.oct1.id_alumno.usuario = 'otro'; };
+  expect((await registrarConCredito()).status).toHaveBeenCalledWith(403);
+  expect(models.PagoDetalle.create).not.toHaveBeenCalled();
+  expect(datos.Alumno.a1.saldo_a_favor_mensualidades).toBe(1.03);
 });
 
 test.each([
   ['ensureMensualidadOwnershipFromBody', { body: { id_mensualidad: 'm1' } }],
   ['ensureMensualidadOwnershipFromParam', { params: { id_mensualidad: 'm1' } }],
   ['ensurePagoOwnershipFromParam', { params: { id_pago: 'p1' } }]
-])('%s no autoriza pagos por usuario directo de la atleta', async (metodo, datosReq) => {
+])('%s autoriza al usuario directo de la atleta', async (metodo, datosReq) => {
   datos.Representante.r1 = { _id: 'r1', usuario: 'otro' };
   datos.Mensualidad.m1.id_alumno.usuario = 'u1';
   const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
   const next = jest.fn();
   await ownership[metodo]()({ ...datosReq, user: { id: 'u1', rol: 'usuario' } }, res, next);
-  expect(res.status).toHaveBeenCalledWith(403);
-  expect(next).not.toHaveBeenCalled();
+  expect(res.status).not.toHaveBeenCalled();
+  expect(next).toHaveBeenCalledTimes(1);
 });
 
 test.each(['sin representante', 'representante inexistente', 'representante sin usuario', 'usuario sin id'])(
@@ -946,7 +1042,7 @@ test.each([
   expect(datos).toEqual(originales);
 });
 
-test.each(['Conciliado', 'Rechazado', 'Anulado'])('no modifica un grupo %s', async (estado) => {
+test.each(['Rechazado', 'Anulado'])('no modifica un grupo %s', async (estado) => {
   datos.PagoAgrupado.g1.estado = estado;
   const originales = copiar(datos);
   expect((await editar()).status).toHaveBeenCalledWith(409);
@@ -1027,7 +1123,21 @@ test('una segunda edicion con la version anterior no sobrescribe la primera', as
 
 async function confirmar(pagoIds = ['g1']) {
   const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-  await conciliacion.confirmarMatchTotal({ ...solicitud(), body: { pago_ids: pagoIds, tipo_conciliacion: 'mensualidades' } }, res);
+  const pruebas = pagoIds.map((id, index) => {
+    const grupo = datos.PagoAgrupado[id];
+    const pago = grupo || datos.PagoDetalle[id];
+    const fechaSistema = pago.fecha_pago ? new Date(pago.fecha_pago).toISOString().slice(0, 10) : null;
+    const monto = grupo ? pago.monto_total_bs : (pago.monto_pagado_bs ?? null);
+    const movimiento = { referencia: String(111111 + index), fecha: '2026-10-06', monto_bs: monto > 0 ? monto : 1 };
+    const prueba = crearPrueba({ tenant: 'test', actor: 'admin', tipo: 'mensualidades', pagoId: id,
+      banco: '0102', movimiento, huella: identificarMovimiento(movimiento), fechaSistema,
+      revision: revisionRegistro({ id, referencia: pago.referencia, fecha: fechaSistema, monto,
+        telefono: pago.telefono_pago, cedula: pago.cedula_titular, actualizado: pago.updatedAt }) });
+    return { pago_id: id, prueba };
+  });
+  await conciliacion.confirmarMatchTotal({ ...solicitud(), body: {
+    pago_ids: pagoIds, tipo_conciliacion: 'mensualidades', pruebas
+  } }, res);
   return res;
 }
 

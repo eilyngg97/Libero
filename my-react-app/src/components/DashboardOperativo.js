@@ -10,6 +10,7 @@ import LocationCityIcon from '@mui/icons-material/LocationCity';
 import Avatar from '@mui/material/Avatar';
 import Pagination from '@mui/material/Pagination';
 import { mediaUrl } from '../utils/mediaUrl';
+import WrappedDashboardCard from './apex/WrappedDashboardCard';
 
 function DashboardOperativo() {
   const apiBase = process.env.REACT_APP_API_URL || '';
@@ -124,22 +125,11 @@ function DashboardOperativo() {
         const data = await res.json();
         if (res.ok && Array.isArray(data)) {
           const cumpleOrdenados = data.slice().sort((a, b) => {
-            if (!a.fecha_nacimiento || !b.fecha_nacimiento) return 0;
-            const getDiaMes = (fecha) => {
-              const d = new Date(fecha);
-              const parts = new Intl.DateTimeFormat('es-VE', {
-                day: '2-digit',
-                month: '2-digit',
-                timeZone: 'America/Caracas'
-              }).formatToParts(d);
-              const dia = parseInt(parts.find((p) => p.type === 'day').value, 10);
-              const mes = parseInt(parts.find((p) => p.type === 'month').value, 10);
-              return { dia, mes };
-            };
-            const aDM = getDiaMes(a.fecha_nacimiento);
-            const bDM = getDiaMes(b.fecha_nacimiento);
-            if (aDM.mes !== bDM.mes) return aDM.mes - bDM.mes;
-            return aDM.dia - bDM.dia;
+            const fechaA = String(a.fecha_nacimiento || '').slice(5, 10);
+            const fechaB = String(b.fecha_nacimiento || '').slice(5, 10);
+            if (!fechaA) return fechaB ? 1 : 0;
+            if (!fechaB) return -1;
+            return fechaA.localeCompare(fechaB);
           });
           setCumpleaneros(cumpleOrdenados);
         } else {
@@ -319,6 +309,7 @@ function DashboardOperativo() {
         </div>
 
         <div className="dashboard-right">
+          <WrappedDashboardCard />
           <div className="dashboard-card cumple-card">
             <div style={{ marginTop: 2 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginBottom: 12 }}>

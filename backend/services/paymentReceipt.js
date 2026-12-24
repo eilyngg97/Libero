@@ -35,6 +35,7 @@ function construirDesglose(mensualidad, pagos) {
     concepto: inscripcion > 0 ? `${lineas[0].concepto} + Mensualidad ${mes}` : `Mensualidad ${mes}`,
     lineas,
     total,
+    monto_cuota: esperado,
     total_bs: pagosRegistrados.some((pago) => Number(pago.monto_pagado_bs) > 0)
       ? money(pagosRegistrados.reduce((sum, pago) => sum + Number(pago.monto_pagado_bs || 0), 0)) : null,
     pagos: pagosRegistrados.map((pago) => ({
@@ -50,7 +51,7 @@ function presentarImportesRecibo(datos) {
     || datos.lineas.some((linea) => !Number.isFinite(Number(linea.monto)))) {
     throw Object.assign(new Error('El desglose del recibo esta incompleto.'), { status: 422 });
   }
-  const { total, total_bs, moneda, lineas, pagos, ...identidad } = datos;
+  const { total, total_bs, moneda, lineas, pagos, monto_cuota, ...identidad } = datos;
   const totalesPorMoneda = new Map();
   const pagosPresentados = pagos.map((pago) => {
     const metodo = String(pago.metodo || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
@@ -94,7 +95,35 @@ function presentarImportesRecibo(datos) {
       ultima.monto = (Math.round(ultima.monto * 100) + Math.round(item.monto * 100) - suma) / 100;
     });
   }
-  return { ...identidad, totales, lineas: lineasPresentadas, pagos: pagosPresentados };
+  let montoAPagar;
+  if (monto_cuota != null) {
+    const cuota = Number(monto_cuota);
+    if (!Number.isFinite(cuota) || cuota < 0) {
+      throw Object.assign(new Error('El monto de la cuota del recibo no es valido.'), { status: 422 });
+    }
+    const tieneDiferencia = Math.round(base * 100) !== Math.round(cuota * 100);
+    const indice = lineas.length - (tieneDiferencia ? 1 : 0);
+    const subtotalCentavos = lineas.slice(0, indice).reduce((sum, linea) => sum + Math.round(Number(linea.monto) * 100), 0);
+    if (indice < 0 || subtotalCentavos !== Math.round(cuota * 100)) {
+      throw Object.assign(new Error('El monto de la cuota no coincide con el desglose del recibo.'), { status: 422 });
+    }
+    const importes = totales.map((item, index) => {
+      const centavos = base > 0 ? Math.round(cuota * item.monto / base * 100) : 0;
+      if (base > 0 && tieneDiferencia && indice > 0) {
+        const subtotal = lineasPresentadas.slice(0, indice)
+          .reduce((sum, linea) => sum + Math.round(linea.importes[index].monto * 100), 0);
+        const ajuste = centavos - subtotal;
+        const anterior = lineasPresentadas[indice - 1].importes[index];
+        const diferencia = lineasPresentadas[indice].importes[index];
+        anterior.monto = (Math.round(anterior.monto * 100) + ajuste) / 100;
+        diferencia.monto = (Math.round(diferencia.monto * 100) - ajuste) / 100;
+      }
+      return { moneda: item.moneda, monto: centavos / 100 };
+    });
+    montoAPagar = { indice, importes };
+  }
+  return { ...identidad, totales, lineas: lineasPresentadas, pagos: pagosPresentados,
+    ...(montoAPagar ? { monto_a_pagar: montoAPagar } : {}) };
 }
 
 async function prepararRecibo(mensualidad, session) {

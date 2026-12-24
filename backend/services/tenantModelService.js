@@ -31,6 +31,7 @@ const Asistencia = require('../models/Asistencia');
 const CampaniaCobro = require('../models/CampaniaCobro');
 const CargoCampania = require('../models/CargoCampania');
 const PagoCampania = require('../models/PagoCampania');
+const MovimientoConciliado = require('../models/MovimientoConciliado');
 
 const modelSchemaMap = {
   User: User.schema,
@@ -65,7 +66,8 @@ const modelSchemaMap = {
   Asistencia: Asistencia.schema,
   CampaniaCobro: CampaniaCobro.schema,
   CargoCampania: CargoCampania.schema,
-  PagoCampania: PagoCampania.schema
+  PagoCampania: PagoCampania.schema,
+  MovimientoConciliado: MovimientoConciliado.schema
 };
 
 function getTenantModel(connection, modelName) {

@@ -24,6 +24,7 @@ import { VerificarRecibo } from './components/ReciboPago';
 import CampaniasAlumno from './components/CampaniasAlumno';
 import PagoAgrupado from './components/PagoAgrupado';
 import Mensualidades from './components/Mensualidades';
+import Billeteras from './components/Billeteras';
 import TablaAlumnos from './components/TablaAlumnos';
 import Torneos from './components/Torneos';
 import TorneoCrear from './components/TorneoCrear';
@@ -33,6 +34,8 @@ import RosterDocumentEditor from './components/RosterDocumentEditor';
 import Sedes from './components/Sedes';
 import Login from './components/Login';
 import LandingPage from './components/LandingPage';
+import ApexLandingPage from './components/apex/ApexLandingPage';
+import AcademyWrapped from './components/apex/AcademyWrapped';
 import Constancias from './components/Constancias';
 import ListadoSolicitudesConstancias from './components/ListadoSolicitudesConstancias';
 import GestionReposos from './components/GestionReposos';
@@ -154,6 +157,7 @@ function SedeBreadcrumb() {
     { startsWith: '/alumnos', label: 'Alumnos' },
     { startsWith: '/inscripciones', label: 'Inscripciones' },
     { startsWith: '/mensualidades', label: 'Mensualidades' },
+    { startsWith: '/billeteras', label: 'Billeteras / Saldos a favor' },
     { startsWith: '/publicaciones/cumpleanos', label: 'Publicaciones' },
     { startsWith: '/solicitud-uniforme', label: 'Solicitud de uniformes' },
     { startsWith: '/listado-solicitudes-uniformes', label: 'Solicitud de uniformes' }
@@ -326,7 +330,8 @@ function DashboardEntry() {
   return <><SystemPaymentReminder />{canViewFinanceAndStats ? <Dashboard /> : <DashboardOperativo />}</>;
 }
 
-function AppRoutes() {
+export function AppRoutes() {
+  const location = useLocation();
   const [drawerOpen, setDrawerOpen] = React.useState(false);
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
@@ -341,6 +346,18 @@ function AppRoutes() {
                         const sede = location.state?.sede || null;
                         return <SolicitudUniforme alumno={alumno} sede={sede} />;
                       }
+
+    const isLocalApexPreview = process.env.NODE_ENV === 'development'
+      && ['localhost', '127.0.0.1'].includes(window.location.hostname)
+      && location.pathname.replace(/\/$/, '') === '/apex';
+
+    if (isLocalApexPreview) return <ApexLandingPage />;
+
+    const isApexPlatformHost = ['apex.com.ve', 'www.apex.com.ve'].includes(window.location.hostname.toLowerCase());
+    const pathname = location.pathname.replace(/\/$/, '') || '/';
+
+    if (isApexPlatformHost && pathname === '/') return <ApexLandingPage />;
+    if (isApexPlatformHost && pathname === '/login') return <Navigate to="/" replace />;
 
     return (
             <TenantHostGate>
@@ -386,6 +403,7 @@ function AppRoutes() {
                             )}
                           />
                           <Route path="mensualidades" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['mensualidades.view']}><Mensualidades /></ProtectedRoute>} />
+                          <Route path="billeteras" element={<ProtectedRoute requiredPermissions={['mensualidades.view']}><Billeteras /></ProtectedRoute>} />
                           <Route
                             path="mensualidades/insolventes"
                             element={(
@@ -418,6 +436,7 @@ function AppRoutes() {
                           <Route path="aspirantes" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['aspirantes.view', 'aspirantes.manage']} requireAllPermissions={false}><TenantOnlyRoute allowedTenantIds={['villasport']}><Aspirantes /></TenantOnlyRoute></ProtectedRoute>} />
                           <Route path="estadisticas" element={<Navigate to="/estadisticas/resumen" replace />} />
                           <Route path="estadisticas/resumen" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['dashboard.stats']}><Estadisticas /></ProtectedRoute>} />
+                          <Route path="estadisticas/wrapped" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['dashboard.stats']}><AcademyWrapped /></ProtectedRoute>} />
                           <Route path="estadisticas/finanzas" element={<Navigate to="/estadisticas/financiero" replace />} />
                           <Route path="estadisticas/finanzas/ingresos" element={<Navigate to="/estadisticas/financiero" replace />} />
                           <Route path="estadisticas/finanzas/egresos" element={<Navigate to="/estadisticas/financiero" replace />} />

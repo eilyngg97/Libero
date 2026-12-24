@@ -77,7 +77,7 @@ export default function PagoAgrupadoEditor({ open, pagoId, onClose, onSaved, mon
           cedula_titular: data.pago.cedula_titular || '',
           nota: data.pago.nota || ''
         });
-        if (data.pago.estado !== 'En revision') setError('Solo se pueden editar pagos agrupados en revision.');
+        if (!['En revision', 'Conciliado'].includes(data.pago.estado)) setError('Solo se pueden editar pagos agrupados en revision o conciliados.');
         else if (!data.transacciones_disponibles) setError('La edicion segura requiere MongoDB configurado como replica set. No se pueden guardar cambios en esta instancia.');
       } catch (err) {
         if (!abort.signal.aborted) setError(err.message || 'No se pudo cargar el grupo.');
@@ -94,7 +94,7 @@ export default function PagoAgrupadoEditor({ open, pagoId, onClose, onSaved, mon
     setCotizacion(null);
     setErrorTasa('');
     setCargandoTasa(false);
-    if (!open || !fechaSeleccionada || !transacciones || grupo?.estado !== 'En revision') return;
+    if (!open || !fechaSeleccionada || !transacciones || !['En revision', 'Conciliado'].includes(grupo?.estado)) return;
     const abort = new AbortController();
     setCargandoTasa(true);
     const cargarTasa = async () => {
@@ -126,7 +126,7 @@ export default function PagoAgrupadoEditor({ open, pagoId, onClose, onSaved, mon
   const reparto = repartirCentavos(totalCentavos, pesos);
   const repartoBs = repartirCentavos(totalBsCentavos, pesos);
   const calculadas = asignaciones.map((item, index) => ({ ...item, monto_pagado: reparto[index] / 100, monto_pagado_bs: repartoBs[index] / 100 }));
-  const bloqueado = loading || guardando || !transacciones || grupo?.estado !== 'En revision';
+  const bloqueado = loading || guardando || !transacciones || !['En revision', 'Conciliado'].includes(grupo?.estado);
   const cambiar = (campo) => (event) => setDraft((prev) => ({ ...prev, [campo]: event.target.value }));
   const cerrar = () => { if (!guardando) onClose(); };
 
@@ -188,6 +188,11 @@ export default function PagoAgrupadoEditor({ open, pagoId, onClose, onSaved, mon
         <Tooltip title="Cerrar"><IconButton size="small" aria-label="Cerrar editor" onClick={cerrar} disabled={guardando} sx={{ color: '#707b8e' }}><CloseIcon sx={{ fontSize: 18 }} /></IconButton></Tooltip>
       </DialogTitle>
       <DialogContent sx={{ minWidth: 0, px: { xs: 2, sm: 3 }, pb: 2.5, bgcolor: '#fff', '& .MuiInputBase-root': { fontSize: 13, borderRadius: 1.5 }, '& .MuiInputLabel-root': { fontSize: 12 } }}>
+        {grupo?.estado === 'Conciliado' && (
+          <Alert severity="warning" sx={{ mb: 2 }}>
+            Cambiar el monto, la fecha o el método devolverá el grupo a revisión. Corregir solo la referencia conserva su verificación.
+          </Alert>
+        )}
         {grupo && <Box sx={{ bgcolor: '#13224a', color: '#fff', mx: { xs: -2, sm: -3 }, px: { xs: 2, sm: 3 }, py: 2.5, mb: 2.5, minWidth: 0, overflowWrap: 'anywhere' }}>
           <Typography sx={{ color: '#b7c4e2', fontSize: 10, fontWeight: 700, textTransform: 'uppercase', mb: 0.6 }}>Transferencia actual · {grupo.metodo_pago}</Typography>
           <Box sx={{ display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: 1.25 }}>
