@@ -77,10 +77,13 @@ export function obtenerResumenFinancieroMensualidad(mensualidad, pagos) {
   const disponible = centavos(mensualidad.saldo_a_favor_disponible);
   const previsto = centavos(mensualidad.credito_a_aplicar ?? 0);
   const revision = centavos(mensualidad.credito_en_revision ?? 0);
-  if ((disponible !== null && disponible < 0) || previsto === null || previsto < 0
-    || revision === null || revision < 0 || revision > credito) {
+  if (previsto === null || previsto < 0 || revision === null || revision < 0 || revision > credito) {
     return { error: 'No se puede calcular el resumen: los importes de saldo a favor no son validos.' };
   }
+  const saldoNegativo = disponible !== null && disponible < 0;
+  const advertenciaSaldo = saldoNegativo
+    ? `Saldo a favor disponible negativo (${(disponible / 100).toFixed(2)}). Revisa los movimientos antes de usarlo.`
+    : '';
   const dinero = importe => importe === null ? null : importe / 100;
   const diferenciaCierre = estado === 'pagado' && mensualidad.pago_en_revision !== true && revision === 0
     ? pendienteCalculado : 0;
@@ -94,10 +97,11 @@ export function obtenerResumenFinancieroMensualidad(mensualidad, pagos) {
     pendiente: pendienteCalculado === null ? null : dinero(pendienteCalculado - diferenciaCierre),
     diferenciaCierre: dinero(diferenciaCierre),
     excedente: pagado === null ? null : dinero(Math.max(0, pagado - neto)),
-    creditoDisponible: dinero(disponible), creditoPrevisto: dinero(previsto),
-    pendienteTrasCreditoPrevisto: pendienteCalculado === null ? null
+    creditoDisponible: saldoNegativo ? null : dinero(disponible),
+    creditoPrevisto: saldoNegativo ? null : dinero(previsto),
+    pendienteTrasCreditoPrevisto: pendienteCalculado === null || saldoNegativo ? null
       : dinero(Math.max(0, pendienteCalculado - diferenciaCierre - previsto)),
     pagosEnRevision: mensualidad.pago_en_revision === true,
-    aviso, error: ''
+    aviso, advertenciaSaldo, error: ''
   };
 }

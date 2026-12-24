@@ -461,6 +461,36 @@ test('inscripciones informa importes invalidos en vez de mostrar un resumen inco
   expect(await screen.findByRole('alert')).toHaveTextContent('No se puede calcular el resumen');
 });
 
+test.each([false, true])('muestra la cuota y advierte el saldo negativo en tabla y detalle (móvil: %s)', async (movil) => {
+  const originalMatchMedia = window.matchMedia;
+  if (movil) {
+    window.matchMedia = jest.fn((query) => ({ matches: query.includes('max-width'), media: query, onchange: null,
+      addListener: jest.fn(), removeListener: jest.fn(), addEventListener: jest.fn(),
+      removeEventListener: jest.fn(), dispatchEvent: jest.fn() }));
+  }
+  try {
+    const original = global.fetch.getMockImplementation();
+    global.fetch.mockImplementation(async (url, options = {}) => {
+      const respuesta = await original(url, options);
+      if (!url.includes('/api/mensualidades') || options.method) return respuesta;
+      const [mensualidad] = await respuesta.json();
+      return { ok: true, json: async () => [{ ...mensualidad, saldo_a_favor_disponible: -3 }] };
+    });
+    render(<Mensualidades />);
+    const nombre = await screen.findByText('Ana Raga');
+    const listado = nombre.closest(movil ? '.MuiPaper-root' : 'tr');
+    expect(listado).toHaveTextContent('$14.00');
+    expect(within(listado).getByRole('alert')).toHaveTextContent('Saldo a favor disponible negativo (-3.00)');
+    fireEvent.click(within(listado).getByRole('button', { name: 'Ver detalle' }));
+    const resumen = await screen.findByRole('group', { name: 'Resumen de la cuota' });
+    expect(within(resumen).getByText('TOTAL GENERADO').nextElementSibling).toHaveTextContent('$14.00');
+    expect(within(resumen).getByText('MONTO A PAGAR').nextElementSibling).toHaveTextContent('$14.00');
+    expect(within(resumen).getByRole('alert')).toHaveTextContent('Saldo a favor disponible negativo (-3.00)');
+  } finally {
+    window.matchMedia = originalMatchMedia;
+  }
+});
+
 test('mensualidades en movil no convierte pagos desconocidos en cero deuda', async () => {
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = jest.fn((query) => ({ matches: query.includes('max-width'), media: query, onchange: null,

@@ -1962,9 +1962,11 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		}).sort((a, b) => a.orden === b.orden ? 0 : a.orden - b.orden);
 
 		let resumenesInvalidos = 0;
+		let saldosInvalidos = 0;
 		const rows = fuenteOrdenada.map(({ mensualidad: m, fecha }) => {
 			const resumen = obtenerResumenFinancieroMensualidad(m);
 			if (resumen.error) resumenesInvalidos += 1;
+			if (resumen.advertenciaSaldo) saldosInvalidos += 1;
 			const cuotaMixta = obtenerMontoInscripcionVisual(m) > 0;
 			const importeConcepto = esVistaInscripciones
 				? obtenerMontoInscripcionVisual(m) : obtenerBaseMensualInscripcion(m);
@@ -1997,6 +1999,9 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 
 		if (resumenesInvalidos > 0) {
 			alert(`No se pudieron calcular los importes de ${resumenesInvalidos} mensualidad(es). Apareceran como "No disponible" en el Excel.`);
+		}
+		if (saldosInvalidos > 0) {
+			alert(`${saldosInvalidos} mensualidad(es) tienen saldo a favor disponible negativo. Revisa sus movimientos; los importes de la cuota se exportarán con normalidad.`);
 		}
 
 		const headers = [
@@ -2458,6 +2463,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 										{resumen.diferenciaCierre > 0 && <Typography sx={{ fontSize: 12, color: '#64748b' }}>Diferencia de cierre: {formatMontoCorto(resumen.diferenciaCierre)}</Typography>}
 										</>}
 									</>}
+									{resumen.advertenciaSaldo && <Alert severity="warning">{resumen.advertenciaSaldo}</Alert>}
 									<Typography sx={{ fontSize: 12.5, color: '#475569' }}><b>Saldo a favor restante tras esta cuota:</b> {formatSaldoRestante(m.saldo_a_favor_restante)}</Typography>
 									{m.saldo_a_favor_provisional > 0 && <Typography sx={{ fontSize: 12, color: '#92400e' }}>Saldo restante en revisión: {formatMontoCorto(m.saldo_a_favor_provisional)}</Typography>}
 								</Box>
@@ -2622,6 +2628,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 											<TableCell sx={{ color: '#0f172a', fontWeight: 600 }}>
 												{formatSaldoRestante(m.saldo_a_favor_restante)}
 												{m.saldo_a_favor_provisional > 0 && <Typography sx={{ fontSize: 11, color: '#92400e' }}>En revisión: {formatMontoCorto(m.saldo_a_favor_provisional)}</Typography>}
+												{resumen.advertenciaSaldo && <Typography role="alert" sx={{ fontSize: 11, color: '#b45309' }}>{resumen.advertenciaSaldo}</Typography>}
 											</TableCell>
 										<TableCell>{renderEstadoMensualidad(m)}</TableCell>
 										<TableCell>
@@ -3131,6 +3138,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 										</Typography>}
 										{resumenFinancieroDetalle.pagosEnRevision && <Typography sx={{ mt: 1, fontSize: 12, color: '#92400e' }}>Hay pagos registrados en revisión.</Typography>}
 										{resumenFinancieroDetalle.aviso && <Typography sx={{ mt: 1, fontSize: 12, color: '#64748b' }}>{resumenFinancieroDetalle.aviso}</Typography>}
+										{resumenFinancieroDetalle.advertenciaSaldo && <Alert severity="warning" sx={{ mt: 1 }}>{resumenFinancieroDetalle.advertenciaSaldo}</Alert>}
 									</>}
 									{tieneAjusteMontoDetalle && <Box sx={{ mt: 1.4, pt: 1.2, borderTop: '1px solid #e2e8f0' }}>
 										<Typography sx={{ fontSize: 10.5, letterSpacing: '0.1em', color: '#64748b', fontWeight: 800 }}>

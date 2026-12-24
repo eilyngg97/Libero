@@ -1224,6 +1224,7 @@ function PagosAlumno(props) {
                         </Typography>
                         {resumenFinanciero.reduccion > 0 && <Typography sx={{ fontSize: 12, color: '#475569' }}>Reducción: −{simboloMonedaConfigurada}{formatMoney(resumenFinanciero.reduccion)} {monedaConfigurada}</Typography>}
                         {resumenFinanciero.aumento > 0 && <Typography sx={{ fontSize: 12, color: '#475569' }}>Aumento: +{simboloMonedaConfigurada}{formatMoney(resumenFinanciero.aumento)} {monedaConfigurada}</Typography>}
+                        {resumenFinanciero.advertenciaSaldo && <Alert severity="warning">{resumenFinanciero.advertenciaSaldo}</Alert>}
                       </Box>
                     )}
                     {showPrimaryAction && <Typography sx={{ fontSize: 12, color: '#475569', fontWeight: 700 }}>A transferir ({monedaConfigurada})</Typography>}

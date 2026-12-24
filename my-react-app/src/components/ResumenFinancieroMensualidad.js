@@ -64,6 +64,7 @@ export default function ResumenFinancieroMensualidad({ resumen, mensualidad, mon
       El pendiente mostrado esta sujeto a confirmacion.
     </Alert>}
     {resumen.aviso && <Alert severity="info" sx={{ mt: 2 }}>{resumen.aviso}</Alert>}
+    {resumen.advertenciaSaldo && <Alert severity="warning" sx={{ mt: 2 }}>{resumen.advertenciaSaldo}</Alert>}
     {resumen.diferenciaCierre > 0 && <Alert severity="info" sx={{ mt: 2 }}>
       La cuota figura pagada. La diferencia de {dinero(resumen.diferenciaCierre)} entre el importe y los pagos registrados se identifica aparte; no es un credito aplicado ni un pago adicional.
     </Alert>}

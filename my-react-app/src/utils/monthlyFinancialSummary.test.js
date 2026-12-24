@@ -24,6 +24,17 @@ test('no descuenta creditos disponibles o proyectados como si ya estuvieran apli
   });
 });
 
+test('mantiene los importes de la cuota y advierte el saldo disponible negativo sin aplicarlo', () => {
+  const datos = cuota({ saldo_a_favor_disponible: -3, credito_a_aplicar: 2 });
+  const resumen = obtenerResumenFinancieroMensualidad(datos);
+  expect(resumen).toMatchObject({
+    error: '', totalGenerado: 18, creditoAplicado: 12, importeNeto: 6, pendiente: 6,
+    creditoDisponible: null, creditoPrevisto: null, pendienteTrasCreditoPrevisto: null
+  });
+  expect(resumen.advertenciaSaldo).toMatch(/saldo a favor disponible negativo \(-3\.00\)/i);
+  expect(datos.saldo_a_favor_disponible).toBe(-3);
+});
+
 test('conserva la identificacion de credito y pagos en revision sin convertirlos en confirmados', () => {
   expect(obtenerResumenFinancieroMensualidad(cuota({ credito_en_revision: 12,
     pago_en_revision: true, total_pagado: 2 }))).toMatchObject({
