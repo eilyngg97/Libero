@@ -24,6 +24,7 @@ import useMediaQuery from '@mui/material/useMediaQuery';
 import AccountBalanceOutlinedIcon from '@mui/icons-material/AccountBalanceOutlined';
 import AddOutlinedIcon from '@mui/icons-material/AddOutlined';
 import DownloadOutlinedIcon from '@mui/icons-material/DownloadOutlined';
+import LoginOutlinedIcon from '@mui/icons-material/LoginOutlined';
 import PaymentsOutlinedIcon from '@mui/icons-material/PaymentsOutlined';
 
 const API_BASE = process.env.REACT_APP_API_URL || window.location.origin;
@@ -72,6 +73,9 @@ function getOperationStyle(tipo) {
   }
   if (tipo === 'descarga_roster') {
     return { icon: DownloadOutlinedIcon, color: '#d95f21', background: '#fff2e8' };
+  }
+  if (tipo === 'inicio_sesion') {
+    return { icon: LoginOutlinedIcon, color: '#2684d9', background: '#edf6ff' };
   }
   return { icon: AddOutlinedIcon, color: '#805ad5', background: '#f3edff' };
 }
@@ -146,6 +150,7 @@ export default function Operaciones() {
             <MenuItem value="nueva_inscripcion">Nueva inscripcion</MenuItem>
             <MenuItem value="generacion_constancia">Constancias</MenuItem>
             <MenuItem value="descarga_roster">Descargas de roster</MenuItem>
+            <MenuItem value="inicio_sesion">Inicios de sesion</MenuItem>
           </Select>
         </FormControl>
       </Box>

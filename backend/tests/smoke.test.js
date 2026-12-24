@@ -188,6 +188,7 @@ jest.mock('../services/tenantModelService', () => ({
         find: jest.fn(() => ({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]) })),
         create: jest.fn().mockResolvedValue([])
       },
+      Operacion: { create: jest.fn().mockResolvedValue({}) },
       LandingAtletaFoto: { find: jest.fn() },
       Entrenador: { find: jest.fn(), findById: jest.fn() },
       HistorialEstadoAlumno

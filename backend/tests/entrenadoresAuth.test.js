@@ -37,6 +37,10 @@ jest.mock('../config/tenantBusinessConnection', () => ({
   getTenantBusinessConnection: jest.fn().mockResolvedValue({})
 }));
 
+jest.mock('../services/operacionService', () => ({
+  registrarOperacion: jest.fn().mockResolvedValue(null)
+}));
+
 jest.mock('../services/tenantModelService', () => ({
   getTenantModel: jest.fn((_, modelName) => {
     const map = {
@@ -50,6 +54,7 @@ jest.mock('../services/tenantModelService', () => ({
 }));
 
 const { app } = require('../app');
+const { registrarOperacion } = require('../services/operacionService');
 
 function makeToken(payload) {
   return jwt.sign(payload, process.env.JWT_SECRET_CURRENT, { expiresIn: '1h' });
@@ -323,6 +328,11 @@ describe('Modulo entrenadores y auth por roles', () => {
     expect(response.body.user.roles).toEqual(expect.arrayContaining(['admin', 'entrenador']));
     expect(Array.isArray(response.body?.rolesDisponibles)).toBe(true);
     expect(response.body.rolesDisponibles).toHaveLength(2);
+    expect(registrarOperacion).toHaveBeenCalledWith(expect.any(Object), {
+      tipo: 'inicio_sesion',
+      nombre: 'Inicio de sesion',
+      detalle: 'Inicio de sesion exitoso.'
+    }, { id: 'u1', nombre: 'Usuario Multi' });
   });
 
   test('POST /api/auth/select-role activa rol solicitado si esta asignado', async () => {
