@@ -519,6 +519,45 @@ function distribuirPagoPorConcepto(totalPagado, componentes = {}) {
   };
 }
 
+function calcularCobrosPorMensualidad(mensualidades, pagos) {
+  const mensualidadMap = new Map(mensualidades.map((item) => [String(item._id), item]));
+  const cobros = new Map();
+  const pagosOrdenados = [...pagos].sort((a, b) => {
+    const fechaA = new Date(a.fecha_pago || a.createdAt || 0).getTime() || 0;
+    const fechaB = new Date(b.fecha_pago || b.createdAt || 0).getTime() || 0;
+    return fechaA - fechaB;
+  });
+
+  for (const pago of pagosOrdenados) {
+    const id = String(pago.id_mensualidad || '');
+    const mensualidad = mensualidadMap.get(id);
+    if (!mensualidad || !esEstatusIngresoConfirmado(mensualidad.estatus)) continue;
+
+    const componentes = obtenerComponentesMensualidad(mensualidad);
+    const cobro = cobros.get(id) || { inscripciones: 0, mensualidades: 0, total: 0 };
+    const monto = redondearMonto(Number(pago.monto_pagado) || 0);
+    const saldoInscripcion = Math.max(0, componentes.componenteInscripcion - cobro.inscripciones);
+    const inscripcion = redondearMonto(Math.min(monto, saldoInscripcion));
+    cobro.inscripciones = redondearMonto(cobro.inscripciones + inscripcion);
+    cobro.mensualidades = redondearMonto(cobro.mensualidades + Math.max(0, monto - inscripcion));
+    cobro.total = redondearMonto(cobro.total + monto);
+    cobros.set(id, cobro);
+  }
+
+  for (const mensualidad of mensualidades) {
+    const id = String(mensualidad._id);
+    if (cobros.has(id) || !esEstatusIngresoConfirmado(mensualidad.estatus)) continue;
+    const componentes = obtenerComponentesMensualidad(mensualidad);
+    const total = redondearMonto(componentes.componenteInscripcion + componentes.componenteMensualidad);
+    cobros.set(id, {
+      inscripciones: componentes.componenteInscripcion,
+      mensualidades: componentes.componenteMensualidad,
+      total: total > 0 ? total : redondearMonto(Number(mensualidad.monto_esperado) || 0)
+    });
+  }
+  return cobros;
+}
+
 function esTipoMensualidadBecaCompleta(tipoMensualidad) {
   return String(tipoMensualidad || '').toLowerCase() === 'beca_completa';
 }
@@ -3350,6 +3389,7 @@ exports.getDolaresPagadosPorSede = async (req, res) => {
     const mes = req.query.mes ? Number(req.query.mes) : hoy.getMonth() + 1;
     const anio = req.query.anio ? Number(req.query.anio) : hoy.getFullYear();
     const tipo = String(req.query.tipo || 'mensualidades').trim().toLowerCase();
+    const criterio = String(req.query.criterio || 'fecha_pago').trim().toLowerCase();
 
     if (!Number.isInteger(mes) || mes < 1 || mes > 12) {
       return res.status(400).json({ error: 'Mes inválido' });
@@ -3360,11 +3400,21 @@ exports.getDolaresPagadosPorSede = async (req, res) => {
     if (!['total', 'mensualidades', 'inscripciones'].includes(tipo)) {
       return res.status(400).json({ error: 'Tipo inválido. Usa total, mensualidades o inscripciones.' });
     }
+    if (!['fecha_pago', 'periodo'].includes(criterio)) {
+      return res.status(400).json({ error: 'Criterio inválido. Usa fecha_pago o periodo.' });
+    }
 
     const inicioMes = new Date(Date.UTC(anio, mes - 1, 1, 0, 0, 0, 0));
     const finMes = new Date(Date.UTC(anio, mes, 1, 0, 0, 0, 0));
 
-    const pagos = await TenantPagoDetalle.find({
+    const mensualidadesPeriodo = criterio === 'periodo'
+      ? await TenantMensualidad.find({ mes, anio })
+        .select('_id id_alumno estatus fecha_pago monto_esperado monto_inscripcion monto_reingreso monto_primera_mensualidad monto_mensualidad_reingreso')
+        .lean()
+      : null;
+    const filtroPagos = criterio === 'periodo' ? {
+      id_mensualidad: { $in: mensualidadesPeriodo.map((item) => item._id) }
+    } : {
       $or: [
         { fecha_pago: { $gte: inicioMes, $lt: finMes } },
         {
@@ -3372,7 +3422,8 @@ exports.getDolaresPagadosPorSede = async (req, res) => {
           createdAt: { $gte: inicioMes, $lt: finMes }
         }
       ]
-    })
+    };
+    const pagos = await TenantPagoDetalle.find(filtroPagos)
       .select('id_mensualidad monto_pagado fecha_pago createdAt')
       .lean();
 
@@ -3380,7 +3431,7 @@ exports.getDolaresPagadosPorSede = async (req, res) => {
       new Set(pagos.map((pago) => String(pago.id_mensualidad || '')).filter(Boolean))
     );
 
-    const mensualidadesPagos = mensualidadIdsPagos.length > 0
+    const mensualidadesPagos = criterio === 'periodo' ? mensualidadesPeriodo : mensualidadIdsPagos.length > 0
       ? await TenantMensualidad.find({ _id: { $in: mensualidadIdsPagos } })
         .select('_id id_alumno estatus monto_esperado monto_inscripcion monto_reingreso monto_primera_mensualidad monto_mensualidad_reingreso')
         .lean()
@@ -3403,17 +3454,27 @@ exports.getDolaresPagadosPorSede = async (req, res) => {
       alumnoToSede = new Map(alumnos.map((alumno) => [String(alumno._id), String(alumno.sede || '')]));
     }
 
-    const pagosOrdenados = pagos
+    const pagosOrdenados = (criterio === 'periodo' ? [] : pagos)
       .map((pago) => {
         const fechaReferencia = pago?.fecha_pago ? new Date(pago.fecha_pago) : new Date(pago.createdAt || 0);
         return { ...pago, __fechaReferencia: fechaReferencia };
       })
-      .filter((pago) => !Number.isNaN(pago.__fechaReferencia?.getTime?.()))
-      .sort((a, b) => a.__fechaReferencia.getTime() - b.__fechaReferencia.getTime());
+      .filter((pago) => criterio === 'periodo' || !Number.isNaN(pago.__fechaReferencia.getTime()))
+      .sort((a, b) => (a.__fechaReferencia.getTime() || 0) - (b.__fechaReferencia.getTime() || 0));
 
     const acumuladoSede = new Map();
     const idsMensualidadesConPago = new Set();
     const saldoInscripcionPorMensualidad = new Map();
+
+    if (criterio === 'periodo') {
+      const cobros = calcularCobrosPorMensualidad(mensualidadesPeriodo, pagos);
+      for (const mensualidad of mensualidadesPeriodo) {
+        const cobro = cobros.get(String(mensualidad._id));
+        if (!cobro) continue;
+        const sedeId = alumnoToSede.get(String(mensualidad.id_alumno || '')) || '';
+        acumuladoSede.set(sedeId, redondearMonto((acumuladoSede.get(sedeId) || 0) + cobro[tipo]));
+      }
+    }
 
     for (const pago of pagosOrdenados) {
       const mensualidadId = String(pago.id_mensualidad || '');
@@ -3444,7 +3505,7 @@ exports.getDolaresPagadosPorSede = async (req, res) => {
       idsMensualidadesConPago.add(mensualidadId);
     }
 
-    const mensualidadesLegacy = await TenantMensualidad.find({
+    const mensualidadesLegacy = criterio === 'periodo' ? [] : await TenantMensualidad.find({
       fecha_pago: { $gte: inicioMes, $lt: finMes }
     })
       .select('_id id_alumno estatus fecha_pago monto_esperado monto_inscripcion monto_reingreso monto_primera_mensualidad monto_mensualidad_reingreso')
@@ -3626,11 +3687,15 @@ exports.getResumenCobranzaPorTipoMensualidad = async (req, res) => {
     for (const mensualidad of mensualidades) {
       const alumnoId = String(mensualidad.id_alumno || '');
       const alumnoInfo = alumnoMap.get(alumnoId);
-      const tipo = alumnoInfo?.tipo;
-      if (!tipo || !acumulado[tipo]) continue;
+      if (!alumnoInfo && idSede && idSede !== 'all') continue;
+      const tipo = alumnoInfo?.tipo || 'otros';
+      if (!acumulado[tipo]) {
+        tiposMeta[tipo] = { tipo, label: 'Otros o sin clasificar' };
+        acumulado[tipo] = { ...tiposMeta[tipo], esperado: 0, cobrado: 0, teoricoBase: 0, alumnosSet: new Set() };
+      }
 
       mensualidadMap.set(String(mensualidad._id), { ...mensualidad, __tipo: tipo });
-      acumulado[tipo].alumnosSet.add(alumnoId);
+      if (alumnoId) acumulado[tipo].alumnosSet.add(alumnoId);
       acumulado[tipo].teoricoBase = redondearMonto(
         acumulado[tipo].teoricoBase + redondearMonto(alumnoInfo?.tarifaBaseActual || 0)
       );
@@ -3642,77 +3707,18 @@ exports.getResumenCobranzaPorTipoMensualidad = async (req, res) => {
     }
 
     const mensualidadIds = Array.from(mensualidadMap.keys());
-    const inicioMes = new Date(Date.UTC(anio, mes - 1, 1, 0, 0, 0, 0));
-    const finMes = new Date(Date.UTC(anio, mes, 1, 0, 0, 0, 0));
-
     const pagos = mensualidadIds.length > 0
-      ? await TenantPagoDetalle.find({
-        id_mensualidad: { $in: mensualidadIds },
-        $or: [
-          { fecha_pago: { $gte: inicioMes, $lt: finMes } },
-          {
-            fecha_pago: { $in: [null, undefined] },
-            createdAt: { $gte: inicioMes, $lt: finMes }
-          }
-        ]
-      })
+      ? await TenantPagoDetalle.find({ id_mensualidad: { $in: mensualidadIds } })
         .select('id_mensualidad monto_pagado fecha_pago createdAt')
         .lean()
       : [];
 
-    const pagosOrdenados = pagos
-      .map((pago) => {
-        const fechaReferencia = pago?.fecha_pago ? new Date(pago.fecha_pago) : new Date(pago.createdAt || 0);
-        return { ...pago, __fechaReferencia: fechaReferencia };
-      })
-      .filter((pago) => !Number.isNaN(pago.__fechaReferencia?.getTime?.()))
-      .sort((a, b) => a.__fechaReferencia.getTime() - b.__fechaReferencia.getTime());
-
-    const saldoInscripcionPorMensualidad = new Map();
-    const mensualidadesConPago = new Set();
-
-    for (const pago of pagosOrdenados) {
-      const mensualidadId = String(pago.id_mensualidad || '');
-      const mensualidad = mensualidadMap.get(mensualidadId);
-      if (!mensualidad) continue;
-      if (!esEstatusIngresoConfirmado(mensualidad.estatus)) continue;
-
-      const tipo = mensualidad.__tipo;
-      if (!acumulado[tipo]) continue;
-
-      const montoPagado = redondearMonto(Number(pago?.monto_pagado) || 0);
-      const componentes = obtenerComponentesMensualidad(mensualidad);
-      const saldoInscripcionActual = saldoInscripcionPorMensualidad.has(mensualidadId)
-        ? Number(saldoInscripcionPorMensualidad.get(mensualidadId) || 0)
-        : Number(componentes.componenteInscripcion || 0);
-      const montoInscripcionPago = redondearMonto(Math.min(montoPagado, Math.max(0, saldoInscripcionActual)));
-      const montoMensualidadPago = redondearMonto(Math.max(0, montoPagado - montoInscripcionPago));
-
-      saldoInscripcionPorMensualidad.set(
-        mensualidadId,
-        redondearMonto(Math.max(0, saldoInscripcionActual - montoInscripcionPago))
-      );
-
-      acumulado[tipo].cobrado = redondearMonto(acumulado[tipo].cobrado + montoMensualidadPago);
-      mensualidadesConPago.add(mensualidadId);
-    }
-
+    const cobros = calcularCobrosPorMensualidad([...mensualidadMap.values()], pagos);
     for (const mensualidad of mensualidadMap.values()) {
-      const mensualidadId = String(mensualidad._id || '');
-      if (mensualidadesConPago.has(mensualidadId)) continue;
-      if (!esEstatusIngresoConfirmado(mensualidad.estatus)) continue;
-
-      const fechaPagoLegacy = new Date(mensualidad.fecha_pago || 0);
-      if (Number.isNaN(fechaPagoLegacy.getTime())) continue;
-      if (fechaPagoLegacy < inicioMes || fechaPagoLegacy >= finMes) continue;
-
-      const tipo = mensualidad.__tipo;
-      if (!acumulado[tipo]) continue;
-
-      const componentes = obtenerComponentesMensualidad(mensualidad);
-      acumulado[tipo].cobrado = redondearMonto(
-        acumulado[tipo].cobrado + redondearMonto(componentes.componenteMensualidad || 0)
-      );
+      const cobro = cobros.get(String(mensualidad._id));
+      if (!cobro) continue;
+      const item = acumulado[mensualidad.__tipo];
+      item.cobrado = redondearMonto(item.cobrado + cobro.mensualidades);
     }
 
     const tipos = Object.keys(tiposMeta).map((key) => {
