@@ -44,14 +44,14 @@ beforeEach(() => {
 afterEach(() => { global.fetch = originalFetch; });
 
 test.each([
-  [['alumnos.view', 'mensualidades.view', 'asistencias.view', 'solicitudes_uniformes.view'], ['Alumnos', 'Pagos de mensualidades', 'Asistencias', 'Solicitudes Uniforme', 'Pagos de inscripciones']],
-  [['mensualidades.view', 'asistencias.view'], ['Pagos de mensualidades', 'Asistencias', 'Pagos de inscripciones']]
+  [['alumnos.view', 'mensualidades.view', 'asistencias.view', 'solicitudes_uniformes.view'], ['Alumnos', 'Pagos de mensualidades', 'Asistencias', 'Billeteras / Saldos a favor', 'Solicitudes Uniforme', 'Pagos de inscripciones']],
+  [['mensualidades.view', 'asistencias.view'], ['Pagos de mensualidades', 'Asistencias', 'Billeteras / Saldos a favor', 'Pagos de inscripciones']]
 ])('tarjetas del panel mantienen el orden solicitado con permisos %j', async (permisos, orden) => {
   hasPermission.mockImplementation(permiso => permisos.includes(permiso));
   global.fetch.mockResolvedValue({ ok: true, json: async () => [sede] });
   render(<MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><PanelOpciones /></MemoryRouter>);
   await screen.findByText('Pagos de inscripciones');
-  expect(screen.getAllByText(/^(Alumnos|Pagos de mensualidades|Asistencias|Solicitudes Uniforme|Pagos de inscripciones)$/).map(element => element.textContent)).toEqual(orden);
+  expect(screen.getAllByText(/^(Alumnos|Pagos de mensualidades|Asistencias|Billeteras \/ Saldos a favor|Solicitudes Uniforme|Pagos de inscripciones)$/).map(element => element.textContent)).toEqual(orden);
 });
 test('tarjeta de asistencias muestra enlace e icono representativo y navega al modulo', async () => {
   hasPermission.mockImplementation(permiso => permiso === 'asistencias.view');
@@ -70,9 +70,15 @@ test('tarjeta de asistencias mantiene el bloqueo sin sede seleccionada', async (
   hasPermission.mockImplementation(permiso => permiso === 'asistencias.view');
   global.fetch.mockResolvedValue({ ok: true, json: async () => [] });
   render(<MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><PanelOpciones /></MemoryRouter>);
-  const tarjeta = await screen.findByRole('button', { name: /Asistencias Selecciona una sede Ver asistencias/ });
+  const tarjeta = await screen.findByRole('button', { name: /Asistencias Elige una sede en el filtro Ver asistencias/ });
   expect(tarjeta).toBeDisabled();
   expect(within(tarjeta).getByText('Ver asistencias →')).toBeInTheDocument();
+  const contenedor = screen.getByRole('group', { name: 'Asistencias no disponible' });
+  expect(contenedor).toHaveAttribute('tabindex', '0');
+  fireEvent.mouseOver(contenedor);
+  expect(await screen.findByRole('tooltip')).toHaveTextContent(
+    'Para consultar las asistencias, elige una sede específica en el filtro superior.'
+  );
 });
 test('exige sede y no consulta datos cuando no hay una seleccionada', () => {
   useSede.mockReturnValue({ sedeSeleccionada: null });
@@ -346,6 +352,45 @@ test('solo lectura puede consultar lista guardada sin editarla', async () => {
   expect(dialog.queryByRole('button', { name: 'Guardar asistencia' })).not.toBeInTheDocument();
   expect(dialog.getByRole('textbox', { name: 'Nota de Perez, Ana' })).toBeDisabled();
 });
+test('tarjetas de grupos muestran su configuracion y permiten crear otro grupo desde el mockup', async () => {
+  const implementation = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options) => {
+    if (url.includes('/grupos')) return { ok: true, json: async () => ({ grupos: [
+      { _id: 'grupo-a', nombre: 'CAT U13', dias: [2, 4, 5], hora_inicio: '19:00', hora_fin: '21:30', categorias: ['U13', 'U15'], entrenador: 'Ana Perez', cancha: 'Cancha principal', activo: true, total: 29 },
+      { _id: 'grupo-b', nombre: 'Anterior', dias: [1], hora_inicio: '16:00', hora_fin: '17:30', categorias: ['U13'], entrenadores: [], cancha: '', activo: false, total: 0 }
+    ], categorias: ['U13', 'U15'], entrenadores: ['Ana Perez'] }) };
+    return implementation(url, options);
+  });
+  mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Configurar grupos' }));
+  const tarjeta = within(await screen.findByRole('article', { name: 'Grupo CAT U13' }));
+  expect(tarjeta.getByText('Grupo activo')).toBeInTheDocument();
+  expect(tarjeta.getByText('Mar · Jue · Vie')).toHaveAttribute('aria-label', 'Martes, Jueves, Viernes');
+  expect(tarjeta.getByText('7:00 pm - 9:30 pm')).toBeInTheDocument();
+  expect(tarjeta.getByText('29 integrantes')).toBeInTheDocument();
+  expect(tarjeta.getByText('Cancha principal')).toBeInTheDocument();
+  expect(tarjeta.getByText('Ana Perez')).toBeInTheDocument();
+  const inactivo = within(screen.getByRole('article', { name: 'Grupo Anterior' }));
+  expect(inactivo.getByText('Grupo inactivo')).toBeInTheDocument();
+  expect(inactivo.getByText('0 integrantes')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /Crear otro grupo/ }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Nuevo grupo' }));
+  expect(dialog.getByRole('textbox', { name: /Nombre del grupo/ })).toHaveValue('');
+  fireEvent.click(dialog.getByRole('button', { name: 'Cerrar grupo' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  fireEvent.click(tarjeta.getByRole('button', { name: 'Editar CAT U13' }));
+  expect(within(await screen.findByRole('dialog', { name: 'Editar grupo' })).getByRole('textbox', { name: /Nombre del grupo/ })).toHaveValue('CAT U13');
+});
+
+test('vista de grupos sin permiso conserva consulta y oculta ambas acciones de creacion', async () => {
+  hasPermission.mockImplementation(permiso => permiso !== 'asistencias.manage');
+  mount();
+  fireEvent.click(screen.getByRole('tab', { name: 'Grupos de entrenamiento' }));
+  expect(await screen.findByText('No hay grupos de entrenamiento en esta sede.')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Nuevo grupo' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Crear otro grupo/ })).not.toBeInTheDocument();
+});
+
 test('grupo distingue dias seleccionados con contraste y marca sin perder seleccion multiple', async () => {
   mount();
   fireEvent.click(screen.getByRole('button', { name: 'Configurar grupos' }));
@@ -354,19 +399,16 @@ test('grupo distingue dias seleccionados con contraste y marca sin perder selecc
   const lunes = dialog.getByRole('button', { name: 'Lunes' });
   const jueves = dialog.getByRole('button', { name: 'Jueves' });
   expect(lunes).toHaveAttribute('aria-pressed', 'false');
-  expect(lunes).toHaveStyle({ backgroundColor: '#fff', color: '#4b5563', height: '58px' });
-  expect(within(lunes).getByTestId('CheckIcon')).toHaveStyle({ visibility: 'hidden' });
+  expect(lunes).toHaveStyle({ backgroundColor: '#fff', color: '#52627e', height: '44px' });
   fireEvent.click(lunes);
   fireEvent.click(jueves);
   for (const boton of [lunes, jueves]) {
     expect(boton).toHaveAttribute('aria-pressed', 'true');
-    expect(boton).toHaveStyle({ backgroundColor: '#201d58', color: '#fff', height: '58px' });
-    expect(within(boton).getByTestId('CheckIcon')).toHaveStyle({ visibility: 'visible' });
+    expect(boton).toHaveStyle({ backgroundColor: '#202c50', color: '#fff', height: '44px' });
   }
   fireEvent.click(lunes);
   expect(lunes).toHaveAttribute('aria-pressed', 'false');
-  expect(lunes).toHaveStyle({ backgroundColor: '#fff', color: '#4b5563' });
-  expect(within(lunes).getByTestId('CheckIcon')).toHaveStyle({ visibility: 'hidden' });
+  expect(lunes).toHaveStyle({ backgroundColor: '#fff', color: '#52627e' });
   expect(jueves).toHaveAttribute('aria-pressed', 'true');
 });
 test('grupo muestra las categorias del tenant en el orden recibido de configuracion', async () => {
@@ -392,15 +434,16 @@ test('crear grupo exige dias y categorias', async () => {
   const dialog = within(await screen.findByRole('dialog'));
   const guardar = dialog.getByRole('button', { name: 'Guardar grupo' });
   expect(guardar).toBeDisabled();
-  expect(guardar).toHaveStyle({ minHeight: '44px', backgroundColor: '#e5e7eb', color: '#6b7280', borderRadius: '6px' });
-  expect(dialog.getByRole('button', { name: 'Cancelar' })).toHaveStyle({ minHeight: '44px', backgroundColor: '#fff', color: '#475569', borderColor: '#cbd5e1', borderRadius: '6px' });
-  expect(within(dialog.getByRole('button', { name: 'Cancelar' })).getByTestId('CloseIcon')).toBeInTheDocument();
+  expect(guardar).toHaveStyle({ minHeight: '44px', backgroundColor: '#e5e7eb', color: '#6b7280', borderRadius: '8px' });
+  expect(dialog.getByRole('button', { name: 'Cancelar' })).toHaveStyle({ minHeight: '44px', backgroundColor: '#fff', color: '#475569', borderColor: '#e2e8f0', borderRadius: '8px' });
+  expect(dialog.getByRole('textbox', { name: /Nombre del grupo/ })).toHaveFocus();
+  expect(dialog.getByRole('textbox', { name: 'Cancha o sede' })).toHaveAttribute('placeholder', 'Ej. Cancha principal');
   fireEvent.change(dialog.getByRole('textbox', { name: /Nombre del grupo/ }), { target: { value: 'Baby' } });
   fireEvent.click(dialog.getByRole('button', { name: 'Lunes' }));
   fireEvent.mouseDown(dialog.getByRole('combobox', { name: 'Categorias' }));
   fireEvent.click(await screen.findByRole('option', { name: 'U13' }));
   expect(guardar).toBeEnabled();
-  expect(guardar).toHaveStyle({ minHeight: '44px', backgroundColor: '#201d58', color: '#fff' });
+  expect(guardar).toHaveStyle({ minHeight: '44px', backgroundColor: '#e85724', color: '#fff' });
   fireEvent.click(dialog.getByRole('button', { name: 'Guardar grupo' }));
   expect(await screen.findByText('Grupo guardado.')).toBeInTheDocument();
   const writes = global.fetch.mock.calls.filter(([, options]) => options.method === 'POST');
@@ -700,10 +743,27 @@ test('historial presenta cantidades, porcentaje y calendario por alumno y permit
   fireEvent.click(calendario.getByRole('button', { name: `${fecha.slice(0, 7)}-02: Ausente` }));
   expect(abrir).toHaveBeenCalledWith({ grupo: 'grupo-a', fecha: `${fecha.slice(0, 7)}-02` });
   fireEvent.click(tabla.getByRole('button', { name: 'Ver calendario de Rojas, Maria' }));
+  expect(tabla.getByRole('button', { name: 'Ver calendario de Rojas, Maria' })).toHaveAttribute('aria-pressed', 'true');
+  expect(tabla.getByRole('row', { name: /Rojas, Maria/ })).toHaveStyle({ backgroundColor: '#fff7ed' });
+  expect(tabla.getByRole('row', { name: /Perez, Ana/ })).toHaveStyle({ backgroundColor: '#fff' });
   expect(screen.getByRole('complementary', { name: 'Calendario de Rojas, Maria' })).toBeInTheDocument();
   expect(screen.queryByText('Asistencia menor al 75% este mes.')).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Excel' })).toBeEnabled();
   expect(screen.getByRole('button', { name: 'PDF' })).toBeEnabled();
+});
+
+test('historial selecciona al alumno al pulsar la fila, sus conteos o la barra de asistencia', () => {
+  render(<HistorialAsistencias reporte={historialMensual()} mes={fecha.slice(0, 7)} onMes={jest.fn()} onAbrirLista={jest.fn()} abriendo={false} />);
+  const tabla = within(screen.getByRole('table', { name: 'Resumen mensual de asistencia' }));
+  const fila = tabla.getByRole('row', { name: /Rojas, Maria/ });
+  const contenido = within(fila);
+  for (const destino of [fila, contenido.getAllByRole('cell')[3], contenido.getAllByRole('cell')[6], contenido.getByRole('progressbar')]) {
+    fireEvent.click(destino);
+    expect(screen.getByRole('complementary', { name: 'Calendario de Rojas, Maria' })).toBeInTheDocument();
+    expect(contenido.getByRole('button', { name: 'Ver calendario de Rojas, Maria' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(tabla.getByRole('button', { name: 'Ver calendario de Perez, Ana' }));
+    expect(screen.getByRole('complementary', { name: 'Calendario de Perez, Ana' })).toBeInTheDocument();
+  }
 });
 
 test('historial pagina alumnos y cambia el calendario al pasar a otra pagina', () => {
@@ -744,6 +804,8 @@ test('historial movil muestra todos los conteos sin tabla ancha y conserva calen
   expect(alumno.getByText('1/4 sesiones')).toBeInTheDocument();
   for (const estado of ['Presentes', 'Ausentes', 'Justificados', 'Sin marcar']) expect(alumno.getByLabelText(`${estado}: 1`)).toBeInTheDocument();
   fireEvent.click(resumen.getByRole('button', { name: 'Ver calendario de Alumno 02' }));
+  expect(resumen.getByRole('button', { name: 'Ver calendario de Alumno 02' })).toHaveStyle({ backgroundColor: '#fff7ed', borderLeftColor: '#FF7A18' });
+  expect(resumen.getByRole('button', { name: 'Ver calendario de Alumno 01' })).toHaveAttribute('aria-pressed', 'false');
   expect(screen.getByRole('complementary', { name: 'Calendario de Alumno 02' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Pagina siguiente' }));
   expect(screen.getByText('11-12 de 12')).toBeInTheDocument();
@@ -779,7 +841,7 @@ test('historial mantiene contraste en los tres filtros seleccionados y sin selec
     for (const nombre of nombres) {
       const boton = screen.getByRole('button', { name: nombre, exact: true });
       expect(boton).toHaveAttribute('aria-pressed', String(nombre === seleccionado));
-      expect(boton).toHaveStyle(nombre === seleccionado ? { color: '#fff', backgroundColor: '#4b5563' } : { color: '#4b5563', backgroundColor: '#fff' });
+      expect(boton).toHaveStyle(nombre === seleccionado ? { color: '#fff', backgroundColor: '#202c50' } : { color: '#52627e', backgroundColor: '#fff' });
     }
   }
 });
@@ -806,25 +868,30 @@ test('historial filtra baja asistencia, ausencias, categoria, nombre y grupo sin
   expect(screen.queryByRole('button', { name: 'Ver calendario de Rojas, Maria' })).not.toBeInTheDocument();
 });
 
-test('movil agrupa alumnos, inicia presentes y alterna estados al tocar el avatar', async () => {
+test('movil inicia sin marcar, permite cambiar estados y guarda una lista parcial', async () => {
   useMediaQuery.mockReturnValue(true);
   mount();
   fireEvent.click(await screen.findByRole('button', { name: 'Pasar lista' }));
   const dialog = within(await screen.findByRole('dialog'));
-  expect(dialog.getByRole('heading', { name: '¿Quién faltó?' })).toBeInTheDocument();
+  expect(dialog.getByRole('heading', { name: 'Asistencia' })).toBeInTheDocument();
   expect(dialog.getByRole('region', { name: 'U13' })).toBeInTheDocument();
-  expect(dialog.getByLabelText('2 de 2 presentes')).toBeInTheDocument();
+  expect(dialog.getByLabelText('0 de 2 presentes')).toBeInTheDocument();
+  expect(dialog.getByRole('button', { name: 'Guardar asistencia' })).toBeDisabled();
   expect(dialog.queryByRole('combobox')).not.toBeInTheDocument();
-  fireEvent.click(dialog.getByRole('button', { name: 'Perez, Ana: Presente' }));
+  fireEvent.click(dialog.getByRole('button', { name: 'Perez, Ana: Sin marcar' }));
   expect(dialog.getByLabelText('1 de 2 presentes')).toBeInTheDocument();
+  fireEvent.click(dialog.getByRole('button', { name: 'Perez, Ana: Presente' }));
+  expect(dialog.getByLabelText('0 de 2 presentes')).toBeInTheDocument();
   fireEvent.click(dialog.getByRole('button', { name: 'Perez, Ana: Ausente' }));
-  expect(dialog.getByRole('button', { name: 'Perez, Ana: Justificado' })).toBeInTheDocument();
+  fireEvent.click(dialog.getByRole('button', { name: 'Perez, Ana: Justificado' }));
+  expect(dialog.getByRole('button', { name: 'Perez, Ana: Sin marcar' })).toBeInTheDocument();
+  fireEvent.click(dialog.getByRole('button', { name: 'Perez, Ana: Sin marcar' }));
   fireEvent.click(dialog.getByRole('button', { name: 'Guardar asistencia' }));
   expect(await screen.findByText('Asistencia guardada.')).toBeInTheDocument();
   const writes = global.fetch.mock.calls.filter(([, options]) => options.method === 'PUT');
   expect(JSON.parse(writes[0][1].body).registros).toEqual([
-    { alumno: 'alumno-a', estado: 'justificado', observacion: '' },
-    { alumno: 'alumno-b', estado: 'presente', observacion: '' }
+    { alumno: 'alumno-a', estado: 'presente', observacion: '' },
+    { alumno: 'alumno-b', estado: '', observacion: '' }
   ]);
 });
 
@@ -854,7 +921,7 @@ test('movil permite anotar observaciones sin mostrar formularios por alumno en l
   expect(JSON.parse(writes[0][1].body).registros[0].observacion).toBe('Reposo medico');
 });
 
-test('movil no cambia los estados de una lista guardada al abrirla', async () => {
+test('movil conserva los estados y la version de una lista guardada', async () => {
   useMediaQuery.mockReturnValue(true);
   const implementation = global.fetch.getMockImplementation();
   global.fetch.mockImplementation(async (url, options) => {
@@ -866,6 +933,27 @@ test('movil no cambia los estados de una lista guardada al abrirla', async () =>
   const dialog = within(await screen.findByRole('dialog'));
   expect(dialog.getByRole('button', { name: 'Perez, Ana: Ausente' })).toBeInTheDocument();
   expect(dialog.getByRole('button', { name: 'Guardar asistencia' })).toBeDisabled();
+  fireEvent.click(dialog.getByRole('button', { name: 'Perez, Ana: Ausente' }));
+  fireEvent.click(dialog.getByRole('button', { name: 'Guardar asistencia' }));
+  expect(await screen.findByText('Asistencia guardada.')).toBeInTheDocument();
+  const writes = global.fetch.mock.calls.filter(([, options]) => options.method === 'PUT');
+  expect(JSON.parse(writes[0][1].body)).toMatchObject({
+    version: 2,
+    registros: [
+      { alumno: 'alumno-a', estado: 'justificado', observacion: '' },
+      { alumno: 'alumno-b', estado: 'ausente', observacion: '' }
+    ]
+  });
+});
+
+test('movil cierra una lista sin cambios sin pedir confirmacion', async () => {
+  useMediaQuery.mockReturnValue(true);
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: 'Pasar lista' }));
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cerrar lista' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  expect(global.fetch.mock.calls.filter(([, options]) => options.method === 'PUT')).toHaveLength(0);
 });
 
 test('confirmacion integrada permite seguir editando y conserva el borrador', async () => {
@@ -886,7 +974,9 @@ test('en movil descartar cierra la lista sin guardar asistencia', async () => {
   useMediaQuery.mockReturnValue(true);
   mount();
   fireEvent.click(await screen.findByRole('button', { name: 'Pasar lista' }));
-  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cerrar lista' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.click(dialog.getByRole('button', { name: 'Perez, Ana: Sin marcar' }));
+  fireEvent.click(dialog.getByRole('button', { name: 'Cerrar lista' }));
   const confirmacion = within(await screen.findByRole('alertdialog'));
   fireEvent.click(confirmacion.getByRole('button', { name: 'Descartar cambios' }));
   await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());

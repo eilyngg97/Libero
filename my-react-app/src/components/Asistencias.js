@@ -163,7 +163,7 @@ function ListaMovil({ registros, categorias, editable, saving, cambiarRegistro }
     grupos.get(categoria).push(item);
   });
   const colores = { presente: '#16834b', ausente: '#ce4255', justificado: '#ad5b09', '': '#737784' };
-  const siguiente = { presente: 'ausente', ausente: 'justificado', justificado: 'presente', '': 'presente' };
+  const siguiente = { presente: 'ausente', ausente: 'justificado', justificado: '', '': 'presente' };
   return <>
     {[...grupos].filter(([, alumnos]) => alumnos.length).map(([categoria, alumnos]) => <Box component="section" key={categoria} aria-label={categoria} sx={{ mb: 2.5 }}>
       <Typography component="h3" sx={{ fontSize: 12, fontWeight: 800, color: '#777b87', mb: 1.5, textTransform: 'uppercase', overflowWrap: 'anywhere' }}>{categoria}</Typography>
@@ -174,7 +174,7 @@ function ListaMovil({ registros, categorias, editable, saving, cambiarRegistro }
           const color = colores[item.estado] || colores[''];
           return <Box key={item.alumno} sx={{ minWidth: 0, textAlign: 'center' }}>
             <Tooltip title={`${item.nombre}: ${ESTADOS[item.estado] || 'Sin marcar'}`}>
-              <ButtonBase aria-label={`${item.nombre}: ${ESTADOS[item.estado] || 'Sin marcar'}`} disabled={!editable || saving} onClick={() => cambiarRegistro(item.alumno, { estado: siguiente[item.estado] || 'presente' })} sx={{ width: '100%', maxWidth: 72, aspectRatio: '1', borderRadius: '50%', p: '3px', position: 'relative', border: `2px solid ${item.estado === 'presente' ? 'transparent' : color}`, '&.Mui-focusVisible': { outline: '3px solid #3530a0', outlineOffset: 3 } }}>
+              <ButtonBase aria-label={`${item.nombre}: ${ESTADOS[item.estado] || 'Sin marcar'}`} disabled={!editable || saving} onClick={() => cambiarRegistro(item.alumno, { estado: siguiente[item.estado] ?? 'presente' })} sx={{ width: '100%', maxWidth: 72, aspectRatio: '1', borderRadius: '50%', p: '3px', position: 'relative', border: `2px solid ${item.estado === 'presente' ? 'transparent' : color}`, '&.Mui-focusVisible': { outline: '3px solid #3530a0', outlineOffset: 3 } }}>
                 <Avatar src={mediaUrl(item.foto) || undefined} alt="" sx={{ width: '100%', height: '100%', bgcolor: '#ededff', color: '#4643bd', fontSize: 19, fontWeight: 800, opacity: item.estado === 'ausente' ? 0.45 : 1 }}>{iniciales}</Avatar>
                 <Box component="span" aria-hidden="true" sx={{ position: 'absolute', right: 0, bottom: 0, width: 21, height: 21, borderRadius: '50%', bgcolor: color, color: '#fff', border: '2px solid white', display: 'grid', placeItems: 'center', fontSize: 11, fontWeight: 800 }}>{item.estado === 'presente' ? <CheckIcon sx={{ fontSize: 13 }} /> : item.estado === 'ausente' ? 'A' : item.estado === 'justificado' ? 'J' : '?'}</Box>
               </ButtonBase>
@@ -280,9 +280,7 @@ function AsistenciasSede({ sede }) {
     setAbriendo(true); setError(''); setDialogError(''); setDirty(false); setBusqueda(''); setMensaje('');
     try {
       const data = await api(sedeId, `lista/${sesion.grupo}?fecha=${sesion.fecha}`);
-      const iniciarPresentes = esMovil && canManage && !data.tomada && data.fecha <= hoy && data.registros.length > 0;
-      setLista(iniciarPresentes ? { ...data, registros: data.registros.map(item => ({ ...item, estado: 'presente' })) } : data);
-      setDirty(iniciarPresentes);
+      setLista(data);
     }
     catch (err) { setError(err.message); }
     finally { setAbriendo(false); }
@@ -372,19 +370,44 @@ function AsistenciasSede({ sede }) {
         </Stack>
         <Button variant="outlined" startIcon={<TodayOutlinedIcon />} onClick={() => setFecha(fechaHoy())} sx={{ ...ESTILO_BOTON_CABECERA, color: '#9a3412', boxShadow: 'none', alignSelf: { xs: 'flex-end', sm: 'center' } }}>Hoy</Button>
       </Stack>}
-      {tab === 'grupos' && canManage && <Button variant="contained" startIcon={<AddIcon />} onClick={() => editarGrupo(nuevoGrupo())} sx={{ ...primary, mb: 2 }}>Nuevo grupo</Button>}
+      {tab === 'grupos' && <Stack direction="row" justifyContent="space-between" alignItems="center" gap={2} mb={2.5}>
+        <Box sx={{ minWidth: 0 }}>
+          <Typography component="h2" sx={{ fontSize: 16, fontWeight: 800, color: '#202c50' }}>{grupos.some(grupo => !grupo.activo) ? 'Grupos de entrenamiento' : 'Grupos activos'}</Typography>
+          <Typography sx={{ fontSize: 13, color: '#64748b', mt: 0.5 }}>Organiza horarios, categorías y responsables.</Typography>
+        </Box>
+        {canManage && <Button variant="contained" startIcon={<AddIcon />} onClick={() => editarGrupo(nuevoGrupo())} sx={{ ...primary, minHeight: 44, px: 2, borderRadius: 2.5, fontSize: 12, fontWeight: 700, flexShrink: 0, boxShadow: '0 4px 12px rgba(32,29,88,.16)' }}>Nuevo grupo</Button>}
+      </Stack>}
       {loading ? <Box role="status" sx={{ py: 6, textAlign: 'center' }}><CircularProgress size={28} /><Typography>Cargando...</Typography></Box> : !error && <>
         {tab === 'historial' ? <HistorialAsistencias reporte={historial} mes={mes} onMes={setMes} onAbrirLista={abrirLista} abriendo={abriendo} /> : tab === 'grupos' ? <>
-          {!grupos.length && <Alert severity="info">No hay grupos de entrenamiento en esta sede.</Alert>}
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(3, minmax(0, 1fr))' }, gap: 2 }}>
-            {grupos.map(grupo => <Box key={grupo._id} sx={{ border: '1px solid #e7e7ed', borderRadius: 2, p: 2, minWidth: 0 }}>
-              <Stack direction="row" justifyContent="space-between" alignItems="flex-start" gap={1}><Typography component="h2" sx={{ fontWeight: 700, fontSize: 17, overflowWrap: 'anywhere' }}>{grupo.nombre}</Typography>{canManage && <Tooltip title="Editar grupo"><IconButton size="small" aria-label={`Editar ${grupo.nombre}`} onClick={() => editarGrupo({ ...grupo })}><EditOutlinedIcon fontSize="small" /></IconButton></Tooltip>}</Stack>
-              <Chip size="small" label={grupo.activo ? 'Activo' : 'Inactivo'} sx={{ my: 1, bgcolor: grupo.activo ? '#ddf7e9' : '#f1f2f4' }} />
-              <Typography sx={{ fontSize: 13, mb: 1 }}>{grupo.dias.map(dia => DIAS[dia]).join(', ')}</Typography>
-              <Typography sx={{ fontWeight: 700, mb: 1 }}>{horaTexto(grupo.hora_inicio)} - {horaTexto(grupo.hora_fin)}</Typography>
+          {!grupos.length && <Alert severity="info" sx={{ mb: 2 }}>No hay grupos de entrenamiento en esta sede.</Alert>}
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(2, minmax(0, 1fr))' }, gap: 2 }}>
+            {grupos.map(grupo => <Box component="article" aria-label={`Grupo ${grupo.nombre}`} key={grupo._id} sx={{ border: '1px solid #e2e8f0', borderTop: `5px solid ${grupo.activo ? '#FF7A18' : '#94a3b8'}`, borderRadius: 3, p: { xs: 2, sm: 2.5 }, minWidth: 0, bgcolor: '#fff', display: 'flex', flexDirection: 'column', gap: 2, boxShadow: '0 2px 4px rgba(15,23,42,.05)' }}>
+              <Stack direction="row" alignItems="flex-start" gap={1.5}>
+                <Avatar variant="rounded" sx={{ width: 42, height: 42, bgcolor: '#eff0ff', color: '#5145cd', fontSize: 13, fontWeight: 800, borderRadius: 2 }}>{grupo.categorias[0]?.split('/')[0].trim() || <GroupsOutlinedIcon />}</Avatar>
+                <Box sx={{ minWidth: 0, flex: 1 }}>
+                  <Typography component="h3" sx={{ fontWeight: 800, fontSize: 16, overflowWrap: 'anywhere' }}>{grupo.nombre}</Typography>
+                  <Stack direction="row" alignItems="center" gap={0.75} mt={0.5} sx={{ color: grupo.activo ? '#187349' : '#64748b' }}><Box component="span" aria-hidden="true" sx={{ width: 5, height: 5, borderRadius: '50%', bgcolor: 'currentColor', flexShrink: 0 }} /><Typography sx={{ fontSize: 11, fontWeight: 700 }}>{grupo.activo ? 'Grupo activo' : 'Grupo inactivo'}</Typography></Stack>
+                </Box>
+                {canManage && <Tooltip title="Editar grupo"><IconButton aria-label={`Editar ${grupo.nombre}`} onClick={() => editarGrupo(grupo)} sx={{ width: 36, height: 36, border: '1px solid #e2e8f0', borderRadius: 1.5, color: '#64748b', '&:hover': { bgcolor: '#f8fafc' } }}><EditOutlinedIcon sx={{ fontSize: 17 }} /></IconButton></Tooltip>}
+              </Stack>
+              <Box component="dl" sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 1.25, m: 0 }}>
+                <Box sx={{ minWidth: 0, bgcolor: '#f8fafc', p: 1.5, borderRadius: 2 }}><Typography component="dt" sx={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.5, textTransform: 'uppercase', color: '#64748b' }}>Entrenamiento</Typography><Typography component="dd" aria-label={grupo.dias.map(dia => DIAS[dia]).join(', ')} sx={{ m: 0, mt: 0.5, fontSize: 12, fontWeight: 700, overflowWrap: 'anywhere' }}>{grupo.dias.map(dia => DIAS[dia].slice(0, 3)).join(' · ')}</Typography></Box>
+                <Box sx={{ minWidth: 0, bgcolor: '#f8fafc', p: 1.5, borderRadius: 2 }}><Typography component="dt" sx={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.5, textTransform: 'uppercase', color: '#64748b' }}>Horario</Typography><Typography component="dd" sx={{ m: 0, mt: 0.5, fontSize: 12, fontWeight: 700 }}>{horaTexto(grupo.hora_inicio)} - {horaTexto(grupo.hora_fin)}</Typography></Box>
+              </Box>
               <Categorias categorias={grupo.categorias} />
-              <Typography sx={{ color: '#747984', fontSize: 13, mt: 1, overflowWrap: 'anywhere' }}>{[entrenadoresDelGrupo(grupo).join(', '), grupo.cancha].filter(Boolean).join(' · ')}</Typography>
+              <Stack gap={1.25} sx={{ borderTop: '1px solid #edf0f5', pt: 1.5, mt: 'auto', color: '#64748b' }}>
+                <Stack direction="row" justifyContent="space-between" gap={1.5} flexWrap="wrap">
+                  <Stack direction="row" alignItems="center" gap={0.75}><GroupsOutlinedIcon sx={{ fontSize: 16 }} /><Typography sx={{ fontSize: 12 }}>{Number.isFinite(grupo.total) ? `${grupo.total} ${grupo.total === 1 ? 'integrante' : 'integrantes'}` : 'Integrantes no disponibles'}</Typography></Stack>
+                  {grupo.cancha && <Stack direction="row" alignItems="center" gap={0.75} sx={{ minWidth: 0 }}><LocationOnOutlinedIcon sx={{ fontSize: 16, flexShrink: 0 }} /><Typography sx={{ fontSize: 12, overflowWrap: 'anywhere' }}>{grupo.cancha}</Typography></Stack>}
+                </Stack>
+                {entrenadoresDelGrupo(grupo).length > 0 && <Stack direction="row" alignItems="center" gap={0.75} sx={{ minWidth: 0 }}><PersonOutlineIcon sx={{ fontSize: 16, flexShrink: 0 }} /><Typography sx={{ fontSize: 12, overflowWrap: 'anywhere' }}>{entrenadoresDelGrupo(grupo).join(', ')}</Typography></Stack>}
+              </Stack>
             </Box>)}
+            {canManage && <ButtonBase onClick={() => editarGrupo(nuevoGrupo())} sx={{ minHeight: 268, p: 3, border: '1px dashed #cbd5e1', borderRadius: 3, bgcolor: '#fbfcfe', display: 'flex', flexDirection: 'column', gap: 1, color: '#64748b', textAlign: 'center', '&:hover': { bgcolor: '#f8fafc', borderColor: '#FF7A18' }, '&.Mui-focusVisible': { outline: '2px solid #201d58', outlineOffset: 2 } }}>
+              <Box component="span" sx={{ display: 'grid', placeItems: 'center', width: 44, height: 44, mb: 1, bgcolor: '#fff', border: '1px solid #edf0f5', borderRadius: 2 }}><AddIcon sx={{ fontSize: 20 }} /></Box>
+              <Typography component="span" sx={{ fontSize: 14, fontWeight: 800, color: '#202c50' }}>Crear otro grupo</Typography>
+              <Typography component="span" sx={{ fontSize: 13 }}>Define días, horarios y categorías.</Typography>
+            </ButtonBase>}
           </Box>
         </> : <>
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 2fr) minmax(260px, 1fr)' }, alignItems: 'start', gap: 2.5 }}>
@@ -442,32 +465,38 @@ function AsistenciasSede({ sede }) {
         </>}
       </>}
 
-      <Dialog open={Boolean(grupoEditar)} onClose={cerrarDialogo} fullWidth maxWidth="sm" PaperProps={{ sx: { borderRadius: 2, m: { xs: 1, sm: 3 }, width: { xs: 'calc(100% - 16px)', sm: '100%' } } }}>
+      <Dialog open={Boolean(grupoEditar)} onClose={cerrarDialogo} fullWidth maxWidth="sm" aria-labelledby="asistencia-grupo-titulo" PaperProps={{ sx: { borderRadius: 3, m: { xs: 1, sm: 3 }, width: { xs: 'calc(100% - 16px)', sm: 'calc(100% - 48px)' }, maxHeight: 'calc(100dvh - 32px)', overflow: 'hidden' } }}>
         <Box component="form" onSubmit={guardarGrupo} sx={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1, overflow: 'hidden' }}>
-          <DialogTitle sx={{ pr: 6, fontWeight: 700, flexShrink: 0 }}>{grupoEditar?._id ? 'Editar grupo' : 'Nuevo grupo'}<IconButton aria-label="Cerrar grupo" disabled={saving} onClick={cerrarDialogo} sx={{ position: 'absolute', right: 8, top: 8 }}><CloseIcon /></IconButton></DialogTitle>
-          {grupoEditar && <DialogContent dividers sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 2 }}>
+          <DialogTitle component="div" id="asistencia-grupo-cabecera" sx={{ position: 'relative', overflow: 'hidden', display: 'flex', alignItems: 'center', gap: 1.5, px: { xs: 2, sm: 3 }, py: 2.25, pr: 8, bgcolor: '#202c50', color: '#fff', flexShrink: 0, '&::after': { content: '""', position: 'absolute', width: 140, height: 140, right: -40, top: -70, border: '24px solid rgba(255,255,255,.035)', borderRadius: '50%', pointerEvents: 'none' } }}>
+            <Box sx={{ display: 'grid', placeItems: 'center', width: 36, height: 36, flexShrink: 0, borderRadius: 2, bgcolor: 'rgba(255,255,255,.1)' }}><GroupsOutlinedIcon sx={{ fontSize: 20 }} /></Box>
+            <Box sx={{ minWidth: 0 }}><Typography component="h2" id="asistencia-grupo-titulo" sx={{ fontSize: 19, fontWeight: 800 }}>{grupoEditar?._id ? 'Editar grupo' : 'Nuevo grupo'}</Typography><Typography sx={{ fontSize: 11, mt: 0.25, color: '#c4cee4' }}>Configura su rutina de entrenamiento.</Typography></Box>
+            <IconButton aria-label="Cerrar grupo" disabled={saving} onClick={cerrarDialogo} sx={{ position: 'absolute', right: 12, top: 12, width: 44, height: 44, color: '#dce4f6', zIndex: 1, '&:hover': { bgcolor: 'rgba(255,255,255,.1)' } }}><CloseIcon sx={{ fontSize: 20 }} /></IconButton>
+          </DialogTitle>
+          {grupoEditar && <DialogContent dividers sx={{ display: 'flex', flexDirection: 'column', gap: 2, px: { xs: 2, sm: 3 }, py: 2, '&:first-of-type': { pt: 2 }, '& .MuiInputLabel-root': { position: 'static', transform: 'none', maxWidth: 'none', mb: 0.75, fontSize: 11, fontWeight: 700, lineHeight: 1.4, color: '#52627e' }, '& .MuiInputLabel-root.Mui-focused': { color: '#52627e' }, '& .MuiOutlinedInput-root': { minHeight: 44, borderRadius: 2, bgcolor: '#f8fafc', fontSize: 13, '& fieldset': { borderColor: '#e2e8f0' }, '&:hover fieldset': { borderColor: '#94a3b8' }, '&.Mui-focused': { bgcolor: '#fff', boxShadow: '0 0 0 3px rgba(99,102,241,.12)' }, '&.Mui-focused fieldset': { borderColor: '#818cf8', borderWidth: 1 }, '& legend': { display: 'none' } }, '& .MuiAutocomplete-tag': { maxWidth: 'calc(100% - 8px)', height: 'auto', minHeight: 24, fontSize: 11, '& .MuiChip-label': { whiteSpace: 'normal', py: 0.25, overflowWrap: 'anywhere' } } }}>
             {dialogError && <Alert severity="error">{dialogError}</Alert>}
-            <TextField required label="Nombre del grupo" value={grupoEditar.nombre} onChange={event => cambiarGrupo({ nombre: event.target.value })} inputProps={{ maxLength: 100 }} />
+            <TextField autoFocus required size="small" label="Nombre del grupo" placeholder="Ej. Categoría U13" value={grupoEditar.nombre} onChange={event => cambiarGrupo({ nombre: event.target.value })} InputLabelProps={{ shrink: true }} inputProps={{ maxLength: 100 }} />
             <Box>
-              <Typography sx={{ fontSize: 14, fontWeight: 700, color: '#374151', mb: 1 }}>Dias de entrenamiento</Typography>
+              <Typography sx={{ fontSize: 11, fontWeight: 700, color: '#52627e', mb: 0.75 }}>Días de entrenamiento</Typography>
               <ToggleButtonGroup value={grupoEditar.dias} onChange={(_, dias) => cambiarGrupo({ dias })} aria-label="Dias de entrenamiento" sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(4, minmax(0, 1fr))', sm: 'repeat(7, minmax(0, 1fr))' }, gap: 0.75 }}>
-                {[1, 2, 3, 4, 5, 6, 0].map(dia => <ToggleButton key={dia} value={dia} aria-label={DIAS[dia]} sx={{ '&&': { m: 0, width: '100%', minWidth: 0, height: 58, p: 0.5, border: '1px solid #d1d5db', borderRadius: 1.5, display: 'flex', flexDirection: 'column', gap: 0.25, color: '#4b5563', bgcolor: '#fff', fontSize: 12, fontWeight: 700, letterSpacing: 0, textTransform: 'none', '&:hover': { bgcolor: '#f3f4f6', borderColor: '#9ca3af' }, '&.Mui-selected': { ...primary, borderColor: primary.bgcolor, '&:hover': { ...primary['&:hover'], borderColor: primary['&:hover'].bgcolor } }, '&.Mui-focusVisible': { outline: '2px solid #6b7280', outlineOffset: 2 } } }}>
-                  <CheckIcon sx={{ fontSize: 18, visibility: grupoEditar.dias.includes(dia) ? 'visible' : 'hidden' }} />
+                {[1, 2, 3, 4, 5, 6, 0].map(dia => <ToggleButton key={dia} value={dia} aria-label={DIAS[dia]} sx={{ '&&': { m: 0, width: '100%', minWidth: 0, height: 44, p: 0.5, border: '1px solid #e2e8f0', borderRadius: 2, color: '#52627e', bgcolor: '#fff', fontSize: 11, fontWeight: 700, letterSpacing: 0, textTransform: 'none', '&:hover': { bgcolor: '#f8fafc', borderColor: '#94a3b8' }, '&.Mui-selected': { bgcolor: '#202c50', color: '#fff', borderColor: '#202c50', '&:hover': { bgcolor: '#2d3c65', borderColor: '#2d3c65' } }, '&.Mui-focusVisible': { outline: '2px solid #202c50', outlineOffset: 2 } } }}>
                   {DIAS[dia].slice(0, 3)}
                 </ToggleButton>)}
               </ToggleButtonGroup>
             </Box>
-            <Stack direction={{ xs: 'column', sm: 'row' }} gap={2}><TextField fullWidth required type="time" label="Hora de inicio" value={grupoEditar.hora_inicio} onChange={event => cambiarGrupo({ hora_inicio: event.target.value })} InputLabelProps={{ shrink: true }} /><TextField fullWidth required type="time" label="Hora de fin" value={grupoEditar.hora_fin} onChange={event => cambiarGrupo({ hora_fin: event.target.value })} InputLabelProps={{ shrink: true }} /></Stack>
-            <Autocomplete multiple options={categorias} value={grupoEditar.categorias} disableCloseOnSelect onChange={(_, value) => cambiarGrupo({ categorias: value })} renderOption={(props, option, { selected }) => { const { key, ...other } = props; return <li key={key} {...other}><Checkbox checked={selected} size="small" />{option}</li>; }} renderInput={params => <TextField {...params} label="Categorias" />} />
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 1.75 }}>
+              <TextField fullWidth required size="small" type="time" label="Hora de inicio" value={grupoEditar.hora_inicio} onChange={event => cambiarGrupo({ hora_inicio: event.target.value })} InputLabelProps={{ shrink: true }} />
+              <TextField fullWidth required size="small" type="time" label="Hora de fin" value={grupoEditar.hora_fin} onChange={event => cambiarGrupo({ hora_fin: event.target.value })} InputLabelProps={{ shrink: true }} />
+              <Autocomplete multiple size="small" options={categorias} value={grupoEditar.categorias} disableCloseOnSelect onChange={(_, value) => cambiarGrupo({ categorias: value })} sx={{ minWidth: 0 }} renderOption={(props, option, { selected }) => { const { key, ...other } = props; return <li key={key} {...other}><Checkbox checked={selected} size="small" />{option}</li>; }} renderInput={params => <TextField {...params} label="Categorias" placeholder={grupoEditar.categorias.length ? '' : 'Seleccionar categorías'} InputLabelProps={{ ...params.InputLabelProps, shrink: true }} />} />
+              <Autocomplete multiple size="small" freeSolo autoSelect openOnFocus selectOnFocus handleHomeEndKeys filterSelectedOptions options={entrenadores} value={grupoEditar.entrenadores} onChange={(_, value) => cambiarGrupo({ entrenadores: [...new Set(value.map(nombre => nombre.trim()).filter(Boolean))] })} sx={{ minWidth: 0 }} renderInput={params => <TextField {...params} label="Entrenadores" placeholder={grupoEditar.entrenadores.length ? '' : 'Seleccionar entrenador'} InputLabelProps={{ ...params.InputLabelProps, shrink: true }} inputProps={{ ...params.inputProps, maxLength: 100, autoComplete: 'off' }} />} />
+            </Box>
             {!categorias.length && <Alert severity="info">No hay categorias configuradas para esta academia.</Alert>}
+            <TextField size="small" label="Cancha o sede" placeholder="Ej. Cancha principal" value={grupoEditar.cancha} onChange={event => cambiarGrupo({ cancha: event.target.value })} InputLabelProps={{ shrink: true }} inputProps={{ maxLength: 100 }} />
             <IntegrantesGrupo grupo={grupoEditar} atletas={atletas} categorias={categorias} loading={cargandoAtletas} error={errorAtletas} onRetry={() => setRevisionAtletas(value => value + 1)} disabled={saving} onChange={cambiarGrupo} />
-            <Autocomplete multiple freeSolo autoSelect openOnFocus selectOnFocus handleHomeEndKeys filterSelectedOptions options={entrenadores} value={grupoEditar.entrenadores} onChange={(_, value) => cambiarGrupo({ entrenadores: [...new Set(value.map(nombre => nombre.trim()).filter(Boolean))] })} renderInput={params => <TextField {...params} label="Entrenadores" inputProps={{ ...params.inputProps, maxLength: 100, autoComplete: 'off' }} />} />
-            <TextField label="Cancha" value={grupoEditar.cancha} onChange={event => cambiarGrupo({ cancha: event.target.value })} inputProps={{ maxLength: 100 }} />
             {grupoEditar._id && <FormControlLabel control={<Switch checked={grupoEditar.activo} onChange={(_, activo) => cambiarGrupo({ activo })} />} label="Grupo activo" />}
           </DialogContent>}
-          <DialogActions sx={{ flexShrink: 0, px: { xs: 2, sm: 3 }, py: 2, gap: 1.25, bgcolor: '#f9fafb', flexDirection: { xs: 'column-reverse', sm: 'row' }, '& > :not(style) ~ :not(style)': { ml: 0 } }}>
-            <Button variant="outlined" startIcon={<CloseIcon />} disabled={saving} onClick={cerrarDialogo} sx={{ '&&': { m: 0, minHeight: 44, minWidth: 112, width: { xs: '100%', sm: 'auto' }, px: 2.5, py: 1, borderRadius: 1.5, fontSize: 14, fontWeight: 700, textTransform: 'none', color: '#475569', borderColor: '#cbd5e1', bgcolor: '#fff', '&:hover': { bgcolor: '#f3f4f6', borderColor: '#94a3b8' }, '&.Mui-focusVisible': { outline: '2px solid #6b7280', outlineOffset: 2 }, '&.Mui-disabled': { color: '#9ca3af', borderColor: '#e5e7eb', bgcolor: '#f9fafb' } } }}>Cancelar</Button>
-            <Button type="submit" variant="contained" disableElevation startIcon={saving ? <CircularProgress size={18} color="inherit" /> : <SaveOutlinedIcon />} disabled={saving || !grupoEditar?.dias.length || !grupoEditar?.categorias.length} sx={{ '&&': { ...primary, m: 0, minHeight: 44, minWidth: 176, width: { xs: '100%', sm: 'auto' }, px: 2.5, py: 1, borderRadius: 1.5, fontSize: 14, fontWeight: 700, textTransform: 'none', '&.Mui-focusVisible': { outline: '2px solid #6b7280', outlineOffset: 2 }, '&.Mui-disabled': { bgcolor: '#e5e7eb', color: '#6b7280' } } }}>{saving ? 'Guardando...' : 'Guardar grupo'}</Button>
+          <DialogActions sx={{ flexShrink: 0, px: { xs: 2, sm: 3 }, py: 1.5, gap: 1, bgcolor: '#fff', flexDirection: { xs: 'column-reverse', sm: 'row' }, '& > :not(style) ~ :not(style)': { ml: 0 } }}>
+            <Button variant="outlined" disabled={saving} onClick={cerrarDialogo} sx={{ '&&': { m: 0, minHeight: 44, width: { xs: '100%', sm: 'auto' }, px: 2, borderRadius: 2, fontSize: 12, fontWeight: 700, textTransform: 'none', color: '#475569', borderColor: '#e2e8f0', bgcolor: '#fff', '&:hover': { bgcolor: '#f8fafc', borderColor: '#94a3b8' }, '&.Mui-focusVisible': { outline: '2px solid #202c50', outlineOffset: 2 }, '&.Mui-disabled': { color: '#9ca3af', borderColor: '#e5e7eb', bgcolor: '#f9fafb' } } }}>Cancelar</Button>
+            <Button type="submit" variant="contained" disableElevation startIcon={saving ? <CircularProgress size={16} color="inherit" /> : <SaveOutlinedIcon sx={{ fontSize: 16 }} />} disabled={saving || !grupoEditar?.dias.length || !grupoEditar?.categorias.length} sx={{ '&&': { m: 0, minHeight: 44, width: { xs: '100%', sm: 'auto' }, px: 2, borderRadius: 2, fontSize: 12, fontWeight: 700, textTransform: 'none', bgcolor: '#e85724', color: '#fff', '&:hover': { bgcolor: '#cc4516' }, '&.Mui-focusVisible': { outline: '2px solid #202c50', outlineOffset: 2 }, '&.Mui-disabled': { bgcolor: '#e5e7eb', color: '#6b7280' } } }}>{saving ? 'Guardando...' : 'Guardar grupo'}</Button>
           </DialogActions>
         </Box>
       </Dialog>
@@ -475,7 +504,8 @@ function AsistenciasSede({ sede }) {
       <Dialog open={Boolean(lista)} onClose={cerrarDialogo} fullScreen={esMovil} fullWidth maxWidth="md" aria-labelledby="asistencia-lista-titulo" PaperProps={{ sx: esMovil ? { m: 0, width: '100%', height: '100dvh', maxHeight: '100dvh', borderRadius: 0 } : { m: 3, width: 'calc(100% - 48px)', maxWidth: 760, maxHeight: 'calc(100dvh - 48px)', borderRadius: 3, overflow: 'hidden', boxShadow: '0 24px 80px rgba(15,23,42,.24)' } }}>
         {esMovil ? <DialogTitle component="div" sx={{ px: 2, pt: 'max(12px, env(safe-area-inset-top))', pb: 1.5, borderBottom: '1px solid #efeff4' }}>
           <Stack direction="row" alignItems="center" gap={0.5} mb={0.5}><Tooltip title="Volver"><IconButton size="small" aria-label="Cerrar lista" disabled={saving} onClick={cerrarDialogo}><ChevronLeftIcon /></IconButton></Tooltip><Typography sx={{ fontSize: 12, color: '#777b87', overflowWrap: 'anywhere' }}>{lista?.nombre}{lista && ` · ${horaTexto(lista.hora_inicio)}`}</Typography></Stack>
-          <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1}><Typography component="h2" id="asistencia-lista-titulo" sx={{ fontSize: 23, fontWeight: 800 }}>¿Quién faltó?</Typography><Typography aria-label={`${lista?.registros.filter(item => item.estado === 'presente').length || 0} de ${lista?.registros.length || 0} presentes`} sx={{ color: '#18796d', fontSize: 17, fontWeight: 800 }}>{lista?.registros.filter(item => item.estado === 'presente').length || 0}/{lista?.registros.length || 0}</Typography></Stack>
+          <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1}><Typography component="h2" id="asistencia-lista-titulo" sx={{ fontSize: 23, fontWeight: 800 }}>Asistencia</Typography><Typography aria-live="polite" aria-label={`${lista?.registros.filter(item => item.estado === 'presente').length || 0} de ${lista?.registros.length || 0} presentes`} sx={{ color: '#18796d', fontSize: 17, fontWeight: 800 }}>{lista?.registros.filter(item => item.estado === 'presente').length || 0}/{lista?.registros.length || 0} presentes</Typography></Stack>
+          {editable && <Typography sx={{ mt: 0.5, fontSize: 12, color: '#64748b' }}>Toca a cada atleta para cambiar su estado.</Typography>}
         </DialogTitle> : <DialogTitle component="div" id="asistencia-lista-cabecera" sx={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 1.5, flexShrink: 0, px: 3, py: 2.5, pr: 8, bgcolor: '#202c50', color: '#fff', overflow: 'hidden', '&::after': { content: '""', position: 'absolute', width: 140, height: 140, right: -40, top: -70, border: '24px solid rgba(255,255,255,.035)', borderRadius: '50%', pointerEvents: 'none' } }}>
           <Box sx={{ display: 'grid', placeItems: 'center', width: 44, height: 44, flexShrink: 0, borderRadius: 2, bgcolor: 'rgba(255,255,255,.1)' }}><GroupsOutlinedIcon aria-hidden="true" /></Box>
           <Box sx={{ minWidth: 0 }}>

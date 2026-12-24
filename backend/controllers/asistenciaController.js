@@ -45,12 +45,15 @@ const handle = (action) => async (req, res) => {
 };
 const resumen = (lista) => ({ ...lista, presentes: lista.registros.filter(item => item.estado === 'presente').length, sin_marcar: lista.registros.filter(item => !item.estado).length, total: lista.registros.length });
 const snapshot = (grupo) => ({ ...Object.fromEntries(['nombre', 'hora_inicio', 'hora_fin', 'categorias', 'entrenador', 'cancha'].map(key => [key, grupo[key]])), entrenadores: Array.isArray(grupo.entrenadores) ? grupo.entrenadores : [grupo.entrenador].filter(Boolean) });
-async function alumnosGrupo(Alumno, sede, grupo) {
+function filtroAlumnosGrupo(sede, grupo) {
   const filtro = { sede, activo: { $ne: false }, dado_de_baja: { $ne: true }, estado: { $nin: ['Baja', 'Inactivo', 'baja', 'inactivo'] } };
   if (grupo.alumnos_adicionales?.length) filtro.$or = [{ categoria: { $in: grupo.categorias } }, { _id: { $in: grupo.alumnos_adicionales } }];
   else filtro.categoria = { $in: grupo.categorias };
   if (grupo.alumnos_excluidos?.length) filtro._id = { $nin: grupo.alumnos_excluidos };
-  return Alumno.find(filtro).select('_id nombres apellidos categoria foto').sort({ apellidos: 1, nombres: 1 }).lean();
+  return filtro;
+}
+async function alumnosGrupo(Alumno, sede, grupo) {
+  return Alumno.find(filtroAlumnosGrupo(sede, grupo)).select('_id nombres apellidos categoria foto').sort({ apellidos: 1, nombres: 1 }).lean();
 }
 exports.atletas = handle(async (req, res) => {
   const { Alumno, sede } = await contexto(req);
@@ -58,11 +61,12 @@ exports.atletas = handle(async (req, res) => {
   return res.json({ atletas: alumnos.map(alumno => ({ _id: alumno._id, nombre: `${alumno.apellidos}, ${alumno.nombres}`, categoria: alumno.categoria || '', activo: alumno.activo !== false && alumno.dado_de_baja !== true && !['baja', 'inactivo'].includes(String(alumno.estado || '').toLowerCase()) })) });
 });
 exports.grupos = handle(async (req, res) => {
-  const { GrupoEntrenamiento, TenantConfig, Entrenador, sede } = await contexto(req);
+  const { GrupoEntrenamiento, TenantConfig, Entrenador, Alumno, sede } = await contexto(req);
   const [grupos, config, entrenadores] = await Promise.all([GrupoEntrenamiento.find({ sede }).sort({ hora_inicio: 1 }).lean(), TenantConfig.findOne({ key: 'default' }).select('categorias').lean(), Entrenador.find({}).select('nombre apellido -_id').lean()]);
   const catalogo = (config?.categorias?.reglas || []).map((regla, index) => ({ ...regla, orden: regla.orden ?? index + 1 })).sort((first, second) => first.orden - second.orden).map(regla => regla.etiqueta).filter(Boolean);
   const nombresEntrenadores = [...new Set(entrenadores.map(entrenador => [entrenador.nombre, entrenador.apellido].filter(Boolean).join(' ').trim()).filter(Boolean))].sort((first, second) => first.localeCompare(second, 'es'));
-  return res.json({ grupos, categorias: [...new Set(catalogo)], entrenadores: nombresEntrenadores });
+  const gruposConIntegrantes = await Promise.all(grupos.map(async grupo => ({ ...grupo, total: await Alumno.countDocuments(filtroAlumnosGrupo(sede, grupo)) })));
+  return res.json({ grupos: gruposConIntegrantes, categorias: [...new Set(catalogo)], entrenadores: nombresEntrenadores });
 });
 exports.guardarGrupo = handle(async (req, res) => {
   const fields = validarGrupo(req.body);

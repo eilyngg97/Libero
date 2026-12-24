@@ -69,7 +69,7 @@ describe('Listas por sede y tenant', () => {
     jest.clearAllMocks();
     models = {
       Sede: { findById: jest.fn(() => chain({ _id: sedeId })) },
-      Alumno: { find: jest.fn(() => chain([{ _id: alumnoId, nombres: 'Ana', apellidos: 'Perez', categoria: 'U13' }])), distinct: jest.fn(async () => ['U13']) },
+      Alumno: { find: jest.fn(() => chain([{ _id: alumnoId, nombres: 'Ana', apellidos: 'Perez', categoria: 'U13' }])), countDocuments: jest.fn(async () => 0), distinct: jest.fn(async () => ['U13']) },
       TenantConfig: { findOne: jest.fn(() => chain({ categorias: { reglas: [{ etiqueta: 'U15' }] } })) },
       Entrenador: { find: jest.fn(() => chain([])) },
       GrupoEntrenamiento: { findOne: jest.fn(() => chain({ _id: grupoId, ...grupo, dias: [5], activo: true })), find: jest.fn(() => chain([])), create: jest.fn(async value => value), findOneAndUpdate: jest.fn(async () => null) },
@@ -99,6 +99,24 @@ describe('Listas por sede y tenant', () => {
     await controller.grupos(req, res);
     expect(res.json).toHaveBeenCalledWith({ grupos: [], categorias: [], entrenadores: [] });
     expect(models.Alumno.distinct).not.toHaveBeenCalled();
+  });
+  test('grupos incluye el conteo real con los mismos filtros de integrantes que pasar lista', async () => {
+    const adicional = '507f1f77bcf86cd799439015';
+    const configurado = { _id: grupoId, ...grupo, activo: true, alumnos_adicionales: [adicional], alumnos_excluidos: [alumnoId] };
+    const inactivo = { ...grupo, _id: adicional, activo: false };
+    models.GrupoEntrenamiento.find.mockReturnValue(chain([configurado, inactivo]));
+    models.Alumno.countDocuments.mockResolvedValueOnce(3).mockResolvedValueOnce(0);
+    await controller.grupos(req, res);
+    expect(models.Alumno.countDocuments).toHaveBeenNthCalledWith(1, { sede: sedeId, activo: { $ne: false }, dado_de_baja: { $ne: true }, estado: { $nin: ['Baja', 'Inactivo', 'baja', 'inactivo'] }, $or: [{ categoria: { $in: ['U13'] } }, { _id: { $in: [adicional] } }], _id: { $nin: [alumnoId] } });
+    expect(models.Alumno.countDocuments).toHaveBeenNthCalledWith(2, expect.objectContaining({ sede: sedeId, categoria: { $in: ['U13'] } }));
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ grupos: [{ ...configurado, total: 3 }, { ...inactivo, total: 0 }] }));
+  });
+  test('un error al contar integrantes se informa sin devolver grupos con conteos falsos', async () => {
+    models.GrupoEntrenamiento.find.mockReturnValue(chain([{ _id: grupoId, ...grupo }]));
+    models.Alumno.countDocuments.mockRejectedValue(new Error('Consulta fallida'));
+    await controller.grupos(req, res);
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json).toHaveBeenCalledWith({ error: 'No se pudo completar la operacion de asistencias.' });
   });
   test('conserva el orden guardado de categorias si no tienen campo orden', async () => {
     models.TenantConfig.findOne.mockReturnValue(chain({ categorias: { reglas: [{ etiqueta: 'U7' }, { etiqueta: 'U15' }, { etiqueta: 'LIBRE' }] } }));

@@ -267,6 +267,30 @@ de fecha usan fondos blancos y bordes neutros; el naranja queda en iconos,
 texto e indicador de pestana, con tonos oscuros para mantener el contraste.
 Se conservan el calendario, las flechas y Hoy.
 
+La pestana de grupos muestra tarjetas con acento naranja para grupos activos,
+dias y horario separados, categorias, integrantes, cancha y entrenadores.
+En escritorio se distribuyen en dos columnas y en movil se apilan. Los grupos
+inactivos siguen visibles, con indicador y borde neutros. Nuevo grupo y la
+tarjeta Crear otro grupo abren el mismo formulario compacto con cabecera azul
+marino, etiquetas sobre los campos y guardado naranja. En escritorio, las horas
+y los selectores de categorias y entrenadores se organizan en dos columnas;
+en movil se apilan. Se conservan varios entrenadores, nombres externos y el
+acceso a Editar integrantes del grupo;
+ambas acciones y la edicion requieren permiso de gestion.
+
+El conteo de integrantes requiere el backend actualizado: `/api/asistencias/grupos`
+devuelve `total` por grupo usando los mismos filtros de sede, atletas activos,
+categorias, adicionales y excluidos que pasar lista. Si falta ese dato, se
+muestra "Integrantes no disponibles", no un cero supuesto.
+
+El historial mantiene esa misma linea visual: filtros compactos con etiquetas
+superiores, tarjeta de deportistas con acento naranja y calendario con cabecera
+azul marino. La seleccion de un deportista se destaca en naranja en la tabla y
+en las tarjetas moviles. En escritorio, cualquier celda de la fila abre el
+calendario del deportista; el boton de su nombre conserva el acceso por teclado.
+Se conservan filtros, paginacion, estados, porcentajes,
+exportacion Excel/PDF y apertura de la lista al pulsar un dia registrado.
+
 El resumen suma convocatorias por sesion, no deportistas unicos. Los registros
 pendientes incluyen las listas sin tomar y los alumnos sin marcar de listas
 parciales; las ausencias y justificaciones ya registradas no son pendientes.
