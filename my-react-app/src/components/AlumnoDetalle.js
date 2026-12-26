@@ -28,6 +28,8 @@ import Grid from "@mui/material/Grid";
 import { mediaUrl } from '../utils/mediaUrl';
 import ImageCropDialog, { fileToDataUrl, prepareImageFile } from './ImageCropDialog';
 import AlumnoDocumentos from './AlumnoDocumentos';
+import AlumnoAsistencias from './AlumnoAsistencias';
+import { hasPermission } from '../utils/permissions';
 
 function calcularEdad(fechaNacimiento) {
   if (!fechaNacimiento) return "";
@@ -779,6 +781,7 @@ function AlumnoDetalle() {
           </Box>
 
           <Box sx={{ display: 'grid', gap: 2, width: '100%', maxWidth: { xs: 420, md: 'none' }, mx: { xs: 'auto', md: 0 } }}>
+            {hasPermission('asistencias.view') && ['admin', 'super_admin'].includes(String(localStorage.getItem('rolActivo') || localStorage.getItem('rol') || '').trim().toLowerCase()) && <AlumnoAsistencias alumnoId={id} />}
             <Paper sx={{ p: 2.5, borderRadius: 3, boxShadow: '0 6px 18px rgba(15, 23, 42, 0.06)' }}>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
                 <Box sx={{ width: 26, height: 26, borderRadius: 1.5, bgcolor: '#fff3e6', color: '#f97316', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>

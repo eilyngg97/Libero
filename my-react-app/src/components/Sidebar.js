@@ -35,6 +35,7 @@ import AssessmentOutlinedIcon from '@mui/icons-material/AssessmentOutlined';
 import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ManageAccountsIcon from '@mui/icons-material/ManageAccounts';
+import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
 import { hasAnyPermission, hasPermission } from '../utils/permissions';
 
 
@@ -47,7 +48,7 @@ function getMenuOptions(handleLogout, handleDashboardNavigation) {
   } catch {}
   const dashboardPath = rol === 'usuario'
     ? '/dashboard-usuario'
-    : (rol === 'entrenador' ? '/sin-acceso' : '/dashboard');
+    : (rol === 'entrenador' ? '/dashboard-entrenador' : '/dashboard');
   const options = [
     { text: 'Dashboard', icon: <DashboardIcon />, path: dashboardPath, onClick: handleDashboardNavigation },
   ];
@@ -72,7 +73,10 @@ function getMenuOptions(handleLogout, handleDashboardNavigation) {
   const canViewAspirantes = hasAnyPermission(['aspirantes.view', 'aspirantes.manage']) || esAdminLegacy;
   const canViewLanding = hasAnyPermission(['landing.view', 'landing.manage']) || esAdminLegacy;
 
-  if (rol === 'usuario') {
+  if (rol === 'entrenador') {
+    options.push({ text: 'Mis grupos', icon: <Groups2OutlinedIcon />, path: '/mis-grupos' });
+    options.push({ text: 'Mi perfil', icon: <PersonOutlineIcon />, path: '/mi-perfil' });
+  } else if (rol === 'usuario') {
     options.push({ text: 'Recaudos', icon: <FolderOpenIcon />, path: '/recaudos' });
     options.push({ text: 'Reglamento', icon: <GavelIcon />, path: '/terminos-condiciones' });
   } else if (rol !== 'entrenador') {
@@ -182,7 +186,7 @@ function Sidebar({ variant = 'permanent', open, onClose }) {
   const handleDashboardNavigation = async () => {
     const rol = String(localStorage.getItem('rolActivo') || localStorage.getItem('rol') || '').trim().toLowerCase();
     if (rol === 'entrenador') {
-      navigate('/sin-acceso');
+      navigate('/dashboard-entrenador');
       if (variant === 'temporary' && onClose) onClose();
       return;
     }

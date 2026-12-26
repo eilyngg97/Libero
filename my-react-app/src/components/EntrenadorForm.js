@@ -418,7 +418,7 @@ function EntrenadorForm({ onSuccess, onCancel, mode = 'create', entrenadorData =
         setSuccess('Perfil de entrenador actualizado correctamente.');
         if (onSuccess) onSuccess(data?.entrenador || null);
       } else {
-        setSuccess('Entrenador creado. Usuario rol entrenador generado con contrasena inicial igual a la cedula.');
+        setSuccess(`Entrenador creado. Usuario: ${data?.usuario?.email || form.correo}. Contraseña inicial: su cédula.`);
         setForm(initialForm);
         setFotoFile(null);
         setPreviewFoto('');
@@ -449,7 +449,8 @@ function EntrenadorForm({ onSuccess, onCancel, mode = 'create', entrenadorData =
     children,
     shrink,
     gridColumn,
-    selectProps
+    selectProps,
+    helperText
   }) => (
     <TextField
       label={label}
@@ -458,6 +459,7 @@ function EntrenadorForm({ onSuccess, onCancel, mode = 'create', entrenadorData =
       placeholder={placeholder}
       required={required}
       type={type}
+      helperText={helperText}
       multiline={multiline}
       minRows={minRows}
       select={select}
@@ -589,6 +591,9 @@ function EntrenadorForm({ onSuccess, onCancel, mode = 'create', entrenadorData =
           field: 'correo',
           placeholder: 'entrenador@apex.com',
           type: 'email',
+          helperText: isEditMode
+            ? 'Al cambiar el correo también cambia el usuario de acceso de la cuenta.'
+            : 'Será su usuario de acceso. Si lo dejas vacío, se generará uno con su cédula.',
           icon: <EmailOutlinedIcon fontSize="small" />,
           gridColumn: { xs: 'auto', md: '1 / -1' }
         })}

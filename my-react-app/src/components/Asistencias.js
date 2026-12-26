@@ -48,7 +48,9 @@ const nuevoGrupo = () => ({ nombre: '', dias: [], hora_inicio: '16:00', hora_fin
 const primary = { bgcolor: '#201d58', color: '#fff', '&:hover': { bgcolor: '#302b73' } };
 async function api(sede, path, options = {}) {
   const token = localStorage.getItem('token');
-  const response = await fetch(`${process.env.REACT_APP_API_URL || ''}/api/asistencias/${path}${path.includes('?') ? '&' : '?'}sede=${encodeURIComponent(sede)}`, {
+  const baseUrl = `${process.env.REACT_APP_API_URL || ''}/api/asistencias/${path}`;
+  const url = sede ? `${baseUrl}${path.includes('?') ? '&' : '?'}sede=${encodeURIComponent(sede)}` : baseUrl;
+  const response = await fetch(url, {
     ...options,
     headers: { Authorization: `Bearer ${token}`, ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...options.headers }
   });
@@ -207,9 +209,10 @@ function ListaMovil({ registros, categorias, editable, saving, cambiarRegistro }
   </>;
 }
 
-function AsistenciasSede({ sede }) {
+function AsistenciasSede({ sede, trainerMode = false, grupoInicial = null }) {
   const esMovil = useMediaQuery(useTheme().breakpoints.down('sm'));
-  const canManage = hasPermission('asistencias.manage');
+  const canManage = trainerMode || hasPermission('asistencias.manage');
+  const canConfigureGroups = !trainerMode && hasPermission('asistencias.manage');
   const [tab, setTab] = useState('sesiones');
   const [fecha, setFecha] = useState(fechaHoy);
   const [hoy, setHoy] = useState(fechaHoy);
@@ -239,14 +242,33 @@ function AsistenciasSede({ sede }) {
   const sedeId = sede._id;
 
   useEffect(() => {
-    if (!grupoAbierto || !canManage) return undefined;
+    if (!grupoInicial || !canManage) return undefined;
+    const controller = new AbortController();
+    setAbriendo(true);
+    setError('');
+    api(sedeId, `lista/${encodeURIComponent(grupoInicial)}?fecha=${fechaHoy()}`, { signal: controller.signal })
+      .then(data => {
+        if (controller.signal.aborted) return;
+        if (!data.registros.length) {
+          setError('No hay alumnos activos en las categorías de este grupo.');
+          return;
+        }
+        setLista(data);
+      })
+      .catch(err => { if (!controller.signal.aborted) setError(err.message); })
+      .finally(() => { if (!controller.signal.aborted) setAbriendo(false); });
+    return () => controller.abort();
+  }, [grupoInicial, canManage, sedeId]);
+
+  useEffect(() => {
+    if (!grupoAbierto || !canConfigureGroups) return undefined;
     const controller = new AbortController();
     setAtletas([]); setCargandoAtletas(true); setErrorAtletas('');
     api(sedeId, 'atletas', { signal: controller.signal }).then(data => {
       if (!controller.signal.aborted) setAtletas(data.atletas || []);
     }).catch(err => { if (!controller.signal.aborted) setErrorAtletas(err.message); }).finally(() => { if (!controller.signal.aborted) setCargandoAtletas(false); });
     return () => controller.abort();
-  }, [grupoAbierto, canManage, sedeId, revisionAtletas]);
+  }, [grupoAbierto, canConfigureGroups, sedeId, revisionAtletas]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -345,7 +367,7 @@ function AsistenciasSede({ sede }) {
           <Typography sx={{ color: '#64748b', fontSize: 13, mt: 1, lineHeight: 1.6 }}>Gestiona las sesiones y el registro diario de tus deportistas.</Typography>
         </Box>
         <Stack direction="row" gap={1} flexWrap="wrap">
-          {canManage && <Button variant="outlined" startIcon={<SettingsOutlinedIcon />} onClick={() => setTab('grupos')} sx={ESTILO_BOTON_CABECERA}>Configurar grupos</Button>}
+          {canConfigureGroups && <Button variant="outlined" startIcon={<SettingsOutlinedIcon />} onClick={() => setTab('grupos')} sx={ESTILO_BOTON_CABECERA}>Configurar grupos</Button>}
           <Button variant="outlined" startIcon={tab === 'historial' ? <EventAvailableIcon /> : <HistoryRoundedIcon />} onClick={() => setTab(tab === 'historial' ? 'sesiones' : 'historial')} sx={ESTILO_BOTON_CABECERA}>{tab === 'historial' ? 'Sesiones' : 'Historial'}</Button>
         </Stack>
       </Stack>
@@ -375,7 +397,7 @@ function AsistenciasSede({ sede }) {
           <Typography component="h2" sx={{ fontSize: 16, fontWeight: 800, color: '#202c50' }}>{grupos.some(grupo => !grupo.activo) ? 'Grupos de entrenamiento' : 'Grupos activos'}</Typography>
           <Typography sx={{ fontSize: 13, color: '#64748b', mt: 0.5 }}>Organiza horarios, categorías y responsables.</Typography>
         </Box>
-        {canManage && <Button variant="contained" startIcon={<AddIcon />} onClick={() => editarGrupo(nuevoGrupo())} sx={{ ...primary, minHeight: 44, px: 2, borderRadius: 2.5, fontSize: 12, fontWeight: 700, flexShrink: 0, boxShadow: '0 4px 12px rgba(32,29,88,.16)' }}>Nuevo grupo</Button>}
+        {canConfigureGroups && <Button variant="contained" startIcon={<AddIcon />} onClick={() => editarGrupo(nuevoGrupo())} sx={{ ...primary, minHeight: 44, px: 2, borderRadius: 2.5, fontSize: 12, fontWeight: 700, flexShrink: 0, boxShadow: '0 4px 12px rgba(32,29,88,.16)' }}>Nuevo grupo</Button>}
       </Stack>}
       {loading ? <Box role="status" sx={{ py: 6, textAlign: 'center' }}><CircularProgress size={28} /><Typography>Cargando...</Typography></Box> : !error && <>
         {tab === 'historial' ? <HistorialAsistencias reporte={historial} mes={mes} onMes={setMes} onAbrirLista={abrirLista} abriendo={abriendo} /> : tab === 'grupos' ? <>
@@ -388,7 +410,7 @@ function AsistenciasSede({ sede }) {
                   <Typography component="h3" sx={{ fontWeight: 800, fontSize: 16, overflowWrap: 'anywhere' }}>{grupo.nombre}</Typography>
                   <Stack direction="row" alignItems="center" gap={0.75} mt={0.5} sx={{ color: grupo.activo ? '#187349' : '#64748b' }}><Box component="span" aria-hidden="true" sx={{ width: 5, height: 5, borderRadius: '50%', bgcolor: 'currentColor', flexShrink: 0 }} /><Typography sx={{ fontSize: 11, fontWeight: 700 }}>{grupo.activo ? 'Grupo activo' : 'Grupo inactivo'}</Typography></Stack>
                 </Box>
-                {canManage && <Tooltip title="Editar grupo"><IconButton aria-label={`Editar ${grupo.nombre}`} onClick={() => editarGrupo(grupo)} sx={{ width: 36, height: 36, border: '1px solid #e2e8f0', borderRadius: 1.5, color: '#64748b', '&:hover': { bgcolor: '#f8fafc' } }}><EditOutlinedIcon sx={{ fontSize: 17 }} /></IconButton></Tooltip>}
+                {canConfigureGroups && <Tooltip title="Editar grupo"><IconButton aria-label={`Editar ${grupo.nombre}`} onClick={() => editarGrupo(grupo)} sx={{ width: 36, height: 36, border: '1px solid #e2e8f0', borderRadius: 1.5, color: '#64748b', '&:hover': { bgcolor: '#f8fafc' } }}><EditOutlinedIcon sx={{ fontSize: 17 }} /></IconButton></Tooltip>}
               </Stack>
               <Box component="dl" sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 1.25, m: 0 }}>
                 <Box sx={{ minWidth: 0, bgcolor: '#f8fafc', p: 1.5, borderRadius: 2 }}><Typography component="dt" sx={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.5, textTransform: 'uppercase', color: '#64748b' }}>Entrenamiento</Typography><Typography component="dd" aria-label={grupo.dias.map(dia => DIAS[dia]).join(', ')} sx={{ m: 0, mt: 0.5, fontSize: 12, fontWeight: 700, overflowWrap: 'anywhere' }}>{grupo.dias.map(dia => DIAS[dia].slice(0, 3)).join(' · ')}</Typography></Box>
@@ -403,7 +425,7 @@ function AsistenciasSede({ sede }) {
                 {entrenadoresDelGrupo(grupo).length > 0 && <Stack direction="row" alignItems="center" gap={0.75} sx={{ minWidth: 0 }}><PersonOutlineIcon sx={{ fontSize: 16, flexShrink: 0 }} /><Typography sx={{ fontSize: 12, overflowWrap: 'anywhere' }}>{entrenadoresDelGrupo(grupo).join(', ')}</Typography></Stack>}
               </Stack>
             </Box>)}
-            {canManage && <ButtonBase onClick={() => editarGrupo(nuevoGrupo())} sx={{ minHeight: 268, p: 3, border: '1px dashed #cbd5e1', borderRadius: 3, bgcolor: '#fbfcfe', display: 'flex', flexDirection: 'column', gap: 1, color: '#64748b', textAlign: 'center', '&:hover': { bgcolor: '#f8fafc', borderColor: '#FF7A18' }, '&.Mui-focusVisible': { outline: '2px solid #201d58', outlineOffset: 2 } }}>
+            {canConfigureGroups && <ButtonBase onClick={() => editarGrupo(nuevoGrupo())} sx={{ minHeight: 268, p: 3, border: '1px dashed #cbd5e1', borderRadius: 3, bgcolor: '#fbfcfe', display: 'flex', flexDirection: 'column', gap: 1, color: '#64748b', textAlign: 'center', '&:hover': { bgcolor: '#f8fafc', borderColor: '#FF7A18' }, '&.Mui-focusVisible': { outline: '2px solid #201d58', outlineOffset: 2 } }}>
               <Box component="span" sx={{ display: 'grid', placeItems: 'center', width: 44, height: 44, mb: 1, bgcolor: '#fff', border: '1px solid #edf0f5', borderRadius: 2 }}><AddIcon sx={{ fontSize: 20 }} /></Box>
               <Typography component="span" sx={{ fontSize: 14, fontWeight: 800, color: '#202c50' }}>Crear otro grupo</Typography>
               <Typography component="span" sx={{ fontSize: 13 }}>Define días, horarios y categorías.</Typography>
@@ -574,9 +596,37 @@ function AsistenciasSede({ sede }) {
   );
 }
 
-export default function Asistencias() {
-  const { sedeSeleccionada } = useSede();
+export default function Asistencias({ trainerMode = false, grupoInicial = null }) {
+  const { sedeSeleccionada, setSedeSeleccionada } = useSede();
   const navigate = useNavigate();
+  const [loadingSede, setLoadingSede] = useState(false);
+  const [sedeError, setSedeError] = useState('');
+
+  useEffect(() => {
+    if (!trainerMode || sedeSeleccionada?._id) return undefined;
+    const controller = new AbortController();
+    setLoadingSede(true);
+    setSedeError('');
+    fetch(`${process.env.REACT_APP_API_URL || ''}/api/asistencias/grupos`, {
+      signal: controller.signal,
+      headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+    })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'No se pudieron cargar tus sedes.');
+        if (!controller.signal.aborted && data.sedes?.[0]) setSedeSeleccionada(data.sedes[0]);
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setSedeError(error.message);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingSede(false);
+      });
+    return () => controller.abort();
+  }, [trainerMode, sedeSeleccionada?._id, setSedeSeleccionada]);
+
+  if (trainerMode && loadingSede) return <Box sx={{ py: 6, textAlign: 'center' }}><CircularProgress size={28} /><Typography sx={{ mt: 1, color: '#64748b' }}>Cargando tus sedes...</Typography></Box>;
+  if (trainerMode && sedeError) return <Alert severity="error">{sedeError}</Alert>;
   if (!sedeSeleccionada?._id) return <Alert severity="info" action={<Button color="inherit" onClick={() => navigate('/panelOpciones')}>Seleccionar sede</Button>}>Selecciona una sede para consultar sus asistencias.</Alert>;
-  return <AsistenciasSede key={sedeSeleccionada._id} sede={sedeSeleccionada} />;
+  return <AsistenciasSede key={sedeSeleccionada._id} sede={sedeSeleccionada} trainerMode={trainerMode} grupoInicial={grupoInicial} />;
 }

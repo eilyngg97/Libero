@@ -57,6 +57,9 @@ import TerminosCondiciones from './components/TerminosCondiciones';
 import UsuariosAccesos from './components/UsuariosAccesos';
 import CumpleanosPostGenerator from './components/CumpleanosPostGenerator';
 import SeleccionarPerfil from './components/SeleccionarPerfil';
+import EntrenadorMisGrupos from './components/EntrenadorMisGrupos';
+import DashboardEntrenador from './components/DashboardEntrenador';
+import MiPerfilEntrenador from './components/MiPerfilEntrenador';
 import { SedeProvider, useSede } from './context/SedeContext';
 import { DolarProvider } from './context/DolarContext';
 import './App.css';
@@ -75,11 +78,11 @@ function EntrypointAlumnoEditar() {
   return <AlumnoEditar locationState={location.state} />;
 }
                       
-function BackNavigationButton() {
+export function BackNavigationButton() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const rutasSinBotonVolver = ['/dashboard', '/dashboard-usuario', '/panelOpciones', '/entrenadores'];
+  const rutasSinBotonVolver = ['/dashboard', '/dashboard-usuario', '/dashboard-entrenador', '/panelOpciones', '/entrenadores'];
   const esVistaEquiposTorneo = /^\/torneos\/[^/]+\/equipos(?:\/.*)?$/.test(location.pathname);
   const mostrarBotonVolver = !rutasSinBotonVolver.includes(location.pathname) && !esVistaEquiposTorneo;
 
@@ -93,9 +96,18 @@ function BackNavigationButton() {
     usuario = null;
   }
 
-  const rutaFallback = usuario?.rol === 'usuario' ? '/dashboard-usuario' : '/dashboard';
+  const rolActivo = String(localStorage.getItem('rolActivo') || usuario?.rol || '').trim().toLowerCase();
+  const rutaFallback = rolActivo === 'usuario' ? '/dashboard-usuario' : rolActivo === 'entrenador' ? '/dashboard-entrenador' : '/dashboard';
 
   const handleVolver = () => {
+    if (location.pathname === '/mis-grupos' && new URLSearchParams(location.search).get('vista') === 'asistencia') {
+      if (location.state?.desdeMisGrupos) {
+        navigate(-1);
+      } else {
+        navigate('/mis-grupos', { replace: true });
+      }
+      return;
+    }
     const atletaEnEdicion = location.pathname.match(/^\/alumno-editar\/([^/]+)$/);
     if (usuario?.rol === 'usuario' && atletaEnEdicion) {
       navigate(`/panel-opciones-usuario/${atletaEnEdicion[1]}`);
@@ -311,20 +323,6 @@ function LandingEntryRoute() {
   return <LandingPage />;
 }
 
-function SinAccesoEntrenador() {
-  return (
-    <Box sx={{ maxWidth: 720, p: 2, border: '1px solid #e2e8f0', borderRadius: 3, background: '#f8fafc' }}>
-      <Typography variant="h5" sx={{ fontWeight: 800, color: '#0f172a', mb: 1 }}>
-        Perfil de entrenador creado
-      </Typography>
-      <Typography sx={{ color: '#334155' }}>
-        Tu usuario rol entrenador existe correctamente, pero todavia no tiene modulos habilitados en esta version.
-      </Typography>
-    </Box>
-  );
-}
-
-
 function DashboardEntry() {
   const canViewFinanceAndStats = hasAllPermissions(['dashboard.finance', 'dashboard.stats']);
   return <><SystemPaymentReminder />{canViewFinanceAndStats ? <Dashboard /> : <DashboardOperativo />}</>;
@@ -384,9 +382,17 @@ export function AppRoutes() {
                         <BirthdayReminder />
                         <Routes>
                           <Route path="dashboard" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['dashboard.view']}><DashboardEntry /></ProtectedRoute>} />
-                          <Route path="sin-acceso" element={<ProtectedRoute allowedRoles={['entrenador']}><SinAccesoEntrenador /></ProtectedRoute>} />
+                          <Route path="dashboard-entrenador" element={<ProtectedRoute allowedRoles={['entrenador']}><DashboardEntrenador /></ProtectedRoute>} />
+                          <Route path="sin-acceso" element={<ProtectedRoute allowedRoles={['entrenador']}><Navigate to="/dashboard-entrenador" replace /></ProtectedRoute>} />
+                          <Route path="mis-grupos" element={<ProtectedRoute allowedRoles={['entrenador']} requiredPermissions={['asistencias.view']}><EntrenadorMisGrupos /></ProtectedRoute>} />
                           <Route path="alumnos" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['alumnos.view']}><RequireSedeSelection><Alumnos /></RequireSedeSelection></ProtectedRoute>} />
-                          <Route path="asistencias" element={<ProtectedRoute requiredPermissions={['asistencias.view']}><Asistencias /></ProtectedRoute>} />
+                          <Route path="asistencias" element={
+                            <ProtectedRoute requiredPermissions={['asistencias.view']}>
+                              {String(localStorage.getItem('rolActivo') || localStorage.getItem('rol') || '').trim().toLowerCase() === 'entrenador'
+                                ? <Navigate to="/mis-grupos" replace />
+                                : <Asistencias />}
+                            </ProtectedRoute>
+                          } />
                           <Route path="entrenadores" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['entrenadores.view']}><Entrenadores /></ProtectedRoute>} />
                           <Route path="entrenadores-sede" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['entrenadores.view']}><RequireSedeSelection><EntrenadoresSedeStaff /></RequireSedeSelection></ProtectedRoute>} />
                           <Route path="horarios" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['horarios.view', 'horarios.manage']} requireAllPermissions={false}><Horarios /></ProtectedRoute>} />
@@ -445,7 +451,13 @@ export function AppRoutes() {
                           <Route path="config-landing" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['landing.view', 'landing.manage']} requireAllPermissions={false}><TenantOnlyRoute allowedTenantIds={['villasport']}><LandingConfig /></TenantOnlyRoute></ProtectedRoute>} />
                           <Route path="conciliacion-bancaria" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['conciliacion.view', 'conciliacion.manage']} requireAllPermissions={false}><ConciliacionBancaria /></ProtectedRoute>} />
                           <Route path="operaciones" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['operaciones.view']}><Operaciones /></ProtectedRoute>} />
-                          <Route path="mi-perfil" element={<ProtectedRoute allowedRoles={adminOnly}><MiPerfil /></ProtectedRoute>} />
+                          <Route path="mi-perfil" element={
+                            <ProtectedRoute allowedRoles={['admin', 'super_admin', 'entrenador']}>
+                              {String(localStorage.getItem('rolActivo') || localStorage.getItem('rol') || '').trim().toLowerCase() === 'entrenador'
+                                ? <MiPerfilEntrenador />
+                                : <MiPerfil />}
+                            </ProtectedRoute>
+                          } />
                           <Route path="alumno/reposos/:id" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['alumnos.view']}><GestionReposos /></ProtectedRoute>} />
                           <Route path="recaudos" element={<ProtectedRoute allowedRoles={adminAndUser} requiredPermissions={['recaudos.view']}><Recaudos /></ProtectedRoute>} />
                           <Route path="egresos" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['egresos.view']}><Egresos /></ProtectedRoute>} />

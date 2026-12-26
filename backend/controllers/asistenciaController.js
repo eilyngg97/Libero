@@ -1,5 +1,6 @@
 const { getTenantBusinessConnection } = require('../config/tenantBusinessConnection');
 const { getTenantModel } = require('../services/tenantModelService');
+const mongoose = require('mongoose');
 
 const hoy = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Caracas', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -30,11 +31,37 @@ function validarGrupo(body = {}) {
   return { nombre, dias, categorias, ...ajustes, hora_inicio: body.hora_inicio, hora_fin: body.hora_fin, entrenador: entrenadores[0] || '', entrenadores, cancha: (body.cancha || '').trim(), activo: body.activo !== false };
 }
 async function contexto(req) {
-  if (!idValido(req.query.sede)) throw fail(400, 'Selecciona una sede valida.');
   const connection = await getTenantBusinessConnection(req.tenant || { tenantId: req.tenantId });
   const models = Object.fromEntries(['Sede', 'Alumno', 'TenantConfig', 'GrupoEntrenamiento', 'Asistencia', 'Entrenador'].map(name => [name, getTenantModel(connection, name)]));
-  if (!await models.Sede.findById(req.query.sede).lean()) throw fail(404, 'Sede no encontrada.');
-  return { ...models, sede: req.query.sede };
+  const esEntrenador = String(req.user?.rol || '').trim().toLowerCase() === 'entrenador';
+  let entrenador = null;
+  let sedes = [];
+
+  if (esEntrenador) {
+    if (typeof models.Entrenador?.findOne === 'function') {
+      const consultaEntrenador = models.Entrenador.findOne({ usuario: req.user.id });
+      entrenador = typeof consultaEntrenador?.lean === 'function'
+        ? await consultaEntrenador.lean()
+        : await consultaEntrenador;
+    }
+  }
+
+  if (req.query.sede) {
+    if (!idValido(req.query.sede)) throw fail(400, 'Selecciona una sede valida.');
+    if (esEntrenador && entrenador?.sedes_staff?.length) {
+      const autorizada = entrenador.sedes_staff.some((id) => String(id) === String(req.query.sede));
+      if (!autorizada) throw fail(403, 'No tienes acceso a esta sede.');
+    }
+    if (!await models.Sede.findById(req.query.sede).lean()) throw fail(404, 'Sede no encontrada.');
+    return { ...models, sede: req.query.sede, entrenador, sedes };
+  }
+
+  if (!esEntrenador) throw fail(400, 'Selecciona una sede valida.');
+  if (!entrenador) throw fail(404, 'Perfil de entrenador no encontrado.');
+  if (entrenador.sedes_staff?.length) {
+    sedes = await models.Sede.find({ _id: { $in: entrenador.sedes_staff } }).select('_id nombre').lean();
+  }
+  return { ...models, sede: '', entrenador, sedes };
 }
 const handle = (action) => async (req, res) => {
   try { return await action(req, res); }
@@ -43,6 +70,38 @@ const handle = (action) => async (req, res) => {
     return res.status(error.status || 500).json({ error: error.status ? error.message : 'No se pudo completar la operacion de asistencias.' });
   }
 };
+async function gruposAsignados(req, GrupoEntrenamiento, sede, entrenador, opciones = {}) {
+  const esEntrenador = String(req.user?.rol || '').trim().toLowerCase() === 'entrenador';
+  if (!esEntrenador) {
+    const filtro = sede ? { sede, ...opciones } : opciones;
+    return GrupoEntrenamiento.find(filtro).sort({ hora_inicio: 1 }).lean();
+  }
+
+  const nombres = new Set();
+  if (entrenador) {
+    [entrenador.nombre, entrenador.apellido, `${entrenador.nombre || ''} ${entrenador.apellido || ''}`.trim()]
+      .filter(Boolean)
+      .forEach((nombre) => nombres.add(nombre.trim()));
+  }
+  [req.user?.nombre]
+    .filter(Boolean)
+    .forEach((nombre) => nombres.add(String(nombre).trim()));
+
+  const candidatos = [...nombres].filter(Boolean);
+  if (!candidatos.length) return [];
+
+  const filtro = {
+    $or: [
+      { entrenador: { $in: candidatos } },
+      { entrenadores: { $in: candidatos } }
+    ],
+    ...opciones
+  };
+  if (sede) filtro.sede = sede;
+  else if (entrenador?.sedes_staff?.length) filtro.sede = { $in: entrenador.sedes_staff };
+
+  return GrupoEntrenamiento.find(filtro).sort({ hora_inicio: 1 }).lean();
+}
 const resumen = (lista) => ({ ...lista, presentes: lista.registros.filter(item => item.estado === 'presente').length, sin_marcar: lista.registros.filter(item => !item.estado).length, total: lista.registros.length });
 const snapshot = (grupo) => ({ ...Object.fromEntries(['nombre', 'hora_inicio', 'hora_fin', 'categorias', 'entrenador', 'cancha'].map(key => [key, grupo[key]])), entrenadores: Array.isArray(grupo.entrenadores) ? grupo.entrenadores : [grupo.entrenador].filter(Boolean) });
 function filtroAlumnosGrupo(sede, grupo) {
@@ -61,12 +120,21 @@ exports.atletas = handle(async (req, res) => {
   return res.json({ atletas: alumnos.map(alumno => ({ _id: alumno._id, nombre: `${alumno.apellidos}, ${alumno.nombres}`, categoria: alumno.categoria || '', activo: alumno.activo !== false && alumno.dado_de_baja !== true && !['baja', 'inactivo'].includes(String(alumno.estado || '').toLowerCase()) })) });
 });
 exports.grupos = handle(async (req, res) => {
-  const { GrupoEntrenamiento, TenantConfig, Entrenador, Alumno, sede } = await contexto(req);
-  const [grupos, config, entrenadores] = await Promise.all([GrupoEntrenamiento.find({ sede }).sort({ hora_inicio: 1 }).lean(), TenantConfig.findOne({ key: 'default' }).select('categorias').lean(), Entrenador.find({}).select('nombre apellido -_id').lean()]);
+  const { GrupoEntrenamiento, TenantConfig, Entrenador, Alumno, sede, entrenador, sedes } = await contexto(req);
+  const [grupos, config, entrenadores] = await Promise.all([
+    gruposAsignados(req, GrupoEntrenamiento, sede, entrenador),
+    TenantConfig.findOne({ key: 'default' }).select('categorias').lean(),
+    Entrenador.find({}).select('nombre apellido -_id').lean()
+  ]);
   const catalogo = (config?.categorias?.reglas || []).map((regla, index) => ({ ...regla, orden: regla.orden ?? index + 1 })).sort((first, second) => first.orden - second.orden).map(regla => regla.etiqueta).filter(Boolean);
   const nombresEntrenadores = [...new Set(entrenadores.map(entrenador => [entrenador.nombre, entrenador.apellido].filter(Boolean).join(' ').trim()).filter(Boolean))].sort((first, second) => first.localeCompare(second, 'es'));
-  const gruposConIntegrantes = await Promise.all(grupos.map(async grupo => ({ ...grupo, total: await Alumno.countDocuments(filtroAlumnosGrupo(sede, grupo)) })));
-  return res.json({ grupos: gruposConIntegrantes, categorias: [...new Set(catalogo)], entrenadores: nombresEntrenadores });
+  const gruposConIntegrantes = await Promise.all(grupos.map(async grupo => ({
+    ...grupo,
+    total: await Alumno.countDocuments(filtroAlumnosGrupo(sede || grupo.sede, grupo))
+  })));
+  const payload = { grupos: gruposConIntegrantes, categorias: [...new Set(catalogo)], entrenadores: nombresEntrenadores };
+  if (String(req.user?.rol || '').trim().toLowerCase() === 'entrenador') payload.sedes = sedes;
+  return res.json(payload);
 });
 exports.guardarGrupo = handle(async (req, res) => {
   const fields = validarGrupo(req.body);
@@ -88,10 +156,15 @@ exports.guardarGrupo = handle(async (req, res) => {
 exports.sesiones = handle(async (req, res) => {
   const fecha = req.query.fecha || hoy();
   if (!fechaValida(fecha)) throw fail(400, 'Fecha invalida.');
-  const { GrupoEntrenamiento, Asistencia, Alumno, sede } = await contexto(req);
+  const { GrupoEntrenamiento, Asistencia, Alumno, sede, entrenador, sedes } = await contexto(req);
+  const gruposAsignadosDia = await gruposAsignados(req, GrupoEntrenamiento, sede, entrenador, {
+    activo: true,
+    dias: new Date(`${fecha}T12:00:00Z`).getUTCDay()
+  });
+  const sedeFilter = sede ? { sede } : (entrenador?.sedes_staff?.length ? { sede: { $in: entrenador.sedes_staff } } : { sede: null });
   const [grupos, listas] = await Promise.all([
-    GrupoEntrenamiento.find({ sede, activo: true, dias: new Date(`${fecha}T12:00:00Z`).getUTCDay() }).sort({ hora_inicio: 1 }).lean(),
-    Asistencia.find({ sede, fecha }).lean()
+    Promise.resolve(gruposAsignadosDia),
+    Asistencia.find({ ...sedeFilter, fecha, grupo: { $in: gruposAsignadosDia.map((grupo) => grupo._id) } }).lean()
   ]);
   const sesiones = listas.map(lista => ({ ...resumen(lista), tomada: true }));
   for (const grupo of grupos) {
@@ -100,12 +173,18 @@ exports.sesiones = handle(async (req, res) => {
     sesiones.push({ ...snapshot(grupo), grupo: grupo._id, fecha, tomada: false, total: alumnos.length, presentes: 0 });
   }
   sesiones.sort((first, second) => first.hora_inicio.localeCompare(second.hora_inicio));
-  return res.json({ fecha, hoy: hoy(), sesiones });
+  return res.json({ fecha, hoy: hoy(), sesiones, sedes });
 });
 exports.lista = handle(async (req, res) => {
   const fecha = req.query.fecha;
   if (!fechaValida(fecha) || !idValido(req.params.grupo)) throw fail(400, 'Fecha o grupo invalido.');
-  const { GrupoEntrenamiento, Asistencia, Alumno, sede } = await contexto(req);
+  const { GrupoEntrenamiento, Asistencia, Alumno, sede, entrenador } = await contexto(req);
+  if (String(req.user?.rol || '').trim().toLowerCase() === 'entrenador') {
+    const asignados = await gruposAsignados(req, GrupoEntrenamiento, sede, entrenador);
+    if (!asignados.some((grupo) => String(grupo._id) === String(req.params.grupo))) {
+      throw fail(403, 'Este grupo no esta asignado a tu perfil.');
+    }
+  }
   const guardada = await Asistencia.findOne({ sede, grupo: req.params.grupo, fecha }).lean();
   if (guardada) {
     const alumnos = await Alumno.find({ _id: { $in: guardada.registros.map(item => item.alumno) } }).select('_id foto').lean();
@@ -123,7 +202,13 @@ exports.guardarLista = handle(async (req, res) => {
   if (!fechaValida(fecha) || fecha > hoy() || !idValido(req.params.grupo)) throw fail(400, 'No se puede registrar asistencia en una fecha futura o invalida.');
   if (!Array.isArray(registros) || registros.length > 5000 || registros.some(item => !item || !idValido(item.alumno) || !['', 'presente', 'ausente', 'justificado'].includes(item.estado) || typeof item.observacion !== 'string' || item.observacion.length > 300)) throw fail(400, 'Indica estados validos y limita las notas a 300 caracteres.');
   if (new Set(registros.map(item => item.alumno)).size !== registros.length) throw fail(400, 'Hay alumnos duplicados en la lista.');
-  const { GrupoEntrenamiento, Asistencia, Alumno, sede } = await contexto(req);
+  const { GrupoEntrenamiento, Asistencia, Alumno, sede, entrenador } = await contexto(req);
+  if (String(req.user?.rol || '').trim().toLowerCase() === 'entrenador') {
+    const asignados = await gruposAsignados(req, GrupoEntrenamiento, sede, entrenador);
+    if (!asignados.some((grupo) => String(grupo._id) === String(req.params.grupo))) {
+      throw fail(403, 'Este grupo no esta asignado a tu perfil.');
+    }
+  }
   const filter = { sede, grupo: req.params.grupo, fecha };
   const anterior = await Asistencia.findOne(filter).lean();
   let base = anterior;
@@ -152,8 +237,19 @@ exports.historial = handle(async (req, res) => {
   if (req.query.mes !== undefined) {
     const { mes } = req.query;
     if (typeof mes !== 'string' || !/^\d{4}-\d{2}$/.test(mes) || !fechaValida(`${mes}-01`)) throw fail(400, 'Selecciona un mes valido.');
-    const { Asistencia, Alumno, sede } = await contexto(req);
-    const listas = await Asistencia.find({ sede, fecha: { $gte: `${mes}-01`, $lte: `${mes}-31` < hoy() ? `${mes}-31` : hoy() } }).sort({ fecha: 1 }).lean();
+    const { Asistencia, Alumno, sede, entrenador, GrupoEntrenamiento } = await contexto(req);
+    let idsAsignados = null;
+    if (String(req.user?.rol || '').trim().toLowerCase() === 'entrenador') {
+      const asignados = await gruposAsignados(req, GrupoEntrenamiento, sede, entrenador);
+      idsAsignados = asignados.map((grupo) => grupo._id);
+    }
+    const filtroSede = sede ? { sede } : (entrenador?.sedes_staff?.length ? { sede: { $in: entrenador.sedes_staff } } : { sede: null });
+    const filtro = {
+      ...filtroSede,
+      fecha: { $gte: `${mes}-01`, $lte: `${mes}-31` < hoy() ? `${mes}-31` : hoy() }
+    };
+    if (idsAsignados) filtro.grupo = { $in: idsAsignados };
+    const listas = await Asistencia.find(filtro).sort({ fecha: 1 }).lean();
     const grupos = new Map();
     for (const lista of listas) {
       const grupoId = String(lista.grupo);
@@ -186,6 +282,38 @@ exports.historial = handle(async (req, res) => {
   const filter = { sede, fecha: { $gte: desde, $lte: hasta } };
   const [listas, total] = await Promise.all([Asistencia.find(filter).sort({ fecha: -1, hora_inicio: 1 }).skip(page * 20).limit(20).lean(), Asistencia.countDocuments(filter)]);
   return res.json({ listas: listas.map(resumen), total, page });
+});
+exports.historialAlumno = handle(async (req, res) => {
+  const { id } = req.params;
+  const { mes } = req.query;
+  if (!idValido(id)) throw fail(400, 'Atleta inválido.');
+  if (typeof mes !== 'string' || !/^\d{4}-\d{2}$/.test(mes) || !fechaValida(`${mes}-01`)) throw fail(400, 'Selecciona un mes válido.');
+  const connection = await getTenantBusinessConnection(req.tenant || { tenantId: req.tenantId });
+  const Alumno = getTenantModel(connection, 'Alumno');
+  const Asistencia = getTenantModel(connection, 'Asistencia');
+  if (!await Alumno.findById(id).select('_id').lean()) throw fail(404, 'Atleta no encontrado.');
+  const alumno = new mongoose.Types.ObjectId(id);
+  const listas = await Asistencia.find({
+    'registros.alumno': alumno,
+    fecha: { $gte: `${mes}-01`, $lte: `${mes}-31` }
+  }).select({
+    fecha: 1, nombre: 1, hora_inicio: 1,
+    registros: { $elemMatch: { alumno } }
+  }).sort({ fecha: -1, hora_inicio: -1, _id: -1 }).lean();
+  const resultado = { mes, total: 0, presentes: 0, ausentes: 0, justificados: 0, sin_marcar: 0, recientes: [] };
+  const contadores = { presente: 'presentes', ausente: 'ausentes', justificado: 'justificados', '': 'sin_marcar' };
+  for (const lista of listas) {
+    const registro = lista.registros.find(item => String(item.alumno).toLowerCase() === id.toLowerCase());
+    if (!registro) throw new Error('La asistencia consultada no contiene al atleta solicitado.');
+    const estado = registro.estado || '';
+    if (!Object.prototype.hasOwnProperty.call(contadores, estado)) throw new Error('La asistencia contiene un estado desconocido.');
+    const contador = contadores[estado];
+    resultado[contador] += 1;
+    resultado.total += 1;
+    if (resultado.recientes.length < 5) resultado.recientes.push({ fecha: lista.fecha, grupo: lista.nombre || 'Grupo', hora_inicio: lista.hora_inicio || '', estado });
+  }
+  res.set('Cache-Control', 'no-store');
+  return res.json(resultado);
 });
 exports.validarGrupo = validarGrupo;
 exports.fechaValida = fechaValida;

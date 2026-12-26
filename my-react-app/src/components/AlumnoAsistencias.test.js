@@ -1,0 +1,108 @@
+import React from 'react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import AlumnoAsistencias from './AlumnoAsistencias';
+import AlumnoDetalle from './AlumnoDetalle';
+
+jest.mock('./AlumnoDocumentos', () => () => null);
+
+const originalFetch = global.fetch;
+const respuesta = (body, ok = true) => ({ ok, json: async () => body });
+const mesDe = url => new URL(url, 'http://localhost').searchParams.get('mes');
+
+beforeEach(() => {
+  localStorage.setItem('token', 'token');
+});
+
+afterEach(() => {
+  global.fetch = originalFetch;
+  localStorage.clear();
+});
+
+test('muestra los estados reales y los últimos registros del atleta', async () => {
+  global.fetch = jest.fn(async url => respuesta({
+    mes: mesDe(url), total: 2, presentes: 1, ausentes: 0, justificados: 0, sin_marcar: 1,
+    recientes: [
+      { fecha: `${mesDe(url)}-20`, grupo: 'Iniciación', hora_inicio: '16:00', estado: 'presente' },
+      { fecha: `${mesDe(url)}-19`, grupo: 'Avanzados', hora_inicio: '08:00', estado: '' }
+    ]
+  }));
+  render(<AlumnoAsistencias alumnoId="atleta-1" />);
+  const seccion = screen.getByRole('region', { name: 'Asistencias' });
+  expect(await within(seccion).findByText('Últimos registros')).toBeInTheDocument();
+  for (const titulo of ['Presentes', 'Ausentes', 'Justificadas']) {
+    expect(within(seccion).getByText(titulo)).toBeInTheDocument();
+  }
+  expect(within(within(seccion).getByText('Presentes').parentElement).getByText('1')).toBeInTheDocument();
+  expect(within(within(seccion).getByText('Ausentes').parentElement).getByText('0')).toBeInTheDocument();
+  expect(within(seccion).getByText('Iniciación')).toBeInTheDocument();
+  expect(within(seccion).getByText('Presente')).toBeInTheDocument();
+  expect(within(seccion).getAllByText('Sin marcar')).toHaveLength(2);
+  expect(within(seccion).getByText(/las clases sin lista no se cuentan/i)).toBeInTheDocument();
+  expect(global.fetch).toHaveBeenCalledWith(
+    expect.stringMatching(/\/api\/asistencias\/alumno\/atleta-1\?mes=\d{4}-\d{2}/),
+    expect.objectContaining({ headers: { Authorization: 'Bearer token' } })
+  );
+});
+
+test('rechaza respuestas inconsistentes en lugar de mostrar cifras falsas', async () => {
+  global.fetch = jest.fn(async url => respuesta({
+    mes: mesDe(url), total: 1, presentes: 0, ausentes: 0, justificados: 0, sin_marcar: 0, recientes: []
+  }));
+  render(<AlumnoAsistencias alumnoId="atleta-1" />);
+  expect(await screen.findByText('No se pudo interpretar el resumen de asistencias.')).toBeInTheDocument();
+  expect(screen.queryByText(/No hay registros de asistencia/)).not.toBeInTheDocument();
+});
+
+test('cambiar de mes consulta ese período y distingue la ausencia de registros', async () => {
+  global.fetch = jest.fn(async url => respuesta(mesDe(url) === '2020-10'
+    ? { mes: '2020-10', total: 0, presentes: 0, ausentes: 0, justificados: 0, sin_marcar: 0, recientes: [] }
+    : { mes: mesDe(url), total: 1, presentes: 1, ausentes: 0, justificados: 0, sin_marcar: 0, recientes: [{ fecha: `${mesDe(url)}-01`, grupo: 'Grupo', hora_inicio: '', estado: 'presente' }] }));
+  render(<AlumnoAsistencias alumnoId="atleta-1" />);
+  expect(await screen.findByText('Últimos registros')).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Mes'), { target: { value: '2020-10' } });
+  expect(await screen.findByText(/No hay registros de asistencia/)).toBeInTheDocument();
+  expect(screen.queryByText('Últimos registros')).not.toBeInTheDocument();
+  expect(global.fetch).toHaveBeenLastCalledWith(expect.stringContaining('?mes=2020-10'), expect.any(Object));
+});
+
+test('muestra errores sin presentarlos como cero y permite reintentar', async () => {
+  global.fetch = jest.fn()
+    .mockResolvedValueOnce(respuesta({ error: 'Consulta no disponible' }, false))
+    .mockImplementationOnce(async url => respuesta({ mes: mesDe(url), total: 0, presentes: 0, ausentes: 0, justificados: 0, sin_marcar: 0, recientes: [] }));
+  render(<AlumnoAsistencias alumnoId="atleta-1" />);
+  expect(await screen.findByText('Consulta no disponible')).toBeInTheDocument();
+  expect(screen.queryByText(/No hay registros de asistencia/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
+  expect(await screen.findByText(/No hay registros de asistencia/)).toBeInTheDocument();
+});
+
+test('la ficha administrativa consulta la asistencia del atleta mostrado', async () => {
+  localStorage.setItem('rol', 'admin');
+  const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+  global.fetch = jest.fn(async url => {
+    if (url.includes('/api/alumnos/')) return respuesta({ _id: 'atleta-1', nombres: 'Ana', apellidos: 'Pérez', activo: true });
+    if (url.includes('/api/asistencias/alumno/')) return respuesta({ mes: mesDe(url), total: 0, presentes: 0, ausentes: 0, justificados: 0, sin_marcar: 0, recientes: [] });
+    throw new Error(`Consulta inesperada: ${url}`);
+  });
+  render(<MemoryRouter initialEntries={['/alumno/atleta-1']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <Routes><Route path="/alumno/:id" element={<AlumnoDetalle />} /></Routes>
+  </MemoryRouter>);
+  expect(await screen.findByText('Ana Pérez')).toBeInTheDocument();
+  expect(await screen.findByText(/No hay registros de asistencia/)).toBeInTheDocument();
+  expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('/api/asistencias/alumno/atleta-1?mes='), expect.any(Object));
+  log.mockRestore();
+});
+
+test('no consulta el resumen administrativo desde el perfil de entrenador', async () => {
+  localStorage.setItem('rol', 'entrenador');
+  const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+  global.fetch = jest.fn(async () => respuesta({ _id: 'atleta-1', nombres: 'Ana', apellidos: 'Pérez', activo: true }));
+  render(<MemoryRouter initialEntries={['/alumno/atleta-1']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <Routes><Route path="/alumno/:id" element={<AlumnoDetalle />} /></Routes>
+  </MemoryRouter>);
+  expect(await screen.findByText('Ana Pérez')).toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: 'Asistencias' })).not.toBeInTheDocument();
+  expect(global.fetch).not.toHaveBeenCalledWith(expect.stringContaining('/api/asistencias/alumno/'), expect.any(Object));
+  log.mockRestore();
+});

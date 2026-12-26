@@ -85,6 +85,10 @@ function getDefaultPermissionsByLegacyRole(rolRaw = '') {
     return ['constancias.view', 'recaudos.view', 'reglamento.view'];
   }
 
+  if (rol === 'entrenador') {
+    return ['asistencias.view', 'asistencias.manage'];
+  }
+
   if (rol === 'asistente') {
     return [
       'dashboard.view',

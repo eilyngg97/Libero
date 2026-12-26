@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const entrenadorController = require('../controllers/entrenadorController');
-const { authMiddleware, permisoMiddleware } = require('../middleware/auth');
+const { authMiddleware, permisoMiddleware, rolMiddleware } = require('../middleware/auth');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
@@ -43,6 +43,8 @@ const upload = multer({
 	}
 });
 
+router.get('/mi-perfil', authMiddleware, rolMiddleware('entrenador'), entrenadorController.obtenerMiPerfil);
+router.patch('/mi-perfil', authMiddleware, rolMiddleware('entrenador'), entrenadorController.actualizarMiPerfil);
 router.get('/', authMiddleware, permisoMiddleware('entrenadores.view'), entrenadorController.listarEntrenadores);
 router.get('/actividades-pendientes-nomina', authMiddleware, permisoMiddleware('entrenadores.view'), entrenadorController.listarActividadesPendientesNomina);
 router.get('/staff-por-sede/:sedeId', authMiddleware, permisoMiddleware('entrenadores.view'), entrenadorController.listarStaffPorSede);

@@ -122,7 +122,10 @@ const LEGACY_DEFAULT_PERMISSIONS = {
     'publicaciones.view'
   ],
   usuario: ['constancias.view', 'recaudos.view', 'reglamento.view'],
-  entrenador: []
+  entrenador: [
+    'asistencias.view',
+    'asistencias.manage'
+  ]
 };
 
 function getStoredUser() {

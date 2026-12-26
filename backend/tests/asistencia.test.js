@@ -69,7 +69,7 @@ describe('Listas por sede y tenant', () => {
     jest.clearAllMocks();
     models = {
       Sede: { findById: jest.fn(() => chain({ _id: sedeId })) },
-      Alumno: { find: jest.fn(() => chain([{ _id: alumnoId, nombres: 'Ana', apellidos: 'Perez', categoria: 'U13' }])), countDocuments: jest.fn(async () => 0), distinct: jest.fn(async () => ['U13']) },
+      Alumno: { findById: jest.fn(() => chain({ _id: alumnoId })), find: jest.fn(() => chain([{ _id: alumnoId, nombres: 'Ana', apellidos: 'Perez', categoria: 'U13' }])), countDocuments: jest.fn(async () => 0), distinct: jest.fn(async () => ['U13']) },
       TenantConfig: { findOne: jest.fn(() => chain({ categorias: { reglas: [{ etiqueta: 'U15' }] } })) },
       Entrenador: { find: jest.fn(() => chain([])) },
       GrupoEntrenamiento: { findOne: jest.fn(() => chain({ _id: grupoId, ...grupo, dias: [5], activo: true })), find: jest.fn(() => chain([])), create: jest.fn(async value => value), findOneAndUpdate: jest.fn(async () => null) },
@@ -78,7 +78,7 @@ describe('Listas por sede y tenant', () => {
     getTenantBusinessConnection.mockResolvedValue({ tenant: 'academia-a' });
     getTenantModel.mockImplementation((connection, name) => models[name]);
     req = { query: { sede: sedeId, fecha }, params: { grupo: grupoId }, tenant: { tenantId: 'academia-a', dbUri: 'mongodb://tenant-a' }, user: { id: alumnoId }, body: { fecha, version: null, registros: [{ alumno: alumnoId, estado: 'presente', observacion: '' }] } };
-    res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis(), set: jest.fn().mockReturnThis() };
   });
   test('usa conexion tenant y exige que exista la sede', async () => {
     models.Sede.findById.mockReturnValue(chain(null));
@@ -337,6 +337,58 @@ describe('Listas por sede y tenant', () => {
     await controller.historial(req, res);
     expect(res.status).toHaveBeenCalledWith(400);
   });
+  test('resumen individual cuenta listas guardadas de todas las sedes y limita los registros recientes', async () => {
+    const registros = ['presente', 'ausente', 'justificado', '', 'presente', 'presente'].map((estado, index) => ({
+      fecha: `2020-10-${String(30 - index).padStart(2, '0')}`,
+      nombre: index === 0 ? 'Grupo avanzado' : 'Grupo base',
+      hora_inicio: '16:00',
+      registros: [{ alumno: alumnoId, estado }]
+    }));
+    const consulta = chain(registros);
+    models.Asistencia.find.mockReturnValue(consulta);
+    req.params = { id: alumnoId };
+    req.query = { mes: '2020-10' };
+    await controller.historialAlumno(req, res);
+    expect(getTenantBusinessConnection).toHaveBeenCalledWith(req.tenant);
+    expect(models.Asistencia.find).toHaveBeenCalledWith({
+      'registros.alumno': expect.objectContaining({}),
+      fecha: { $gte: '2020-10-01', $lte: '2020-10-31' }
+    });
+    expect(String(models.Asistencia.find.mock.calls[0][0]['registros.alumno'])).toBe(alumnoId);
+    expect(consulta.select).toHaveBeenCalledWith(expect.objectContaining({ registros: { $elemMatch: { alumno: expect.anything() } } }));
+    expect(res.set).toHaveBeenCalledWith('Cache-Control', 'no-store');
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+      mes: '2020-10', total: 6, presentes: 3, ausentes: 1, justificados: 1, sin_marcar: 1,
+      recientes: expect.arrayContaining([expect.objectContaining({ fecha: '2020-10-30', grupo: 'Grupo avanzado', estado: 'presente' })])
+    }));
+    expect(res.json.mock.calls[0][0].recientes).toHaveLength(5);
+    expect(res.json.mock.calls[0][0].recientes[0]).not.toHaveProperty('observacion');
+  });
+  test('resumen individual distingue mes sin listas y no inventa faltas', async () => {
+    req.params = { id: alumnoId };
+    req.query = { mes: '2020-10' };
+    await controller.historialAlumno(req, res);
+    expect(res.json).toHaveBeenCalledWith({ mes: '2020-10', total: 0, presentes: 0, ausentes: 0, justificados: 0, sin_marcar: 0, recientes: [] });
+  });
+  test.each([
+    ['id-invalido', '2020-10', 400],
+    [alumnoId, '2020-13', 400],
+    [alumnoId, '', 400]
+  ])('resumen individual rechaza identificador o mes inválidos', async (id, mes, status) => {
+    req.params = { id };
+    req.query = { mes };
+    await controller.historialAlumno(req, res);
+    expect(res.status).toHaveBeenCalledWith(status);
+    expect(models.Asistencia.find).not.toHaveBeenCalled();
+  });
+  test('resumen individual rechaza atleta inexistente sin consultar asistencias', async () => {
+    req.params = { id: alumnoId };
+    req.query = { mes: '2020-10' };
+    models.Alumno.findById.mockReturnValue(chain(null));
+    await controller.historialAlumno(req, res);
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(models.Asistencia.find).not.toHaveBeenCalled();
+  });
   test.each([
     [null, [], 'get', '/grupos', 401],
     ['usuario', [], 'get', '/grupos', 403],
@@ -345,8 +397,25 @@ describe('Listas por sede y tenant', () => {
     ['entrenador', ['asistencias.view', 'asistencias.manage'], 'put', `/lista/${grupoId}`, 201],
     ['admin', [], 'get', '/grupos', 200],
     ['entrenador', ['asistencias.view'], 'get', '/atletas', 403],
+    ['entrenador', ['asistencias.view', 'alumnos.view'], 'get', `/alumno/${alumnoId}`, 403],
+    ['usuario', ['asistencias.view', 'alumnos.view'], 'get', `/alumno/${alumnoId}`, 403],
+    ['admin', [], 'get', `/alumno/${alumnoId}`, 200],
     ['entrenador', ['asistencias.view', 'asistencias.manage'], 'get', '/atletas', 200]
   ])('HTTP rol %s permisos %j %s %s => %s', async (rol, permisos, method, path, status) => {
+    if (rol === 'entrenador') {
+      models.Entrenador.findOne = jest.fn(() => chain({
+        _id: '507f1f77bcf86cd799439016',
+        nombre: 'Ana',
+        apellido: 'Perez',
+        sedes_staff: [sedeId]
+      }));
+      models.GrupoEntrenamiento.find = jest.fn(() => chain([{
+        _id: grupoId,
+        ...grupo,
+        sede: sedeId,
+        entrenadores: ['Ana Perez']
+      }]));
+    }
     const express = require('express');
     const request = require('supertest');
     const jwt = require('jsonwebtoken');
@@ -354,7 +423,7 @@ describe('Listas por sede y tenant', () => {
     app.use(express.json());
     app.use((request, response, next) => { request.tenant = req.tenant; next(); });
     app.use('/asistencias', require('../routes/asistencias'));
-    const operation = request(app)[method](`/asistencias${path}?sede=${sedeId}`);
+    const operation = request(app)[method](`/asistencias${path}?sede=${sedeId}&mes=2020-10`);
     if (rol) operation.set('Authorization', `Bearer ${jwt.sign({ id: alumnoId, rol, permisos }, 'qa-asistencias-only')}`);
     if (method === 'put') operation.send(req.body);
     const response = await operation;

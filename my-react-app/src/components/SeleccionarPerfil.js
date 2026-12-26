@@ -14,7 +14,7 @@ function getRoleLabel(rol = '') {
 function getRouteByRole(rol = '') {
   const slug = String(rol || '').trim().toLowerCase();
   if (slug === 'usuario') return '/dashboard-usuario';
-  if (slug === 'entrenador') return '/sin-acceso';
+  if (slug === 'entrenador') return '/dashboard-entrenador';
   return '/dashboard';
 }
 

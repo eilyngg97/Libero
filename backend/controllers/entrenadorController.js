@@ -27,7 +27,7 @@ function resolveDuplicateMessage(err) {
   }
 
   if (dupField === 'email' || /email_1/i.test(rawMessage)) {
-    return 'Ya existe un usuario con esa cedula en el sistema';
+    return 'Ya existe una cuenta con ese correo en el sistema';
   }
 
   if (dupField === 'correo' || /academia_1_correo_1/i.test(rawMessage) || /correo_1/i.test(rawMessage)) {
@@ -449,6 +449,164 @@ async function getTenantEntrenadorModels(req) {
   };
 }
 
+const camposPerfilEntrenador = [
+  'nombre', 'apellido', 'cedula', 'fecha_nacimiento', 'direccion', 'telefono',
+  'correo', 'foto', 'especialidad', 'nivel_instruccion', 'experiencia_previa', 'certificaciones'
+];
+
+function perfilEntrenador(entrenador) {
+  const perfil = Object.fromEntries(camposPerfilEntrenador.map(campo => [campo, entrenador[campo]]));
+  perfil.certificaciones = Array.isArray(perfil.certificaciones)
+    ? perfil.certificaciones.map(normalizeCertificacionUrl)
+    : [];
+  return perfil;
+}
+
+function correoValido(correo) {
+  return correo.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo);
+}
+
+function errorPerfil(status, message) {
+  return Object.assign(new Error(message), { status });
+}
+
+async function actualizarCorreoYPerfil({ Entrenador, User, entrenadorActual, update, claveActual }) {
+  if (!entrenadorActual.usuario) throw errorPerfil(409, 'El entrenador no tiene una cuenta de acceso vinculada.');
+  if (!Entrenador.db || typeof Entrenador.db.startSession !== 'function') {
+    throw errorPerfil(503, 'No está disponible la actualización segura del correo. Intenta más tarde.');
+  }
+  const session = await Entrenador.db.startSession();
+  try {
+    let entrenador;
+    await session.withTransaction(async () => {
+      const actual = await Entrenador.findOne({ _id: entrenadorActual._id, usuario: entrenadorActual.usuario }).session(session).lean();
+      if (!actual) throw errorPerfil(404, 'No se encontró el perfil de entrenador vinculado.');
+      if (normalizeLowerTrim(actual.correo) !== normalizeLowerTrim(entrenadorActual.correo)) {
+        throw errorPerfil(409, 'El perfil cambió mientras lo editabas. Recarga e inténtalo nuevamente.');
+      }
+      const usuario = await User.findById(actual.usuario).session(session).lean();
+      if (!usuario) throw errorPerfil(404, 'No se encontró el usuario de acceso.');
+      if (claveActual !== undefined && !await bcrypt.compare(claveActual, usuario.password)) {
+        throw errorPerfil(400, 'La contraseña actual es incorrecta.');
+      }
+      const correoRegex = new RegExp(`^\\s*${escapeRegex(update.correo)}\\s*$`, 'i');
+      const duplicado = await User.findOne({
+        _id: { $ne: usuario._id }, $or: [{ email: update.correo }, { email: correoRegex }]
+      }).session(session).lean();
+      if (duplicado) throw errorPerfil(409, 'El correo ya está asociado a otra cuenta de acceso.');
+      if (update.cedula && update.cedula !== actual.cedula) {
+        const cedulaRegex = new RegExp(`^\\s*${escapeRegex(update.cedula)}\\s*$`, 'i');
+        const cedulaDuplicada = await Entrenador.findOne({
+          _id: { $ne: actual._id }, $or: [{ cedula: update.cedula }, { cedula: cedulaRegex }]
+        }).session(session).lean();
+        if (cedulaDuplicada) throw errorPerfil(409, 'Ya existe un entrenador con esa cédula.');
+      }
+      entrenador = await Entrenador.findOneAndUpdate(
+        { _id: actual._id, usuario: actual.usuario }, { $set: update }, { new: true, runValidators: true, session }
+      ).lean();
+      if (!entrenador) throw errorPerfil(404, 'No se encontró el perfil de entrenador vinculado.');
+      const resultado = await User.updateOne({ _id: usuario._id }, { $set: { email: update.correo } }, { session, runValidators: true });
+      if (resultado.matchedCount !== 1) throw errorPerfil(404, 'No se encontró el usuario de acceso.');
+    });
+    return entrenador;
+  } finally {
+    await session.endSession();
+  }
+}
+
+function transaccionNoDisponible(err) {
+  return err?.code === 20 || /Transaction numbers are only allowed|Standalone servers do not support transactions/i.test(String(err?.message || ''));
+}
+
+exports.obtenerMiPerfil = async (req, res) => {
+  if (!req.user?.id) return res.status(401).json({ error: 'Sesión inválida.' });
+  try {
+    const { Entrenador } = await getTenantEntrenadorModels(req);
+    const entrenador = await Entrenador.findOne({ usuario: req.user.id }).select(camposPerfilEntrenador.join(' ')).lean();
+    if (!entrenador) return res.status(404).json({ error: 'No se encontró un perfil de entrenador vinculado a tu usuario.' });
+    res.set('Cache-Control', 'no-store');
+    return res.json({ perfil: perfilEntrenador(entrenador) });
+  } catch (err) {
+    console.error('[obtenerMiPerfil] Error:', err);
+    return res.status(500).json({ error: 'No se pudo cargar tu perfil.' });
+  }
+};
+
+exports.actualizarMiPerfil = async (req, res) => {
+  if (!req.user?.id) return res.status(401).json({ error: 'Sesión inválida.' });
+  const body = req.body;
+  const limites = { telefono: 40, correo: 254, direccion: 500, cedula: 100, fecha_nacimiento: 10, clave_actual: 200 };
+  if (!body || typeof body !== 'object' || Array.isArray(body) || !Object.keys(body).length ||
+      Object.keys(body).some(campo => !Object.prototype.hasOwnProperty.call(limites, campo))) {
+    return res.status(400).json({ error: 'Los datos enviados no se pueden modificar desde tu perfil.' });
+  }
+  const update = {};
+  for (const [campo, valor] of Object.entries(body)) {
+    if (typeof valor !== 'string' || valor.trim().length > limites[campo]) {
+      return res.status(400).json({ error: `El campo ${campo} no es válido.` });
+    }
+    if (campo !== 'clave_actual') update[campo] = campo === 'correo' ? valor.trim().toLowerCase() : valor.trim();
+  }
+  if (Object.prototype.hasOwnProperty.call(update, 'cedula') && !update.cedula) {
+    return res.status(400).json({ error: 'La cédula no puede quedar vacía.' });
+  }
+  if (Object.prototype.hasOwnProperty.call(body, 'clave_actual') && !Object.prototype.hasOwnProperty.call(update, 'correo')) {
+    return res.status(400).json({ error: 'La contraseña actual solo se usa para cambiar el correo.' });
+  }
+  if (Object.prototype.hasOwnProperty.call(update, 'fecha_nacimiento')) {
+    const fecha = update.fecha_nacimiento;
+    if (fecha) {
+      const fechaDate = new Date(`${fecha}T00:00:00.000Z`);
+      const partesHoy = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Caracas', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+      const hoy = ['year', 'month', 'day'].map(tipo => partesHoy.find(parte => parte.type === tipo).value).join('-');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha) || Number.isNaN(fechaDate.getTime()) || fechaDate.toISOString().slice(0, 10) !== fecha || fecha > hoy || fecha.startsWith('0000-')) {
+        return res.status(400).json({ error: 'Introduce una fecha de nacimiento válida que no sea futura.' });
+      }
+    } else {
+      update.fecha_nacimiento = null;
+    }
+  }
+  if (update.correo && !correoValido(update.correo)) {
+    return res.status(400).json({ error: 'Introduce un correo válido.' });
+  }
+  try {
+    const { Entrenador, User } = await getTenantEntrenadorModels(req);
+    let entrenador;
+    let actual;
+    if (Object.prototype.hasOwnProperty.call(update, 'cedula') || Object.prototype.hasOwnProperty.call(update, 'correo')) {
+      actual = await Entrenador.findOne({ usuario: req.user.id }).lean();
+      if (!actual) return res.status(404).json({ error: 'No se encontró un perfil de entrenador vinculado a tu usuario.' });
+    }
+    const cambioCorreo = Object.prototype.hasOwnProperty.call(update, 'correo') && update.correo !== normalizeLowerTrim(actual.correo);
+    if (cambioCorreo && !update.correo) return res.status(400).json({ error: 'El correo no puede quedar vacío.' });
+    if (cambioCorreo) {
+      if (!body.clave_actual?.trim()) return res.status(400).json({ error: 'Introduce tu contraseña actual para cambiar el correo.' });
+      entrenador = await actualizarCorreoYPerfil({ Entrenador, User, entrenadorActual: actual, update, claveActual: body.clave_actual.trim() });
+    } else {
+      if (update.cedula && update.cedula !== actual.cedula) {
+        const cedulaRegex = new RegExp(`^\\s*${escapeRegex(update.cedula)}\\s*$`, 'i');
+        const duplicado = await Entrenador.findOne({ _id: { $ne: actual._id }, $or: [{ cedula: update.cedula }, { cedula: cedulaRegex }] }).lean();
+        if (duplicado) return res.status(409).json({ error: 'Ya existe un entrenador con esa cédula.' });
+      }
+      entrenador = await Entrenador.findOneAndUpdate(
+        { usuario: req.user.id }, { $set: update }, { new: true, runValidators: true }
+      ).select(camposPerfilEntrenador.join(' ')).lean();
+    }
+    if (!entrenador) return res.status(404).json({ error: 'No se encontró un perfil de entrenador vinculado a tu usuario.' });
+    res.set('Cache-Control', 'no-store');
+    return res.json({ perfil: perfilEntrenador(entrenador), mensaje: 'Datos personales actualizados.' });
+  } catch (err) {
+    if (err?.code === 11000) return res.status(409).json({ error: resolveDuplicateMessage(err) });
+    if (err?.status) return res.status(err.status).json({ error: err.message });
+    if (transaccionNoDisponible(err)) {
+      return res.status(503).json({ error: 'No está disponible la actualización segura del correo. Intenta más tarde.' });
+    }
+    if (err?.name === 'ValidationError' || err?.name === 'CastError') return res.status(400).json({ error: 'Los datos personales no son válidos.' });
+    console.error('[actualizarMiPerfil] Error:', err);
+    return res.status(500).json({ error: 'No se pudieron guardar tus datos personales.' });
+  }
+};
+
 function buildEntrenadorPayload(body = {}) {
   const tallaUniformeRaw = parseTallaUniforme(body.talla_uniforme);
   const certificaciones = parseStringArray(body.certificaciones_existentes);
@@ -592,7 +750,7 @@ exports.desvincularEntrenadorDeSede = async (req, res) => {
 
 exports.editarEntrenador = async (req, res) => {
   try {
-    const { Entrenador } = await getTenantEntrenadorModels(req);
+    const { Entrenador, User } = await getTenantEntrenadorModels(req);
     const entrenadorId = String(req.params.id || '').trim();
 
     if (!mongoose.Types.ObjectId.isValid(entrenadorId)) {
@@ -724,16 +882,22 @@ exports.editarEntrenador = async (req, res) => {
       update.foto = buildUploadUrl(req, fotoFile, 'entrenadores') || entrenadorActual.foto || '';
     }
 
-    const entrenador = await Entrenador.findByIdAndUpdate(entrenadorId, update, {
-      new: true,
-      runValidators: true
-    }).lean();
+    const cambioCorreo = Object.prototype.hasOwnProperty.call(update, 'correo') && update.correo !== normalizeLowerTrim(entrenadorActual.correo);
+    if (cambioCorreo && !correoValido(update.correo)) {
+      return res.status(400).json({ error: 'Introduce un correo válido; no puede quedar vacío.' });
+    }
+    const entrenador = cambioCorreo
+      ? await actualizarCorreoYPerfil({ Entrenador, User, entrenadorActual, update })
+      : await Entrenador.findByIdAndUpdate(entrenadorId, update, { new: true, runValidators: true }).lean();
+    if (!entrenador) return res.status(404).json({ error: 'Entrenador no encontrado' });
 
     return res.json({ entrenador: normalizeEntrenadorMedia(entrenador), mensaje: 'Perfil de entrenador actualizado' });
   } catch (err) {
     if (err?.code === 11000) {
       return res.status(409).json({ error: resolveDuplicateMessage(err) });
     }
+    if (err?.status) return res.status(err.status).json({ error: err.message });
+    if (transaccionNoDisponible(err)) return res.status(503).json({ error: 'No está disponible la actualización segura del correo. Intenta más tarde.' });
 
     if (err?.name === 'ValidationError' || err?.name === 'CastError') {
       return res.status(400).json({ error: 'Datos invalidos para editar el entrenador', detalle: err.message });
@@ -844,6 +1008,9 @@ exports.crearEntrenador = async (req, res) => {
     if (!payload.correo) {
       payload.correo = `${normalizeLowerTrim(payload.cedula)}@entrenador.local`;
     }
+    if (!correoValido(payload.correo)) {
+      return res.status(400).json({ error: 'Introduce un correo válido o una cédula válida para generar el correo automático.' });
+    }
 
     const tipoContratoValido = !payload.tipo_contrato || ['fijo', 'por_horas', 'honorarios_profesionales'].includes(payload.tipo_contrato);
     if (!tipoContratoValido) {
@@ -858,36 +1025,21 @@ exports.crearEntrenador = async (req, res) => {
       return res.status(409).json({ error: 'Ya existe un entrenador con esa cedula' });
     }
 
-    const userLoginId = normalizeLowerTrim(payload.cedula);
+    const userLoginId = payload.correo;
     const emailRegex = new RegExp(`^\\s*${escapeRegex(userLoginId)}\\s*$`, 'i');
-    let user = await User.findOne({
+    const userExistente = await User.findOne({
       $or: [{ email: userLoginId }, { email: emailRegex }]
     });
 
-    if (!user) {
-      const password = await bcrypt.hash(payload.cedula, 10);
-      user = await User.create({
-        nombre: `${payload.nombre} ${payload.apellido}`.trim(),
-        email: userLoginId,
-        password,
-        rol: 'entrenador',
-        roles: ['entrenador']
-      });
-    } else {
-      const rolesActuales = Array.isArray(user.roles)
-        ? user.roles.map((item) => normalizeLowerTrim(item)).filter(Boolean)
-        : [];
-      const rolLegacy = normalizeLowerTrim(user.rol);
-      const rolesFusionados = Array.from(new Set([...rolesActuales, rolLegacy, 'entrenador'].filter(Boolean)));
-      user.roles = rolesFusionados;
-      if (!user.rol) {
-        user.rol = rolesFusionados[0] || 'usuario';
-      }
-      if (!user.nombre) {
-        user.nombre = `${payload.nombre} ${payload.apellido}`.trim();
-      }
-      await user.save();
-    }
+    if (userExistente) return res.status(409).json({ error: 'El correo ya está asociado a otra cuenta de acceso.' });
+    const password = await bcrypt.hash(payload.cedula, 10);
+    const user = await User.create({
+      nombre: `${payload.nombre} ${payload.apellido}`.trim(),
+      email: userLoginId,
+      password,
+      rol: 'entrenador',
+      roles: ['entrenador']
+    });
 
     const entrenador = await Entrenador.create({
       ...payload,
@@ -904,7 +1056,7 @@ exports.crearEntrenador = async (req, res) => {
         rol: user.rol,
         roles: Array.isArray(user.roles) && user.roles.length > 0 ? user.roles : [user.rol]
       },
-      mensaje: 'Entrenador creado. Usuario portal actualizado con rol entrenador y contraseña inicial igual a la cedula si fue un usuario nuevo.'
+      mensaje: 'Entrenador creado. Su usuario es el correo y su contraseña inicial es la cédula.'
     });
   } catch (err) {
     if (err?.code === 11000) {

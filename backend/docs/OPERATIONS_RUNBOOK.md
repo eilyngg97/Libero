@@ -3,6 +3,18 @@
 Fecha: 2026-03-06
 Alcance: backup/retencion, monitoreo y rollback backend.
 
+## Asistencias en la ficha del atleta
+
+- La ficha administrativa muestra, por mes, los registros del atleta en listas guardadas de todas las sedes del tenant: presentes, ausentes, justificadas y sin marcar, ademas de las cinco sesiones mas recientes. Las sesiones sin lista no se interpretan como ausencias.
+- `GET /api/asistencias/alumno/:id?mes=AAAA-MM` requiere rol administrativo y permisos de alumnos y asistencias. Consulta unicamente al atleta solicitado. El indice `registros.alumno` y `fecha` permite localizar sus listas; con `autoIndex` habilitado, Mongoose lo crea al cargar el modelo del tenant. Si esta deshabilitado, gestionar el indice mediante el procedimiento operativo correspondiente. Desplegar y reiniciar el backend para cargar la ruta.
+
+## Perfil de entrenador
+
+- Al crear un entrenador, su usuario es el correo proporcionado o `<cedula>@entrenador.local` si no se proporciona; la contrasena inicial es la cedula. Se rechaza un correo ya asociado a otra cuenta, sin vincular cuentas ni cambiar contrasenas existentes.
+- Al cambiar el correo desde el perfil propio o administracion se actualiza tambien el usuario de acceso de la cuenta completa, incluidos sus otros roles; desde el perfil propio se requiere la contrasena actual. Cambiar la cedula no cambia el usuario ni la contrasena. No se puede borrar el correo al editarlo.
+- Correo y usuario se guardan en una transaccion obligatoria dentro del tenant. Requiere replica set o cluster sharded; si MongoDB no admite transacciones, responde `503` sin guardar cambios parciales. La edicion de cedula, fecha y otros datos no requiere transaccion.
+- Desplegar y reiniciar el backend junto con el frontend. No se migran automaticamente las cuentas existentes; conservan sus credenciales hasta que se edite el correo.
+
 ## Foto de perfil del atleta
 
 - `PATCH /api/alumnos/:id/foto` recibe solo el archivo `foto` y devuelve `{ foto: "/uploads/<tenant>/alumnos/<archivo>" }` despues de guardar la URL. Requiere autenticacion y la misma validacion de propiedad del atleta que su formulario. Los otros campos enviados se ignoran: no actualiza representante, datos personales ni mensualidades.

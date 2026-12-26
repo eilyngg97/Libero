@@ -156,7 +156,10 @@ exports.login = async (req, res) => {
     const TenantRole = getTenantModel(businessConnection, 'Role');
     const Representative = getTenantModel(businessConnection, 'Representante');
 
-    const user = await TenantUser.findOne({ email });
+    let user = await TenantUser.findOne({ email });
+    if (!user && email.includes('@') && email !== email.toLowerCase()) {
+      user = await TenantUser.findOne({ email: email.toLowerCase() });
+    }
     if (!user) return res.status(400).json({ msg: 'Usuario no encontrado' });
     const isMatch = await bcrypt.compare(password, user.password);
     if (!isMatch) return res.status(400).json({ msg: 'Contraseña incorrecta' });

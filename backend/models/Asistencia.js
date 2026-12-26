@@ -24,4 +24,5 @@ const schema = new mongoose.Schema({
 
 schema.index({ sede: 1, grupo: 1, fecha: 1 }, { unique: true });
 schema.index({ sede: 1, fecha: -1 });
+schema.index({ 'registros.alumno': 1, fecha: -1 });
 module.exports = mongoose.model('Asistencia', schema);

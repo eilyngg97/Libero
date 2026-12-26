@@ -23,8 +23,8 @@ function Header({ titulo, onMenuClick }) {
   } catch (e) {
     usuario = null;
   }
-  const rolActual = String(usuario?.rol || '').trim().toLowerCase();
-  const puedeVerPerfil = rolActual === 'admin' || rolActual === 'super_admin' || rolActual === 'admin_dos';
+  const rolActual = String(localStorage.getItem('rolActivo') || usuario?.rol || '').trim().toLowerCase();
+  const puedeVerPerfil = ['admin', 'super_admin', 'admin_dos', 'entrenador'].includes(rolActual);
 
   const userInitials = String(usuario?.nombre || 'Usuario')
     .trim()
