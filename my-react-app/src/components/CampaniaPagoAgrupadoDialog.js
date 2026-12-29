@@ -9,6 +9,7 @@ import EditRoundedIcon from '@mui/icons-material/EditRounded';
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
 import ModalPago from './ModalPago';
 import { normalizarImportePagoCampania } from '../utils/campaniaMontos';
+import { hasPermission } from '../utils/permissions';
 import { alumnosDelCargo, detalleCobertura, titularCargo, etiquetaCobro } from '../utils/campaniaCobros';
 
 const API = process.env.REACT_APP_API_URL || window.location.origin;
@@ -27,6 +28,7 @@ const headers = () => {
 };
 
 function CampaniaPagoAgrupadoDialog({ alumnoId, grupoId = '', representante = false, pagina = false, onClose, onSaved }) {
+  const puedeGestionar = representante || hasPermission('cobros_adicionales.manage');
   const [datos, setDatos] = useState(null);
   const [error, setError] = useState('');
   const [intento, setIntento] = useState(0);
@@ -160,7 +162,7 @@ function CampaniaPagoAgrupadoDialog({ alumnoId, grupoId = '', representante = fa
     finally { enviando.current = false; setOcupado(false); }
   };
 
-  if (formulario) return <ModalPago open onClose={() => { if (!enviando.current) setFormulario(false); }}
+  if (puedeGestionar && formulario) return <ModalPago open onClose={() => { if (!enviando.current) setFormulario(false); }}
     pago={{ id: grupoId || 'campanias-agrupado', monto: total }} currencyCode={moneda} conceptoPago="campanias"
     disableCuotas allowPaymentConfirmation={!grupoId && !representante} preventCloseWhileSubmitting
     allowCashPayment={!grupoId && !representante && elegidos.length === 1}
@@ -304,8 +306,8 @@ function CampaniaPagoAgrupadoDialog({ alumnoId, grupoId = '', representante = fa
     </DialogContent>
     <DialogActions sx={{ flexDirection: { xs: 'column-reverse', sm: 'row' }, alignItems: { xs: 'stretch', sm: 'center' }, gap: 1, p: { xs: 2, sm: 2.5 }, borderTop: '1px solid #e8eaf1', '& > :not(style) ~ :not(style)': { ml: 0 } }}>
       {!grupoId && <Button onClick={cerrar} disabled={ocupado} sx={{ color: '#626879', textTransform: 'none', minHeight: 40 }}>Cancelar</Button>}
-      {grupoId && datos?.puede_corregir && <Button color="error" startIcon={<DeleteOutlineRoundedIcon />} disabled={ocupado} onClick={() => setRetirando(true)} sx={{ textTransform: 'none', minHeight: 40 }}>Retirar transferencia</Button>}
-      {(!grupoId || datos?.puede_corregir) && <Button variant="contained" startIcon={grupoId ? <EditRoundedIcon /> : <PaymentsOutlinedIcon />}
+      {puedeGestionar && grupoId && datos?.puede_corregir && <Button color="error" startIcon={<DeleteOutlineRoundedIcon />} disabled={ocupado} onClick={() => setRetirando(true)} sx={{ textTransform: 'none', minHeight: 40 }}>Retirar transferencia</Button>}
+      {puedeGestionar && (!grupoId || datos?.puede_corregir) && <Button variant="contained" startIcon={grupoId ? <EditRoundedIcon /> : <PaymentsOutlinedIcon />}
         disabled={!datos || elegidos.length < (grupoId ? 2 : 1) || ocupado} onClick={() => { solicitud.current = ''; setFormulario(true); }}
         sx={{ bgcolor: '#111342', '&:hover': { bgcolor: '#25284f' }, boxShadow: 'none', textTransform: 'none', minHeight: 40 }}>{grupoId ? 'Corregir transferencia' : 'Continuar al pago'}</Button>}
     </DialogActions>

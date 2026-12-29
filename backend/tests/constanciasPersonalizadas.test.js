@@ -1,6 +1,7 @@
 const request = require('supertest');
 const express = require('express');
 const PDFDocument = require('pdfkit');
+const jwt = require('jsonwebtoken');
 
 const mockConfigs = {};
 const mockEntrenadores = {};
@@ -11,6 +12,9 @@ const mockAlumno = {
 };
 const mockCreateSolicitud = jest.fn(async (data) => data);
 
+jest.mock('../config/secrets', () => ({
+  getJwtVerificationSecrets: () => ['qa-constancias-secret']
+}));
 jest.mock('../config/tenantBusinessConnection', () => ({
   getTenantBusinessConnection: jest.fn(async (tenant) => tenant)
 }));
@@ -45,7 +49,8 @@ jest.mock('../services/tenantModelService', () => ({
       }
     };
     if (name === 'Alumno') return {
-      findById: () => ({ populate: () => ({ populate: async () => mockAlumno }) })
+      findById: () => ({ populate: () => ({ populate: async () => mockAlumno }) }),
+      find: () => ({ select: () => ({ populate: () => ({ lean: async () => [mockAlumno] }) }) })
     };
     if (name === 'Mensualidad') return {
       find: mockMensualidadFind
@@ -81,7 +86,12 @@ const app = express();
 app.use(express.json());
 app.use((req, res, next) => {
   req.tenant = { tenantId: req.headers['x-test-tenant'] || 'academia-a' };
-  req.user = { id: '507f1f77bcf86cd799439011', rol: req.headers['x-test-role'] || 'admin' };
+  req.tenantId = req.tenant.tenantId;
+  req.user = {
+    id: '507f1f77bcf86cd799439011',
+    rol: req.headers['x-test-role'] || 'admin',
+    permisos: (req.headers['x-test-permissions'] || '').split(',').filter(Boolean)
+  };
   next();
 });
 app.patch('/config', configController.patchConfiguracionAdmin);
@@ -91,6 +101,7 @@ app.get('/tipos-disponibles', constancias.getTiposDisponibles);
 app.get('/entrenadores', constancias.getEntrenadoresConstancias);
 app.post('/pdf', constancias.generarConstancia);
 app.post('/solicitudes', solicitudes.crearSolicitudConstancia);
+app.use('/api/constancias', require('../routes/constancias'));
 
 const formato = {
   id: 'personalizado_entrenadores',
@@ -154,6 +165,54 @@ beforeEach(() => {
   for (const key of Object.keys(mockConfigs)) delete mockConfigs[key];
   for (const key of Object.keys(mockEntrenadores)) delete mockEntrenadores[key];
   jest.clearAllMocks();
+});
+
+test.each(['admin_dos', 'coordinador'])('habilita tipos administrativos, retiro y listado a %s por permiso', async (rol) => {
+  mockConfigs['academia-a'] = {
+    constancias: { personalizados: [formato], no_disponibles_representantes: ['simple', formato.id] }
+  };
+  const token = jwt.sign({ rol, tenantId: 'academia-a', permisos: ['constancias.manage'] }, 'qa-constancias-secret');
+  const formatos = await request(app).get('/api/constancias/formatos-personalizados').set('Authorization', `Bearer ${token}`);
+  expect(formatos.status).toBe(200);
+  expect(formatos.body).toMatchObject([{ value: formato.id }]);
+  const tipos = await request(app).get('/api/constancias/tipos-disponibles').set('Authorization', `Bearer ${token}`);
+  expect(tipos.body).toEqual(expect.arrayContaining(['retiro', 'listado_alumnos', 'simple', formato.id]));
+  mockMensualidadFind.mockReturnValueOnce({ select: () => ({ lean: async () => [{ estatus: 'Insolvente' }] }) });
+  for (const tipo of ['retiro', 'listado_alumnos']) {
+    const pdf = await request(app).post('/api/constancias').set('Authorization', `Bearer ${token}`)
+      .send({ tipo, alumnoId: 'alumno1', alumnoIds: ['alumno1'], fechaEmision: '2026-10-15' });
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers['content-type']).toMatch(/application\/pdf/);
+    expect(pdf.body.subarray(0, 4).toString()).toBe('%PDF');
+  }
+}, 15000);
+
+test.each([
+  ['admin_dos', 'constancias.view'],
+  ['coordinador', 'constancias.view'],
+  ['usuario', 'constancias.manage'],
+  ['entrenador', 'constancias.manage']
+])('no concede acciones administrativas a %s con %s', async (rol, permisos) => {
+  mockConfigs['academia-a'] = {
+    constancias: { personalizados: [formato], no_disponibles_representantes: [formato.id] }
+  };
+  expect((await request(app).get('/formatos').set('x-test-role', rol).set('x-test-permissions', permisos)).body).toEqual([]);
+  const tipos = await request(app).get('/tipos-disponibles').set('x-test-role', rol).set('x-test-permissions', permisos);
+  expect(tipos.body).not.toContain('retiro');
+  expect(tipos.body).not.toContain('listado_alumnos');
+  for (const body of [
+    { tipo: 'retiro', alumnoId: 'alumno1' },
+    { tipo: 'listado_alumnos', alumnoIds: ['alumno1'] },
+    { tipo: 'simple', alumnoId: 'alumno1', entrenadorId: '507f1f77bcf86cd799439022' }
+  ]) {
+    expect((await request(app).post('/pdf').set('x-test-role', rol).set('x-test-permissions', permisos).send(body)).status).toBe(403);
+  }
+  const token = jwt.sign({ rol, tenantId: 'academia-a', permisos: permisos.split(',') }, 'qa-constancias-secret');
+  expect((await request(app).get('/api/constancias/entrenadores').set('Authorization', `Bearer ${token}`)).status).toBe(403);
+});
+
+test('la seleccion de entrenadores exige una sesion autenticada', async () => {
+  expect((await request(app).get('/api/constancias/entrenadores')).status).toBe(401);
 });
 
 test.each([
@@ -364,10 +423,18 @@ describe('variables de entrenadores', () => {
     expect((await request(app).get('/entrenadores').set('x-test-role', 'usuario')).status).toBe(403);
   });
 
-  test('emite para entrenador sin alumno usando sus datos en los seis campos y sin consultar deudas', async () => {
+  test.each(['admin', 'super_admin', 'admin_dos', 'coordinador'])('emite para entrenador sin alumno como %s por permiso sin consultar deudas', async (rol) => {
     const textSpy = jest.spyOn(PDFDocument.prototype, 'text');
     try {
-      const result = await request(app).post('/pdf').send({ tipo: formato.id, entrenadorId, fechaEmision: '2026-10-15' });
+      const token = jwt.sign({ rol, tenantId: 'academia-a', permisos: ['constancias.manage'] }, 'qa-constancias-secret');
+      const listado = await request(app).get('/api/constancias/entrenadores').set('Authorization', `Bearer ${token}`);
+      expect(listado.status).toBe(200);
+      expect(listado.body).toEqual([{ _id: entrenadorId, nombre: 'Luis', apellido: 'Gomez', cedula: '12345678' }]);
+      const otroTenant = await request(app).get('/api/constancias/entrenadores').set('x-test-tenant', 'academia-b')
+        .set('Authorization', `Bearer ${token}`);
+      expect(otroTenant.status).toBe(403);
+      const result = await request(app).post('/api/constancias').set('Authorization', `Bearer ${token}`)
+        .send({ tipo: formato.id, entrenadorId, fechaEmision: '2026-10-15' });
       expect(result.status).toBe(200);
       expect(result.headers['content-type']).toMatch(/application\/pdf/);
       const text = textSpy.mock.calls.map(([value]) => value).join(' ');

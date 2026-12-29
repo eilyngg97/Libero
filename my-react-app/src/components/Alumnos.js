@@ -20,6 +20,7 @@ import CloseIcon from '@mui/icons-material/Close';
 import IconButton from '@mui/material/IconButton';
 import ImageCropDialog, { fileToDataUrl, prepareImageFile } from './ImageCropDialog';
 import AlumnoDocumentos from './AlumnoDocumentos';
+import { hasPermission } from '../utils/permissions';
 
 // ...existing code...
 // Opciones de parentesco para el representante
@@ -197,8 +198,8 @@ function Alumnos() {
   const categoriaManualRef = useRef(false);
   const navigate = useNavigate();
   const { dolar } = useDolar();
-  const rolActual = String(localStorage.getItem('rol') || '').trim().toLowerCase();
-  const esAdmin = rolActual === 'admin' || rolActual === 'administrador' || rolActual === 'super_admin';
+  const rolActual = String(localStorage.getItem('rolActivo') || localStorage.getItem('rol') || '').trim().toLowerCase();
+  const puedeGestionarAlumnos = rolActual !== 'usuario' && rolActual !== 'entrenador' && hasPermission('alumnos.manage');
 
   const montoInscripcionNum = Number(montoInscripcion) || 0;
   const montoPrimeraMensualidadNum = Number(montoMensualidad) || 0;
@@ -1066,15 +1067,15 @@ function Alumnos() {
           </div>
           <div className="form-row">
             <FormControl fullWidth size="small" sx={{ my: 1 }}>
-              <InputLabel id="categoria-label">{esAdmin ? 'Categoría' : 'Categoría asignada'}</InputLabel>
+              <InputLabel id="categoria-label">{puedeGestionarAlumnos ? 'Categoría' : 'Categoría asignada'}</InputLabel>
               <Select
                 labelId="categoria-label"
                 id="select-categoria"
                 name="categoria"
                 value={form.categoria || categoria || ''}
-                label={esAdmin ? 'Categoría' : 'Categoría asignada'}
+                label={puedeGestionarAlumnos ? 'Categoría' : 'Categoría asignada'}
                 onChange={handleChange}
-                disabled={!esAdmin}
+                disabled={!puedeGestionarAlumnos}
               >
                 {categoriasDisponibles.map((cat) => (
                   <MenuItem key={cat} value={cat}>{cat}</MenuItem>
@@ -1084,7 +1085,7 @@ function Alumnos() {
                 )}
               </Select>
               <Typography sx={{ fontSize: 12, color: '#94a3b8', mt: 0.5 }}>
-                {esAdmin ? 'Se asigna automáticamente según año de nacimiento, pero puedes ajustarla.' : 'Se asigna automáticamente según año de nacimiento'}
+                {puedeGestionarAlumnos ? 'Se asigna automáticamente según año de nacimiento, pero puedes ajustarla.' : 'Se asigna automáticamente según año de nacimiento'}
               </Typography>
             </FormControl>
             <FormControl fullWidth size="small" sx={{ my: 1 }}>

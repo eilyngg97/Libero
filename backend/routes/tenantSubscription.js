@@ -1,10 +1,10 @@
 const router = require('express').Router();
-const { authMiddleware, rolMiddleware } = require('../middleware/auth');
+const { authMiddleware, permisoMiddleware } = require('../middleware/auth');
 const { buildTenantSubscription } = require('../services/tenantSubscriptionService');
 const { getTenantBusinessConnection } = require('../config/tenantBusinessConnection');
 const { getTenantModel } = require('../services/tenantModelService');
 
-router.get('/', authMiddleware, rolMiddleware('admin', 'super_admin'), async (req, res) => {
+router.get('/', authMiddleware, permisoMiddleware('configuracion.view'), async (req, res) => {
   res.set('Cache-Control', 'no-store');
   try {
     const connection = await getTenantBusinessConnection(req.tenant || { tenantId: req.tenantId });

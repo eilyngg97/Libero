@@ -59,6 +59,19 @@ describe('cobros por representante en campañas', () => {
   const preview = () => ({ campania: actual, filas, totales, revision: 'a'.repeat(64) });
   const publicada = { ...actual, estado: 'abierta', __v: 1, publicacion: totales };
 
+  test('solo lectura de cargos publicados conserva historiales sin pagos, ajustes ni conversion', async () => {
+    localStorage.setItem('rolActivo', 'admin_dos');
+    localStorage.setItem('usuario', JSON.stringify({ permisos: ['cobros_adicionales.view'] }));
+    window.fetch.mockResolvedValue(json({ campania: publicada, totales,
+      filas: filas.map((fila, indice) => ({ ...fila, _id: `cargo${indice}`, saldo_pendiente: 10,
+        estado: 'pendiente', puede_ajustar: true })) }));
+    render(<CampaniaResumenDialog campania={publicada} onClose={jest.fn()} onRevisar={jest.fn()} onPublished={jest.fn()} />);
+    await screen.findByRole('table', { name: 'Participantes del resumen' });
+    expect(screen.getAllByRole('button', { name: /Historial de pagos de/ })).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: /Pagar cargo|Pago agrupado de|Editar cargo de|Retirar a|Agregar alumno|Convertir a cobro/ }))
+      .not.toBeInTheDocument();
+  });
+
   test('guarda la unidad por representante sin cambiar la modalidad del importe', async () => {
     const onSaved = jest.fn();
     window.fetch.mockImplementation(async (url, options = {}) => options.method === 'PATCH'
@@ -1030,8 +1043,9 @@ describe('conciliacion de cobros adicionales', () => {
     sin_coincidencia_excel: [], sin_coincidencia_sistema: [], movimientos_bloqueados: [], pago_ids_confirmables: parcial ? ['pago1'] : ['pago1', 'pago2'] };
   };
   const json = (data, ok = true) => ({ ok, json: async () => data });
-  const montar = (respuesta = preview()) => {
-    localStorage.setItem('rolActivo', 'admin');
+  const montar = (respuesta = preview(), rol = 'admin', permisos = []) => {
+    localStorage.setItem('rolActivo', rol);
+    localStorage.setItem('usuario', JSON.stringify({ permisos }));
     let confirmado = false;
     window.fetch.mockImplementation(async (url) => {
       if (url.includes('/configuracion/pagos')) return json({ pagos: { pago_movil: { codigo_banco: '0102' } } });
@@ -1066,6 +1080,21 @@ describe('conciliacion de cobros adicionales', () => {
       pruebas: [{ pago_id: 'pago1', prueba: 'prueba-pago1' }, { pago_id: 'pago2', prueba: 'prueba-pago2' }],
       revisiones: [{ pago_id: 'pago1', revision }, { pago_id: 'pago2', revision }] });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Confirmar Todo' })).toBeDisabled());
+  });
+  test.each([false, true])('conciliacion personalizada consulta y confirma solo con gestion=%s', async (gestionar) => {
+    const permisos = ['conciliacion.manage', 'cobros_adicionales.view',
+      ...(gestionar ? ['cobros_adicionales.manage'] : [])];
+    montar(preview(), 'admin_dos', permisos); seleccionar('Cobros adicionales'); await procesar();
+    const confirmar = screen.getByRole('button', { name: 'Confirmar Todo' });
+    if (gestionar) {
+      expect(confirmar).toBeEnabled();
+      fireEvent.click(confirmar);
+      await waitFor(() => expect(window.fetch.mock.calls.some(([url]) => url.includes('/confirmar-match-total'))).toBe(true));
+    } else {
+      expect(confirmar).toBeDisabled();
+      fireEvent.click(confirmar);
+      expect(window.fetch.mock.calls.some(([url]) => url.includes('/confirmar-match-total'))).toBe(false);
+    }
   });
 
   test('muestra pagos del sistema sin coincidencia y oculta movimientos solo del banco', async () => {
@@ -1651,6 +1680,16 @@ describe('pagos individuales campania', () => {
     await waitFor(() => expect(screen.getByLabelText('Monto pagado (USD)')).toHaveValue('30.00'));
     fireEvent.change(screen.getByLabelText('Referencia'), { target: { value: 'TX-CAMPANIA' } });
   };
+  test('solo lectura consulta historial sin editar, eliminar ni confirmar pagos', async () => {
+    localStorage.setItem('rolActivo', 'admin_dos');
+    localStorage.setItem('usuario', JSON.stringify({ permisos: ['cobros_adicionales.view'] }));
+    preparar(jest.fn(), { ...historial([pago]), puede_corregir: true,
+      totales: { confirmado: 0, en_revision: 30, saldo_pendiente: 30, disponible: 0 } });
+    render(<CampaniaPagoDialog campania={actual} fila={fila} modo="historial" onClose={jest.fn()} onSaved={jest.fn()} />);
+    await screen.findByRole('list', { name: 'Historial de pagos del cargo' });
+    expect(screen.queryByRole('button', { name: /Editar|Eliminar|Confirmar pago/i })).not.toBeInTheDocument();
+    expect(window.fetch.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
+  });
 
   test.each([['USD', false, false], ['USD', true, true], ['EUR', false, false], ['EUR', true, true], ['USD', false, true]])(
     'efectivo admin en %s parcial=%s permite_abonos=%s registra sin referencia bancaria ni tasa', async (moneda, parcial, permiteAbonos) => {
@@ -1770,7 +1809,7 @@ describe('pagos individuales campania', () => {
     expect(onSaved).not.toHaveBeenCalled();
   });
 
-  test.each([['admin', 'Portal admin'], ['super_admin', 'Portal admin'], ['usuario', 'Portal usuario'], [undefined, 'No disponible']])(
+  test.each([['admin', 'Portal admin'], ['super_admin', 'Portal admin'], ['admin_dos', 'Portal admin'], ['usuario', 'Portal usuario'], [undefined, 'No disponible']])(
     'registrado por muestra el portal sin identificador para %s', async (rol, etiqueta) => {
       preparar(jest.fn(), { ...historial([{ ...pago, registrado_por: { id: 'actor-privado-qa', rol } }]),
         totales: { confirmado: 0, en_revision: 30, saldo_pendiente: 30, disponible: 0 } });
@@ -1780,6 +1819,13 @@ describe('pagos individuales campania', () => {
       expect(within(lista).getByText(`Registrado por: ${etiqueta}`)).toBeInTheDocument();
       expect(screen.queryByText(/actor-privado-qa/)).not.toBeInTheDocument();
     });
+  test('registrado por conserva portal admin para representante sin identificador del actor', async () => {
+    preparar(jest.fn(), { ...historial([{ ...pago, registrado_por: { rol: 'admin' } }]),
+      totales: { confirmado: 0, en_revision: 30, saldo_pendiente: 30, disponible: 0 } });
+    render(<CampaniaPagoDialog campania={actual} fila={fila} modo="historial" representante onClose={jest.fn()} onSaved={jest.fn()} />);
+    await screen.findByRole('list', { name: 'Historial de pagos del cargo' });
+    expect(within(screen.getByRole('group', { name: 'Registrado por' })).getByText('Portal admin')).toBeInTheDocument();
+  });
 
   test.each([[true, false, true], [false, false, false], [true, true, false]])(
     'correccion de cerrada exige permiso administrativo=%s representante=%s', async (permiso, representante, editable) => {
@@ -2394,6 +2440,7 @@ beforeEach(() => {
   cacheEstilos = createCache({ key: 'campanias-qa' });
   localStorage.clear();
   localStorage.setItem('token', 'qa');
+  localStorage.setItem('rolActivo', 'admin');
   window.fetch = jest.fn().mockResolvedValue(responder([]));
   Object.defineProperty(window, 'crypto', { configurable: true,
     value: { randomUUID: jest.fn(() => '11000000-0000-4000-8000-000000000001') } });
@@ -2418,6 +2465,22 @@ test('muestra estado vacio real, autentica y no solicita ni genera pagos', async
   }));
   expect(screen.queryByRole('button', { name: 'Actualizar' })).not.toBeInTheDocument();
   expect(screen.queryByText('Total confirmado')).not.toBeInTheDocument();
+});
+
+test.each([false, true])('ruta y listado de admin_dos separan consulta y gestion=%s', async (gestionar) => {
+  localStorage.setItem('rolActivo', 'admin_dos');
+  localStorage.setItem('usuario', JSON.stringify({ permisos: ['cobros_adicionales.view',
+    ...(gestionar ? ['cobros_adicionales.manage'] : [])] }));
+  window.fetch.mockResolvedValue(responder([campania(1)]));
+  render(<MemoryRouter><ProtectedRoute allowedRoles={['admin', 'super_admin']} requiredPermissions={['cobros_adicionales.view']}>
+    <CobrosAdicionales />
+  </ProtectedRoute></MemoryRouter>);
+  await screen.findByRole('table', { name: 'Campañas de cobros adicionales' });
+  expect(screen.getByRole('button', { name: 'Resumen de Viaje 1' })).toBeEnabled();
+  for (const nombre of ['Crear campaña', 'Editar Viaje 1', 'Eliminar Viaje 1', 'Seleccionar participantes de Viaje 1']) {
+    if (gestionar) expect(screen.getByRole('button', { name: nombre })).toBeEnabled();
+    else expect(screen.queryByRole('button', { name: nombre })).not.toBeInTheDocument();
+  }
 });
 
 test.each([[true, 'Permite abonos'], [false, 'No permite abonos'], [undefined, 'Abonos: sin dato']])(
@@ -3186,6 +3249,25 @@ describe('publicacion de campana en interfaz', () => {
     const dialogo = await screen.findByRole('alertdialog', { name: 'Publicar campaña' });
     return { ...view, onPublished, onClose, dialogo };
   };
+  test('resumen de solo lectura no ofrece revisar participantes ni publicar', async () => {
+    localStorage.setItem('rolActivo', 'admin_dos');
+    localStorage.setItem('usuario', JSON.stringify({ permisos: ['cobros_adicionales.view'] }));
+    render(<CampaniaResumenDialog campania={data.campania} onClose={jest.fn()} onRevisar={jest.fn()} onPublished={jest.fn()} />);
+    await screen.findByText('Ana QA');
+    expect(screen.queryByRole('button', { name: 'Revisar participantes' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Publicar campaña' })).not.toBeInTheDocument();
+  });
+  test('admin_dos publica sin rechazar su rol en la respuesta auditada', async () => {
+    localStorage.setItem('rolActivo', 'admin_dos');
+    localStorage.setItem('usuario', JSON.stringify({ permisos: ['cobros_adicionales.view', 'cobros_adicionales.manage'] }));
+    const resultado = publicada();
+    resultado.publicacion.actor.rol = 'admin_dos';
+    window.fetch.mockImplementation(async (url, options = {}) => ({ ok: true,
+      json: async () => options.method === 'POST' ? resultado : data }));
+    const { dialogo, onPublished } = await abrir();
+    fireEvent.click(within(dialogo).getByRole('button', { name: 'Confirmar publicación' }));
+    await waitFor(() => expect(onPublished).toHaveBeenCalledWith(resultado.campania));
+  });
   test('publicacion interfaz pide confirmacion del total global y cancelar no publica', async () => {
     const { dialogo, onPublished } = await abrir();
     expect(dialogo).toHaveTextContent(/USD.*30,00/);

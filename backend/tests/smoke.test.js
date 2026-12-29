@@ -2860,8 +2860,8 @@ describe('Backend smoke tests', () => {
     );
   });
 
-  test('PUT /api/alumnos/:id respeta categoria seleccionada manualmente', async () => {
-    const token = makeToken({ id: 'admin1', rol: 'admin', nombre: 'Admin' });
+  test.each(['admin', 'super_admin', 'admin_dos', 'coordinador'])('PUT /api/alumnos/:id respeta categoria seleccionada manualmente por %s', async (rol) => {
+    const token = makeToken({ id: 'admin1', rol, nombre: 'Admin', permisos: ['alumnos.manage'] });
     Alumno.findById.mockReturnValue({
       select: jest.fn().mockResolvedValue({
         _id: 'a1',
@@ -2899,6 +2899,60 @@ describe('Backend smoke tests', () => {
       { new: true }
     );
     expect(Alumno.findByIdAndUpdate.mock.calls[0][1]).not.toHaveProperty('categoria_ajustada_manualmente');
+  });
+
+  test.each(['admin_dos', 'coordinador'])('PUT /api/alumnos/:id conserva division y opciones de cobro de %s con alumnos.manage', async (rol) => {
+    const token = makeToken({ id: 'gestor1', rol, permisos: ['alumnos.manage'] });
+    Alumno.findById.mockReturnValue({
+      select: jest.fn().mockResolvedValue({ _id: 'a1', tipo_mensualidad: 'monto_sede' })
+    });
+    Alumno.findByIdAndUpdate.mockImplementation(async (_, data) => ({ _id: 'a1', ...data }));
+    const response = await request(app).put('/api/alumnos/a1').set('Authorization', `Bearer ${token}`)
+      .send({ division: 'Segunda división', habilitar_pago_cuotas: 'true', aplicar_recargo_mensualidad: 'false', dia_limite_personalizado: '25' });
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      division: 'Segunda division', habilitar_pago_cuotas: true,
+      aplicar_recargo_mensualidad: false, dia_limite_personalizado: 25
+    });
+    expect(Alumno.findByIdAndUpdate).toHaveBeenCalledWith('a1', expect.objectContaining({
+      division: 'Segunda division', habilitar_pago_cuotas: true,
+      aplicar_recargo_mensualidad: false, dia_limite_personalizado: 25
+    }), { new: true });
+    const invalid = await request(app).put('/api/alumnos/a1').set('Authorization', `Bearer ${token}`)
+      .send({ division: 'Invalida' });
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.error).toMatch(/division/);
+    expect(Alumno.findByIdAndUpdate).toHaveBeenCalledTimes(1);
+    const clear = await request(app).put('/api/alumnos/a1').set('Authorization', `Bearer ${token}`)
+      .send({ division: '', dia_limite_personalizado: '' });
+    expect(clear.status).toBe(200);
+    expect(clear.body).toMatchObject({ division: null, dia_limite_personalizado: null });
+  });
+
+  test.each(['admin_dos', 'coordinador', 'entrenador'])('PUT /api/alumnos/:id rechaza editar alumnos sin gestion administrativa para %s', async (rol) => {
+    const token = makeToken({ id: 'lector1', rol, permisos: ['alumnos.view'] });
+    const response = await request(app).put('/api/alumnos/a1').set('Authorization', `Bearer ${token}`)
+      .send({ division: 'Segunda division', categoria: 'U15', habilitar_pago_cuotas: true });
+    expect(response.status).toBe(403);
+    expect(response.body.error).toMatch(/permiso/);
+    expect(Alumno.findByIdAndUpdate).not.toHaveBeenCalled();
+  });
+
+  test.each([['usuario1', 200], ['otro', 403]])('PUT /api/alumnos/:id conserva la edicion propia del representante %s', async (usuarioId, status) => {
+    const token = makeToken({ id: usuarioId, rol: 'usuario', permisos: [] });
+    Alumno.findById.mockReturnValue({
+      select: jest.fn().mockResolvedValue({ _id: 'a1', usuario: 'usuario1', tipo_mensualidad: 'monto_sede' })
+    });
+    Alumno.findByIdAndUpdate.mockImplementation(async (_, data) => ({ _id: 'a1', ...data }));
+    const response = await request(app).put('/api/alumnos/a1').set('Authorization', `Bearer ${token}`)
+      .send({ telefono: '04121234567', division: 'Segunda division' });
+    expect(response.status).toBe(status);
+    if (status === 200) {
+      expect(response.body.telefono).toBe('04121234567');
+      expect(Alumno.findByIdAndUpdate.mock.calls[0][1]).not.toHaveProperty('division');
+    } else {
+      expect(Alumno.findByIdAndUpdate).not.toHaveBeenCalled();
+    }
   });
 
   test('PUT /api/alumnos/:id recalcula mensualidades exonerado y becado al cambiar monto personalizado', async () => {

@@ -51,6 +51,10 @@ exports.getCumpleanerosMes = async (req, res) => {
 
 exports.getRecordatorioDia = async (req, res) => {
   try {
+    const rol = String(req.user?.rol || '').trim().toLowerCase();
+    if (rol === 'usuario' || rol === 'entrenador') {
+      return res.status(403).json({ error: 'Este perfil no tiene acceso al recordatorio administrativo de cumpleaños.' });
+    }
     const { Alumno, Entrenador, User } = await getTenantCumpleanerosModels(req);
     const parts = Object.fromEntries(new Intl.DateTimeFormat('en', {
       timeZone: 'America/Caracas', year: 'numeric', month: '2-digit', day: '2-digit'

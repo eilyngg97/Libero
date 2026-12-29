@@ -8,7 +8,13 @@ const { getTenantCoreModel } = require('../models/TenantCore');
 const { resolveRequestTenantId } = require('../services/tenantFallbackService');
 const { getTenantModel } = require('../services/tenantModelService');
 const { registrarOperacion } = require('../services/operacionService');
+const { hasRequestPermission } = require('../middleware/auth');
 const { TIPOS_CONSTANCIA, normalizarTipoConstancia, normalizePersonalizados, getTemplateRequirements, disponibleParaRepresentantes } = require('../services/constanciaTemplateService');
+
+function puedeGestionarConstancias(req) {
+  const rol = String(req.user?.rol || '').trim().toLowerCase();
+  return rol !== 'usuario' && rol !== 'entrenador' && hasRequestPermission(req, 'constancias.manage');
+}
 
 const DEFAULT_TEMPLATES = {
   simple: {
@@ -1066,9 +1072,9 @@ exports.getFormatosPersonalizados = async (req, res) => {
   try {
     const { TenantConfig } = await getTenantConstanciaModels(req);
     const config = await TenantConfig.findOne({ key: 'default' }).select('constancias').lean();
-    const esAdmin = ['admin', 'super_admin'].includes(String(req.user?.rol || '').trim().toLowerCase());
+    const puedeGestionar = puedeGestionarConstancias(req);
     return res.json(normalizePersonalizados(config?.constancias?.personalizados)
-      .filter(({ id }) => esAdmin || disponibleParaRepresentantes(config?.constancias, id))
+      .filter(({ id }) => puedeGestionar || disponibleParaRepresentantes(config?.constancias, id))
       .map(({ id, nombre, template }) => ({
       value: id, label: nombre, requisitos: getTemplateRequirements(template)
     })));
@@ -1082,10 +1088,10 @@ exports.getTiposDisponibles = async (req, res) => {
   try {
     const { TenantConfig } = await getTenantConstanciaModels(req);
     const config = await TenantConfig.findOne({ key: 'default' }).select('constancias').lean();
-    const esAdmin = ['admin', 'super_admin'].includes(String(req.user?.rol || '').trim().toLowerCase());
+    const puedeGestionar = puedeGestionarConstancias(req);
     const personalizados = normalizePersonalizados(config?.constancias?.personalizados);
     const tipos = [...TIPOS_CONSTANCIA, ...personalizados.map(({ id }) => id)];
-    return res.json(tipos.filter((tipo) => esAdmin || (
+    return res.json(tipos.filter((tipo) => puedeGestionar || (
       tipo !== 'retiro' && tipo !== 'listado_alumnos' && disponibleParaRepresentantes(config?.constancias, tipo)
     )));
   } catch (err) {
@@ -1096,9 +1102,8 @@ exports.getTiposDisponibles = async (req, res) => {
 
 exports.getEntrenadoresConstancias = async (req, res) => {
   try {
-    const rol = String(req.user?.rol || '').trim().toLowerCase();
-    if (rol !== 'admin' && rol !== 'super_admin') {
-      return res.status(403).json({ error: 'Solo un administrador puede seleccionar entrenadores para constancias.' });
+    if (!puedeGestionarConstancias(req)) {
+      return res.status(403).json({ error: 'No tienes permiso para seleccionar entrenadores para constancias.' });
     }
     const { Entrenador } = await getTenantConstanciaModels(req);
     const entrenadores = await Entrenador.find({})
@@ -1130,24 +1135,23 @@ exports.generarConstancia = async (req, res) => {
 
     const tipoConstancia = normalizarTipoConstancia(tipo);
     if (!tipoConstancia) return res.status(400).json({ error: 'Tipo de constancia invalido.' });
-    const rolUsuario = String(req.user?.rol || '').trim().toLowerCase();
-    const esAdmin = rolUsuario === 'admin' || rolUsuario === 'super_admin';
+    const puedeGestionar = puedeGestionarConstancias(req);
 
-    if (tipoConstancia === 'retiro' && !esAdmin) {
-      return res.status(403).json({ error: 'Solo un administrador puede generar constancia de retiro' });
+    if (tipoConstancia === 'retiro' && !puedeGestionar) {
+      return res.status(403).json({ error: 'No tienes permiso para generar constancia de retiro' });
     }
-    if (tipoConstancia === 'listado_alumnos' && !esAdmin) {
-      return res.status(403).json({ error: 'Solo un administrador puede generar constancia con listado de alumnos' });
+    if (tipoConstancia === 'listado_alumnos' && !puedeGestionar) {
+      return res.status(403).json({ error: 'No tienes permiso para generar constancia con listado de alumnos' });
     }
-    if (entrenadorId && !esAdmin) {
-      return res.status(403).json({ error: 'Solo un administrador puede usar datos de entrenadores en constancias.' });
+    if (entrenadorId && !puedeGestionar) {
+      return res.status(403).json({ error: 'No tienes permiso para usar datos de entrenadores en constancias.' });
     }
     if (entrenadorId && !mongoose.Types.ObjectId.isValid(entrenadorId)) {
       return res.status(400).json({ error: 'Identificador de entrenador invalido.' });
     }
 
     const configDoc = await TenantConfigModel.findOne({ key: 'default' }).select('constancias').lean();
-    if (!esAdmin && !disponibleParaRepresentantes(configDoc?.constancias, tipoConstancia)) {
+    if (!puedeGestionar && !disponibleParaRepresentantes(configDoc?.constancias, tipoConstancia)) {
       return res.status(403).json({ error: 'Este tipo de constancia no está disponible para representantes.' });
     }
     const personalizado = normalizePersonalizados(configDoc?.constancias?.personalizados)
@@ -1243,7 +1247,7 @@ exports.generarConstancia = async (req, res) => {
           .filter(Boolean)
       );
 
-      if (!esAdmin && alumnosConDeudaIds.size > 0) {
+      if (!puedeGestionar && alumnosConDeudaIds.size > 0) {
         const alumnosConDeudaNombres = alumnosOrdenados
           .filter((al) => alumnosConDeudaIds.has(String(al._id || '')))
           .map((al) => `${String(al.nombres || '').trim()} ${String(al.apellidos || '').trim()}`.trim())
@@ -1325,7 +1329,7 @@ exports.generarConstancia = async (req, res) => {
       return;
     }
 
-    if (!alumnoId && (!personalizado || !esAdmin || !entrenador || requisitos.alumno)) {
+    if (!alumnoId && (!personalizado || !puedeGestionar || !entrenador || requisitos.alumno)) {
       return res.status(400).json({ error: 'Selecciona un alumno para este formato.' });
     }
     const alumno = alumnoId ? await TenantAlumno.findById(alumnoId).populate('representante').populate('sede') : null;
@@ -1337,7 +1341,7 @@ exports.generarConstancia = async (req, res) => {
       : await mensualidadesBase;
     const ahora = new Date();
     const tieneDeuda = mensualidades.some((m) => mensualidadCuentaComoDeuda(m, ahora, alumno));
-    if (!esAdmin && tieneDeuda) {
+    if (!puedeGestionar && tieneDeuda) {
       return res.status(400).json({ error: 'Todas las constancias solo estan disponibles para alumnos solventes' });
     }
 

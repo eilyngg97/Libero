@@ -114,8 +114,6 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	const isMobile = useMediaQuery(theme.breakpoints.down('md'));
 	const esVistaInscripciones = String(viewMode || '').toLowerCase() === 'inscripciones';
 	const tipoAjusteSede = esVistaInscripciones ? 'inscripciones' : 'mensualidades';
-	const rolActual = String(localStorage.getItem('rol') || '').trim().toLowerCase();
-	const esAdmin = rolActual === 'admin' || rolActual === 'super_admin';
 	const puedeGestionarMensualidades = hasPermission('mensualidades.manage');
 	const [mensualidades, setMensualidades] = useState([]);
 	const [mensualidadesBD, setMensualidadesBD] = useState([]);
@@ -420,7 +418,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			setTasaPagoHistorica(null);
 			try {
 				const tasaHistorica = await obtenerTasaHistoricaSegunMoneda(fechaPago, Number(dolar?.promedio) || 0);
-				if (esAdmin && (!Number.isFinite(Number(tasaHistorica)) || Number(tasaHistorica) <= 0)) {
+				if (puedeGestionarMensualidades && (!Number.isFinite(Number(tasaHistorica)) || Number(tasaHistorica) <= 0)) {
 					throw new Error('No hay una tasa valida para la fecha del pago.');
 				}
 				if (!cancelled) {
@@ -428,7 +426,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 				}
 			} catch (err) {
 				if (!cancelled) {
-					if (esAdmin) {
+					if (puedeGestionarMensualidades) {
 						setErrorTasaPago(err.message || 'No se pudo consultar la tasa del pago.');
 					} else {
 						setTasaPagoHistorica(Number(dolar?.promedio) || 0);
@@ -446,7 +444,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 		return () => {
 			cancelled = true;
 		};
-	}, [modalPago, fechaPago, dolar?.promedio, obtenerTasaHistoricaSegunMoneda, esAdmin]);
+	}, [modalPago, fechaPago, dolar?.promedio, obtenerTasaHistoricaSegunMoneda, puedeGestionarMensualidades]);
 
 	const cargarMensualidades = React.useCallback(async () => {
 		try {
@@ -512,7 +510,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 
 	const prepararModalPago = async (mensualidad, pagoEditar = null) => {
 		const esMensualidadAbono = String(mensualidad?.estatus || '').toLowerCase() === 'abono';
-		const puedePagarCuotas = esAdmin || mensualidad?.id_alumno?.habilitar_pago_cuotas === true || esMensualidadAbono;
+		const puedePagarCuotas = puedeGestionarMensualidades || mensualidad?.id_alumno?.habilitar_pago_cuotas === true || esMensualidadAbono;
 		setPagoInfo(mensualidad);
 		setPagoEnEdicion(pagoEditar);
 		setComprobante(null);
@@ -1383,7 +1381,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 
 	const registrarPago = async () => {
 		if (guardandoPago) return;
-		if (esAdmin && requiereTasaPago && (cargandoTasaPago || !tasaConversionPagoValida || errorTasaPago)) {
+		if (puedeGestionarMensualidades && requiereTasaPago && (cargandoTasaPago || !tasaConversionPagoValida || errorTasaPago)) {
 			setErrorMessage(errorTasaPago || 'Espera una tasa valida para registrar el pago.');
 			return;
 		}
@@ -1393,8 +1391,8 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			return;
 		}
 		const esMensualidadAbono = String(pagoInfo?.estatus || '').toLowerCase() === 'abono';
-		const habilitarCuotas = esAdmin || pagoInfo?.id_alumno?.habilitar_pago_cuotas === true || esMensualidadAbono;
-		const permiteSobrepagoAdelantado = esAdmin;
+		const habilitarCuotas = puedeGestionarMensualidades || pagoInfo?.id_alumno?.habilitar_pago_cuotas === true || esMensualidadAbono;
+		const permiteSobrepagoAdelantado = puedeGestionarMensualidades;
 		const montoEsperado = Number(pagoInfo?.monto_esperado) || 0;
 		const montoToPay = habilitarCuotas ? montoPagoEnDivisa : montoEsperado;
 		const tasaParaTolerancia = Number(tasaPagoHistorica || tasaBCV) || 0;
@@ -1427,7 +1425,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			const montoEsperadoBs = montoEsperadoUsd * (tasaPagoHistorica || tasaBCV);
 			if (!pagoEnEdicion) {
 				formData.append('id_mensualidad', pagoInfo._id);
-				if (esAdmin) formData.append('credito_a_aplicar', '0');
+				if (puedeGestionarMensualidades) formData.append('credito_a_aplicar', '0');
 			}
 			formData.append('monto_pagado', montoToPay);
 			if (!esMetodoPagoAdicional(metodoPago)) {
@@ -1449,7 +1447,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 			} else {
 				formData.append('referencia', '');
 			}
-			if (!esAdmin || pagoEnEdicion) {
+			if (!puedeGestionarMensualidades || pagoEnEdicion) {
 				formData.append(
 					'telefono_pago',
 					metodoPagoNormalizado === 'Efectivo' || esMetodoPagoAdicional(metodoPagoNormalizado)
@@ -4414,7 +4412,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 						value={metodoPago}
 						onChange={e => {
 							const nuevoMetodo = normalizeMetodoPago(e.target.value);
-							if (esAdmin && esMetodoPagoAdicional(nuevoMetodo)) {
+							if (puedeGestionarMensualidades && esMetodoPagoAdicional(nuevoMetodo)) {
 								setMonedaMontoPago('DIVISA');
 								if (montoPago.moneda === 'BS' && tasaConversionPagoValida && !cargandoTasaPago && !errorTasaPago) {
 									setMontoPago({ moneda: 'DIVISA', valor: montoPago.valor === '' ? '' : String(montoPagoEnDivisa) });
@@ -4443,7 +4441,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 						}}
 						InputLabelProps={{ shrink: true }}
 					/>
-					{(esAdmin || pagoInfo?.id_alumno?.habilitar_pago_cuotas || (pagoInfo?.estatus || '').toLowerCase() === 'abono') ? (
+					{(puedeGestionarMensualidades || pagoInfo?.id_alumno?.habilitar_pago_cuotas || (pagoInfo?.estatus || '').toLowerCase() === 'abono') ? (
 						<>
 							<TextField
 								label="Monto a pagar"
@@ -4454,7 +4452,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 								sx={inputSx}
 								value={montoPagoVisible}
 								onChange={e => setMontoPago({ moneda: monedaMontoPago, valor: e.target.value })}
-								InputProps={esAdmin ? {
+								InputProps={puedeGestionarMensualidades ? {
 									endAdornment: <InputAdornment position="end">
 										<Select variant="standard" disableUnderline value={monedaMontoPago}
 											onChange={e => setMonedaMontoPago(e.target.value)}
@@ -4466,25 +4464,25 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 										</Select>
 									</InputAdornment>
 								} : undefined}
-								inputProps={{ min: 0, step: '0.01', max: esAdmin ? undefined : (montoPendiente || undefined) }}
+								inputProps={{ min: 0, step: '0.01', max: puedeGestionarMensualidades ? undefined : (montoPendiente || undefined) }}
 								helperText={
-									esAdmin
+									puedeGestionarMensualidades
 										? `Pagado: ${formatMoney(pagosPreviosTotal)} ${monedaCobro} | Pendiente: ${formatMoney(montoPendiente)} ${monedaCobro} | Si superas el pendiente, el excedente se aplica a otras deudas; solo el sobrante queda a favor.`
 										: `Pagado: ${formatMoney(pagosPreviosTotal)} | Pendiente: ${formatMoney(montoPendiente)}`
 								}
 								disabled={pagosLoading || guardandoPago}
 							/>
-							{esAdmin && requiereTasaPago && errorTasaPago && <Alert severity="error" sx={{ mb: 1 }}>{errorTasaPago}</Alert>}
+							{puedeGestionarMensualidades && requiereTasaPago && errorTasaPago && <Alert severity="error" sx={{ mb: 1 }}>{errorTasaPago}</Alert>}
 							<Typography variant="body2" sx={{ mt: -0.5, mb: 1, color: '#64748b', display: esMetodoPagoAdicional(metodoPago) ? 'none' : 'block' }}>
-								{esAdmin && cargandoTasaPago
+								{puedeGestionarMensualidades && cargandoTasaPago
 									? 'Consultando tasa del pago...'
-									: esAdmin && errorTasaPago ? 'Equivalente no disponible.'
+									: puedeGestionarMensualidades && errorTasaPago ? 'Equivalente no disponible.'
 										: monedaMontoPago === 'BS'
 											? `Equivalente en ${monedaCobro}: ${formatMoney(montoPagoEnDivisa)} ${monedaCobro}`
 											: `Monto en Bs: ${formatMoney(montoPagoEnBs)} Bs`}
 							</Typography>
 							<Typography variant="caption" sx={{ mt: -0.5, mb: 1, color: '#94a3b8', display: esMetodoPagoAdicional(metodoPago) ? 'none' : 'block' }}>
-								Tasa aplicada: {esAdmin && (cargandoTasaPago || errorTasaPago) ? '-' : formatMoney(tasaPagoActiva)} Bs/{monedaCobro}
+								Tasa aplicada: {puedeGestionarMensualidades && (cargandoTasaPago || errorTasaPago) ? '-' : formatMoney(tasaPagoActiva)} Bs/{monedaCobro}
 							</Typography>
 						</>
 					) : (
@@ -4520,7 +4518,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 							helperText={errorRef}
 						/>
 					)}
-					{!esAdmin && normalizeMetodoPago(metodoPago) !== 'Efectivo' && !esMetodoPagoAdicional(metodoPago) && (
+					{!puedeGestionarMensualidades && normalizeMetodoPago(metodoPago) !== 'Efectivo' && !esMetodoPagoAdicional(metodoPago) && (
 						<TextField
 							label="Telefono de pago"
 							fullWidth
@@ -4545,7 +4543,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 						onChange={e => setNotaPago(e.target.value.slice(0, 500))}
 						helperText="Usa este campo para justificar pagos cargados tarde en sistema."
 					/>
-					{!esAdmin && Number(pagoInfo?.recargo_aplicado_usd || 0) > 0 && (
+					{!puedeGestionarMensualidades && Number(pagoInfo?.recargo_aplicado_usd || 0) > 0 && (
 						<Box sx={{ mt: 0.4 }}>
 							<label style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#475569', fontSize: 14 }}>
 								<input
@@ -4664,7 +4662,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 					<Button
 						onClick={registrarPago}
 						variant="contained"
-						disabled={pagosLoading || guardandoPago || (esAdmin && requiereTasaPago && (cargandoTasaPago || !tasaConversionPagoValida || !!errorTasaPago || !fechaPago))}
+						disabled={pagosLoading || guardandoPago || (puedeGestionarMensualidades && requiereTasaPago && (cargandoTasaPago || !tasaConversionPagoValida || !!errorTasaPago || !fechaPago))}
 						sx={{
 							bgcolor: '#ff7a00',
 							'&:hover': { bgcolor: '#f97316' },

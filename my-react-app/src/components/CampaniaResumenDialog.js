@@ -20,6 +20,7 @@ import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
 import GroupsOutlinedIcon from '@mui/icons-material/GroupsOutlined';
 import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
 import { tieneMontosValidos } from '../utils/campaniaMontos';
+import { hasPermission } from '../utils/permissions';
 import { exportToExcel } from '../utils/exportExcel';
 import { coberturaValida, titularCargo, esCubierto, etiquetaCobro, totalesEspecialesValidos } from '../utils/campaniaCobros';
 import CampaniaPasos from './CampaniaPasos';
@@ -90,6 +91,7 @@ const respuestaValida = (data, id, estado = 'borrador') => {
 };
 
 function CampaniaResumenDialog({ campania, onClose, onRevisar, onPublished, onConverted, creacionGuiada = false }) {
+  const puedeGestionar = hasPermission('cobros_adicionales.manage');
   const publicada = campania.estado !== 'borrador';
   const fullScreen = useMediaQuery(useTheme().breakpoints.down('sm'));
   const [datos, setDatos] = useState(null);
@@ -178,7 +180,7 @@ function CampaniaResumenDialog({ campania, onClose, onRevisar, onPublished, onCo
   const cerrar = () => { if (!enviando.current) onClose(); };
   const cerrarConfirmacion = () => { if (!enviando.current) { setConfirmando(false); setErrorPublicacion(''); } };
   const tieneRevision = typeof datos?.revision === 'string' && /^[a-f\d]{64}$/.test(datos.revision);
-  const puedePublicar = onPublished && !publicada && tieneRevision && !cargando && !error
+  const puedePublicar = puedeGestionar && onPublished && !publicada && tieneRevision && !cargando && !error
     && datos.totales.participantes > 0 && !datos.totales.pendientes && !datos.totales.con_observaciones;
   const publicar = async () => {
     if (enviando.current || !puedePublicar) return;
@@ -206,7 +208,7 @@ function CampaniaResumenDialog({ campania, onClose, onRevisar, onPublished, onCo
         || new Set(guardada.participantes).size !== guardada.participantes.length
         || guardada.participantes.some((id) => !datos.campania.participantes.includes(id))
         || !registro || registro.solicitud_id !== solicitud.current || registro.version_borrador !== datos.campania.__v
-        || registro.revision !== datos.revision || !registro.actor?.id || !['admin', 'super_admin'].includes(registro.actor.rol)
+        || registro.revision !== datos.revision || !registro.actor?.id || typeof registro.actor.rol !== 'string' || !registro.actor.rol
         || typeof registro.fecha !== 'string' || Number.isNaN(new Date(registro.fecha).getTime())
         || ['participantes', 'generales', 'personalizados', 'no_aplica', 'total_esperado'].some((campo) => registro[campo] !== datos.totales[campo])
         || (datos.campania.unidad_cobro === 'representante'
@@ -449,7 +451,7 @@ function CampaniaResumenDialog({ campania, onClose, onRevisar, onPublished, onCo
                   estado={estadoVisible(fila) === 'en_revision' ? 'en revision' : estadoVisible(fila) === 'no_aplica' ? 'exonerado' : estadoVisible(fila)}
                   label={esCubierto(fila) ? 'Cubierto por pago familiar' : fila.retirado ? 'Retirado' : fila.pago_en_revision ? 'En revisi\u00f3n' : fila.estado === 'no_aplica' ? 'No aplica' : undefined} /></TableCell>
                 <TableCell><Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, alignItems: 'flex-start' }}>
-                  {fila.puede_revisar_cobertura && datos.campania.estado === 'abierta' && porRepresentante
+                  {puedeGestionar && fila.puede_revisar_cobertura && datos.campania.estado === 'abierta' && porRepresentante
                     && fila.preservado_conversion && ['pagado', 'abono'].includes(fila.estado) && <Tooltip arrow placement="top"
                       title="Unir a los hermanos en un solo cargo, conservando los pagos confirmados y el saldo restante. Se pedirá confirmación antes de aplicar.">
                       <Button variant="outlined" size="small" startIcon={<GroupsOutlinedIcon />}
@@ -464,7 +466,7 @@ function CampaniaResumenDialog({ campania, onClose, onRevisar, onPublished, onCo
                       </Button>
                     </Tooltip>}
                   <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, alignItems: 'center' }}>
-                  {fila._id && datos.campania.estado === 'abierta' && <>
+                  {puedeGestionar && fila._id && datos.campania.estado === 'abierta' && <>
                     <Tooltip title={fila.puede_ajustar ? fila.retirado ? 'Reincorporar alumno' : 'Editar cargo' : 'El cargo tiene pagos o no admite ajustes'}><span>
                       <IconButton aria-label={`${fila.retirado ? 'Reincorporar' : 'Editar cargo de'} ${titularCargo(fila)}`}
                         disabled={!fila.puede_ajustar} onClick={() => setAjusteActivo({ fila, accion: 'editar' })}
@@ -476,10 +478,10 @@ function CampaniaResumenDialog({ campania, onClose, onRevisar, onPublished, onCo
                   </>}
                   {fila._id && <Tooltip title="Historial de pagos"><IconButton aria-label={`Historial de pagos de ${titularCargo(fila)}`}
                     onClick={() => setPagoActivo({ fila, modo: 'historial' })} sx={{ width: 36, height: 36, color: '#626879', '&:hover': { bgcolor: 'transparent' } }}><HistoryRoundedIcon sx={{ fontSize: 19 }} /></IconButton></Tooltip>}
-                  {fila._id && datos.campania.estado === 'abierta' && fila.modalidad !== 'no_aplica' && fila.saldo_pendiente > 0
+                  {puedeGestionar && fila._id && datos.campania.estado === 'abierta' && fila.modalidad !== 'no_aplica' && fila.saldo_pendiente > 0
                     && <Tooltip title="Registrar pago"><IconButton aria-label={`Pagar cargo de ${titularCargo(fila)}`}
                       onClick={() => setPagoActivo({ fila, modo: 'pago' })} sx={{ width: 36, height: 36, color: '#626879', '&:hover': { bgcolor: 'transparent' } }}><PaidIcon fontSize="small" /></IconButton></Tooltip>}
-                  {fila._id && datos.campania.estado === 'abierta' && fila.modalidad !== 'no_aplica' && fila.saldo_pendiente > 0
+                  {puedeGestionar && fila._id && datos.campania.estado === 'abierta' && fila.modalidad !== 'no_aplica' && fila.saldo_pendiente > 0
                     && fila.tipo_cobro !== 'individual_sin_representante'
                     && <Tooltip title="Pago agrupado del representante"><IconButton aria-label={`Pago agrupado de ${titularCargo(fila)}`}
                       onClick={() => setAgrupadoAlumno(fila.alumno)} sx={{ width: 36, height: 36, color: '#626879' }}><PaymentsOutlinedIcon fontSize="small" /></IconButton></Tooltip>}
@@ -501,13 +503,13 @@ function CampaniaResumenDialog({ campania, onClose, onRevisar, onPublished, onCo
     <DialogActions sx={{ px: { xs: 2.5, sm: 4 }, py: publicada ? 1.25 : 1.75, gap: 1, borderTop: '1px solid #f0f1f5', bgcolor: '#fafafe',
       flexWrap: 'wrap', '& > :not(style) ~ :not(style)': { ml: 0 } }}>
       {!creacionGuiada && <Button onClick={cerrar} disabled={publicando} sx={{ color: '#50566e', fontSize: 12 }}>Cerrar</Button>}
-      {publicada && datos?.campania.estado === 'abierta' && !cargando && !error && <Button startIcon={<PersonAddOutlinedIcon />}
+      {puedeGestionar && publicada && datos?.campania.estado === 'abierta' && !cargando && !error && <Button startIcon={<PersonAddOutlinedIcon />}
         onClick={() => setAjusteActivo({ accion: 'agregar' })} sx={{ color: '#50566e', fontSize: 12, textTransform: 'none' }}>Agregar alumno</Button>}
-      {publicada && datos?.campania.estado === 'abierta' && !porRepresentante && !cargando && !error && <Button
+      {puedeGestionar && publicada && datos?.campania.estado === 'abierta' && !porRepresentante && !cargando && !error && <Button
         onClick={() => setConversionAbierta(true)} sx={{ color: '#50566e', fontSize: 12, textTransform: 'none' }}>
         Convertir a cobro por representante
       </Button>}
-      {!publicada && <Button disabled={!datos || cargando || Boolean(error) || publicando} onClick={() => onRevisar(datos.campania)} startIcon={creacionGuiada ? <ArrowBackRoundedIcon /> : <TuneRoundedIcon />}
+      {puedeGestionar && !publicada && <Button disabled={!datos || cargando || Boolean(error) || publicando} onClick={() => onRevisar(datos.campania)} startIcon={creacionGuiada ? <ArrowBackRoundedIcon /> : <TuneRoundedIcon />}
         variant={creacionGuiada ? 'text' : 'contained'} sx={{ color: creacionGuiada ? '#50566e' : '#fff', bgcolor: creacionGuiada ? 'transparent' : '#171b4b',
           '&:hover': { bgcolor: creacionGuiada ? '#f0f1f5' : '#252b60' }, borderRadius: 1.5, boxShadow: 'none', fontSize: 12, minHeight: 40, textTransform: 'none' }}>
         {creacionGuiada ? 'Volver a participantes' : 'Revisar participantes'}
@@ -515,7 +517,7 @@ function CampaniaResumenDialog({ campania, onClose, onRevisar, onPublished, onCo
       {creacionGuiada && <Button onClick={cerrar} disabled={publicando} variant="contained" startIcon={<SaveOutlinedIcon />}
         sx={{ bgcolor: '#171b4b', '&:hover': { bgcolor: '#252b60' }, borderRadius: 1.5, boxShadow: 'none', fontSize: 12, minHeight: 40,
           textTransform: 'none' }}>Guardar borrador</Button>}
-      {onPublished && !publicada && tieneRevision && <Button variant="contained" disabled={!puedePublicar || publicando}
+      {puedeGestionar && onPublished && !publicada && tieneRevision && <Button variant="contained" disabled={!puedePublicar || publicando}
         onClick={() => { setConfirmando(true); setErrorPublicacion(''); }} startIcon={<CheckCircleRoundedIcon />}
         sx={{ bgcolor: '#d93670', '&:hover': { bgcolor: '#ba285b' }, borderRadius: 1.5, boxShadow: 'none', fontSize: 12, minHeight: 40,
           textTransform: 'none' }}>Publicar campaña</Button>}

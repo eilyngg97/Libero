@@ -26,7 +26,7 @@ app.use('/campanias', router);
 app.use('/conciliacion', require('../routes/conciliacion'));
 const token = (rol, tenantId = 'alfa', permisos = []) => jwt.sign({ rol, tenantId, permisos }, 'qa-campanias-secret');
 let consulta;
-const tokenPublicacion = (rol = 'admin', tenantId = 'alfa') => jwt.sign({ rol, tenantId, id: 'admin-qa' }, 'qa-campanias-secret');
+const tokenPublicacion = (rol = 'admin', tenantId = 'alfa', permisos = []) => jwt.sign({ rol, tenantId, permisos, id: 'admin-qa' }, 'qa-campanias-secret');
 
 describe('tolerancia en Bs de pagos de campania', () => {
   const { validarEquivalenteCampania } = require('../services/campaniaPaymentConfirmation');
@@ -207,6 +207,16 @@ describe('pagos campania validacion previa', () => {
     expect((await request(app).post(ruta).set('Authorization', `Bearer ${tokenPublicacion()}`).send(body)).status).toBe(503);
     expect(crear).not.toHaveBeenCalled();
   });
+  test.each(['admin_dos', 'finanzas'])('gestor %s admite efectivo sin omitir transacciones obligatorias', async (rol) => {
+    const crear = jest.fn();
+    getTenantModel.mockImplementation((connection, nombre) => nombre === 'PagoCampania' ? { init: jest.fn(), create: crear } : {});
+    const { monto_pagado_bs, ...efectivo } = body;
+    const response = await request(app).post(ruta)
+      .set('Authorization', `Bearer ${tokenPublicacion(rol, 'alfa', ['cobros_adicionales.manage'])}`)
+      .send({ ...efectivo, metodo_pago: 'Efectivo', referencia: '', estado: 'confirmado' });
+    expect(response.status).toBe(503);
+    expect(crear).not.toHaveBeenCalled();
+  });
   test.each([
     { solicitud_id: ['22000000-0000-4000-8000-000000000001'] }, { version: [0] },
     { fecha_pago: ['2026-11-10'] }, { monto_pagado: '10.001' }
@@ -232,6 +242,87 @@ test.each(['admin', 'super_admin'])('permite lectura a %s sin generar cargos', a
   expect(getTenantBusinessConnection).toHaveBeenCalledWith({ tenantId: 'alfa' });
   expect(getTenantModel.mock.calls.map((call) => call[1])).toEqual(['Sede', 'CampaniaCobro']);
   expect(consulta.sort).toHaveBeenCalledWith({ createdAt: -1, _id: -1 });
+});
+
+test.each(['admin_dos', 'finanzas'])('permite consulta a %s con permiso propio, no con permisos ajenos', async (rol) => {
+  const response = await request(app).get('/campanias')
+    .set('Authorization', `Bearer ${token(rol, 'alfa', ['cobros_adicionales.view'])}`);
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({ campanias: [] });
+  for (const permiso of ['mensualidades.manage', 'solicitudes_uniformes.manage', 'conciliacion.manage']) {
+    expect((await request(app).get('/campanias')
+      .set('Authorization', `Bearer ${token(rol, 'alfa', [permiso])}`)).status).toBe(403);
+  }
+});
+
+test.each(['usuario', 'entrenador'])('el permiso administrativo no cambia el perfil %s', async (rol) => {
+  expect((await request(app).get('/campanias').set('Authorization',
+    `Bearer ${token(rol, 'alfa', ['cobros_adicionales.view', 'cobros_adicionales.manage'])}`)).status).toBe(403);
+  expect(getTenantBusinessConnection).not.toHaveBeenCalled();
+});
+
+test('solo lectura no permite ninguna mutacion de campañas ni pagos', async () => {
+  const base = '/campanias/110000000000000000000001';
+  const cargo = `${base}/cargos/110000000000000000000002`;
+  const pagos = `${cargo}/pagos`;
+  const auth = `Bearer ${tokenPublicacion('admin_dos', 'alfa', ['cobros_adicionales.view'])}`;
+  const rutas = [['post', '/campanias'], ['patch', base], ['delete', base], ['put', `${base}/participantes`],
+    ['post', `${base}/publicar`], ['post', `${base}/cerrar`], ['post', `${base}/ajustes-cargos`],
+    ['post', `${base}/conversion-representante`], ['post', `${cargo}/cobertura-familiar`],
+    ['post', pagos], ['patch', `${pagos}/110000000000000000000003`],
+    ['delete', `${pagos}/110000000000000000000003`], ['post', `${pagos}/110000000000000000000003/confirmar`],
+    ['post', '/campanias/pagos-agrupados'], ['patch', '/campanias/pagos-agrupados/grupo'],
+    ['delete', '/campanias/pagos-agrupados/grupo']];
+  for (const [method, ruta] of rutas) {
+    expect((await request(app)[method](ruta).set('Authorization', auth).send({})).status).toBe(403);
+  }
+  expect(getTenantBusinessConnection).not.toHaveBeenCalled();
+});
+
+test('conciliacion exige gestion de conciliacion y permisos propios para consultar o confirmar', async () => {
+  const preview = (permisos) => request(app).post('/conciliacion/previsualizar?tipo_conciliacion=campanias&banco=0102')
+    .set('Authorization', `Bearer ${tokenPublicacion('admin_dos', 'alfa', permisos)}`)
+    .attach('archivo', Buffer.from('Referencia;Monto;Fecha\n123456;100;10/11/2026\n'), 'banco.txt');
+  expect((await preview(['cobros_adicionales.view'])).status).toBe(403);
+  expect((await preview(['conciliacion.manage'])).status).toBe(403);
+  getTenantModel.mockImplementation(() => ({ find: () => consulta }));
+  const lectura = await preview(['conciliacion.manage', 'cobros_adicionales.view']);
+  expect(lectura.status).toBe(200);
+  expect(lectura.body.summary.total_sistema_en_revision).toBe(0);
+  const confirmar = (permisos) => request(app).post('/conciliacion/confirmar-match-total')
+    .set('Authorization', `Bearer ${tokenPublicacion('admin_dos', 'alfa', permisos)}`)
+    .send({ tipo_conciliacion: 'campanias', pago_ids: [] });
+  expect((await confirmar(['cobros_adicionales.manage'])).status).toBe(403);
+  expect((await confirmar(['conciliacion.manage', 'cobros_adicionales.view'])).status).toBe(403);
+  expect((await confirmar(['conciliacion.manage', 'cobros_adicionales.manage'])).status).toBe(400);
+});
+
+describe('confirmacion con permisos propios', () => {
+  const { confirmarPagoCampania } = require('../services/campaniaPaymentConfirmation');
+  test.each(['admin_dos', 'usuario', 'entrenador'])('rechaza actor %s sin gestion administrativa antes de consultar', async (rol) => {
+    const permisos = rol === 'admin_dos' ? ['cobros_adicionales.view'] : ['cobros_adicionales.manage'];
+    await expect(confirmarPagoCampania({}, { actor: { id: 'actor-qa', rol, permisos } }))
+      .rejects.toMatchObject({ status: 403 });
+  });
+  test('gestor personalizado confirma el pago, conserva saldo y rol auditado', async () => {
+    const query = (valor) => ({ select: jest.fn().mockReturnThis(), session: jest.fn().mockReturnThis(), lean: async () => valor });
+    const pago = { _id: 'pago', campania: 'campania', cargo: 'cargo', estado: 'en_revision', moneda: 'USD', monto_pagado: 10 };
+    const cargo = { _id: 'cargo', campania: 'campania', estado: 'pendiente', modalidad: 'general',
+      moneda: 'USD', monto: 30, saldo_pendiente: 30, permitir_abonos: true, __v: 0 };
+    const campania = { _id: 'campania', estado: 'abierta', publicacion: { participantes: 1, total_esperado: 30 }, moneda: 'USD' };
+    const guardado = { ...cargo, saldo_pendiente: 20, estado: 'abono', __v: 1 };
+    const models = {
+      CampaniaCobro: { findById: () => query(campania), findOneAndUpdate: () => query(campania) },
+      CargoCampania: { findOne: () => query(cargo), find: () => query([guardado]),
+        findOneAndUpdate: jest.fn(() => query(guardado)) },
+      PagoCampania: { findOne: () => query(pago), findOneAndUpdate: jest.fn((filtro, cambios) => query({ ...pago, ...cambios.$set })) }
+    };
+    const actor = { id: 'actor-qa', rol: 'admin_dos', permisos: ['cobros_adicionales.manage'] };
+    const resultado = await confirmarPagoCampania(models, { campaniaId: 'campania', cargoId: 'cargo', pagoId: 'pago', actor });
+    expect(resultado).toMatchObject({ repetida: false, cargo: { saldo_pendiente: 20, estado: 'abono' },
+      pago: { estado: 'confirmado', confirmado_por: { id: 'actor-qa', rol: 'admin_dos' } } });
+    expect(models.PagoCampania.findOneAndUpdate).toHaveBeenCalledTimes(1);
+  });
 });
 
 test('consulta exclusivamente la conexion del tenant solicitado', async () => {
@@ -321,6 +412,14 @@ describe('publicacion de campanas', () => {
     ], { session, ordered: true });
     expect(getTenantModel.mock.calls.every(([, nombre]) => !['PagoDetalle', 'Mensualidad', 'PagoAgrupado'].includes(nombre))).toBe(true);
     expect(session.endSession).toHaveBeenCalledTimes(1);
+  });
+  test('admin_dos publica con gestion y conserva su rol en auditoria', async () => {
+    const response = await request(app).post(`/campanias/${id}/publicar`)
+      .set('Authorization', `Bearer ${tokenPublicacion('admin_dos', 'alfa', ['cobros_adicionales.manage'])}`)
+      .send(await datos());
+    expect(response.status).toBe(201);
+    expect(response.body.publicacion).toMatchObject({ actor: { id: 'admin-qa', rol: 'admin_dos' }, total_esperado: 0.3 });
+    expect(models.CargoCampania.insertMany).toHaveBeenCalledTimes(1);
   });
   test('repetir la misma solicitud devuelve la publicacion sin duplicar cargos', async () => {
     const body = await datos();

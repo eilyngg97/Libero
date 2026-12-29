@@ -90,8 +90,9 @@ test('muestra errores sin presentarlos como cero y permite reintentar', async ()
   expect(await screen.findByText(/No hay registros de asistencia/)).toBeInTheDocument();
 });
 
-test('la ficha administrativa consulta la asistencia del atleta mostrado', async () => {
-  localStorage.setItem('rol', 'admin');
+test.each(['admin', 'super_admin', 'admin_dos', 'coordinador'])('la ficha de %s con permisos consulta la asistencia del atleta mostrado', async rol => {
+  localStorage.setItem('rol', rol);
+  localStorage.setItem('usuario', JSON.stringify({ permisos: ['asistencias.view', 'alumnos.view'] }));
   const log = jest.spyOn(console, 'log').mockImplementation(() => {});
   global.fetch = jest.fn(async url => {
     if (url.includes('/api/alumnos/')) return respuesta({ _id: 'atleta-1', nombres: 'Ana', apellidos: 'Pérez', activo: true });
@@ -107,8 +108,17 @@ test('la ficha administrativa consulta la asistencia del atleta mostrado', async
   log.mockRestore();
 });
 
-test('no consulta el resumen administrativo desde el perfil de entrenador', async () => {
-  localStorage.setItem('rol', 'entrenador');
+test.each([
+  ['admin_dos', '', ['asistencias.view']],
+  ['admin_dos', '', ['alumnos.view']],
+  ['admin_dos', '', []],
+  ['entrenador', '', ['asistencias.view', 'alumnos.view']],
+  ['usuario', '', ['asistencias.view', 'alumnos.view']],
+  ['admin', 'entrenador', ['asistencias.view', 'alumnos.view']]
+])('no consulta el resumen sin acceso administrativo: rol=%s perfil activo=%s permisos=%j', async (rol, rolActivo, permisos) => {
+  localStorage.setItem('rol', rol);
+  if (rolActivo) localStorage.setItem('rolActivo', rolActivo);
+  localStorage.setItem('usuario', JSON.stringify({ permisos }));
   const log = jest.spyOn(console, 'log').mockImplementation(() => {});
   global.fetch = jest.fn(async () => respuesta({ _id: 'atleta-1', nombres: 'Ana', apellidos: 'Pérez', activo: true }));
   render(<MemoryRouter initialEntries={['/alumno/atleta-1']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>

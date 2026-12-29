@@ -3,6 +3,7 @@ import { Alert, Avatar, Box, Button, Dialog, DialogContent, IconButton, Typograp
 import CakeOutlinedIcon from '@mui/icons-material/CakeOutlined';
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
 import { mediaUrl } from '../utils/mediaUrl';
+import { hasAllPermissions } from '../utils/permissions';
 
 const solicitudesEnCurso = new Map();
 
@@ -30,6 +31,8 @@ export default function BirthdayReminder() {
   const token = localStorage.getItem('token') || '';
   const tenantId = String(localStorage.getItem('tenantId') || '').trim().toLowerCase();
   const role = String(localStorage.getItem('rolActivo') || localStorage.getItem('rol') || '').trim().toLowerCase();
+  const puedeVerRecordatorio = role !== 'usuario' && role !== 'entrenador'
+    && hasAllPermissions(['alumnos.view', 'entrenadores.view']);
   const apiBase = (process.env.REACT_APP_API_URL || window.location.origin).replace(/\/$/, '');
   const [cumpleaneros, setCumpleaneros] = useState([]);
   const [error, setError] = useState('');
@@ -38,7 +41,7 @@ export default function BirthdayReminder() {
   useEffect(() => {
     setCumpleaneros([]);
     setError('');
-    if (!token || !tenantId || !['admin', 'super_admin'].includes(role)) return undefined;
+    if (!token || !tenantId || !puedeVerRecordatorio) return undefined;
     let active = true;
     consultarRecordatorio(apiBase, token, tenantId).then((payload) => {
       if (active) setCumpleaneros(payload.cumpleaneros);
@@ -46,9 +49,9 @@ export default function BirthdayReminder() {
       if (active) setError(err.message);
     });
     return () => { active = false; };
-  }, [apiBase, token, tenantId, role, intento]);
+  }, [apiBase, token, tenantId, role, puedeVerRecordatorio, intento]);
 
-  if (!token || !tenantId || !['admin', 'super_admin'].includes(role)) return null;
+  if (!token || !tenantId || !puedeVerRecordatorio) return null;
   if (error) {
     return <Alert severity="warning" sx={{ mb: 2 }} action={<Button color="inherit" onClick={() => setIntento((prev) => prev + 1)}>Reintentar</Button>}>{error}</Alert>;
   }

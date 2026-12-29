@@ -304,6 +304,10 @@ exports.historial = handle(async (req, res) => {
   return res.json({ listas: listas.map(resumen), total, page });
 });
 exports.historialAlumno = handle(async (req, res) => {
+  const rol = String(req.user?.rol || '').trim().toLowerCase();
+  if (rol === 'usuario' || rol === 'entrenador') {
+    throw fail(403, 'El historial individual de asistencias no esta disponible desde este perfil.');
+  }
   const { id } = req.params;
   const { mes } = req.query;
   if (!idValido(id)) throw fail(400, 'Atleta inválido.');

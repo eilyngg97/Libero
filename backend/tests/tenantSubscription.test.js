@@ -27,7 +27,7 @@ const tenants = {
 const app = express();
 app.use((req, res, next) => { req.tenantId = req.get('x-tenant') || 'alfa'; req.tenant = tenants[req.tenantId]; next(); });
 app.use('/suscripcion', router);
-const token = (rol, tenantId = 'alfa') => jwt.sign({ rol, tenantId }, 'qa-subscription-secret');
+const token = (rol, tenantId = 'alfa', permisos = []) => jwt.sign({ rol, tenantId, permisos }, 'qa-subscription-secret');
 
 test.each(['admin', 'super_admin'])('permite consultar a %s y no mezcla academias', async (rol) => {
   const response = await request(app).get('/suscripcion').set('Authorization', `Bearer ${token(rol)}`);
@@ -36,6 +36,24 @@ test.each(['admin', 'super_admin'])('permite consultar a %s y no mezcla academia
   expect(response.body).toMatchObject({ tenantId: 'alfa', plan: 'Plan Elite', costo_mensual_usd: 70, total_alumnos_activos: 212, recordatorio_pago_activo: true, datos_pago: { banco: 'Banco Alfa' } });
   const beta = await request(app).get('/suscripcion').set('x-tenant', 'beta').set('Authorization', `Bearer ${token(rol, 'beta')}`);
   expect(beta.body).toMatchObject({ tenantId: 'beta', plan: 'Plan Inicial', costo_mensual_usd: 20, total_alumnos_activos: 50, recordatorio_pago_activo: false });
+});
+
+test.each(['admin_dos', 'coordinador'])('permite consultar facturacion a %s con configuracion.view', async (rol) => {
+  const response = await request(app).get('/suscripcion')
+    .set('Authorization', `Bearer ${token(rol, 'alfa', ['configuracion.view'])}`);
+  expect(response.status).toBe(200);
+  expect(response.body).toMatchObject({ tenantId: 'alfa', plan: 'Plan Elite', total_alumnos_activos: 212 });
+  expect(response.headers['cache-control']).toBe('no-store');
+  const otroTenant = await request(app).get('/suscripcion').set('x-tenant', 'beta')
+    .set('Authorization', `Bearer ${token(rol, 'alfa', ['configuracion.view'])}`);
+  expect(otroTenant.status).toBe(403);
+});
+
+test.each([[[]], [['configuracion.manage']], [['mensualidades.view']]])('rechaza admin_dos sin permiso de lectura de configuracion: %j', async (permisos) => {
+  const response = await request(app).get('/suscripcion')
+    .set('Authorization', `Bearer ${token('admin_dos', 'alfa', permisos)}`);
+  expect(response.status).toBe(403);
+  expect(response.body.plan).toBeUndefined();
 });
 
 test.each([

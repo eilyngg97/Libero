@@ -744,8 +744,9 @@ exports.previsualizarConciliacion = async (req, res) => {
       return res.status(400).json({ error: 'Debes subir un archivo de conciliacion' });
     }
 
-    if (tipoConciliacion === TIPO_CONCILIACION.CAMPANIAS && !['admin', 'super_admin'].includes(req.user?.rol)) {
-      return res.status(403).json({ error: 'Solo administracion puede conciliar cobros adicionales.' });
+    if (tipoConciliacion === TIPO_CONCILIACION.CAMPANIAS && (['usuario', 'entrenador'].includes(req.user?.rol)
+      || !hasRequestPermission(req, 'cobros_adicionales.view'))) {
+      return res.status(403).json({ error: 'No tienes permiso para consultar la conciliacion de cobros adicionales.' });
     }
     if (!bancoConciliacion || !req.user?.id) {
       return res.status(400).json({ error: 'Selecciona el banco receptor e inicia sesion para conciliar.' });
@@ -1291,8 +1292,9 @@ exports.confirmarMatchTotal = async (req, res) => {
       return res.status(403).json({ error: 'No tienes permiso para confirmar pagos de uniformes.' });
     }
     if (tipoConciliacion === TIPO_CONCILIACION.CAMPANIAS
-      && (!req.user?.id || !['admin', 'super_admin'].includes(req.user.rol))) {
-      return res.status(403).json({ error: 'Solo administracion puede confirmar cobros adicionales.' });
+      && (!req.user?.id || ['usuario', 'entrenador'].includes(req.user.rol)
+        || !hasRequestPermission(req, 'cobros_adicionales.manage'))) {
+      return res.status(403).json({ error: 'No tienes permiso para confirmar cobros adicionales.' });
     }
 
     const pagoIds = Array.isArray(req.body?.pago_ids) ? req.body.pago_ids : [];

@@ -92,7 +92,7 @@ function getMenuOptions(handleLogout, handleDashboardNavigation) {
     if (canViewEgresos) {
       options.push({ text: 'Egresos', icon: <AttachMoneyIcon />, path: '/egresos' });
     }
-    if (esAdminLegacy) {
+    if (hasPermission('cobros_adicionales.view')) {
       options.push({ text: 'Cobros adicionales', icon: <AccountBalanceIcon />, path: '/cobros-adicionales' });
     }
     if (canViewReglamento) {

@@ -14,6 +14,7 @@ import PagoTransaccionDetalle, { PagoDetalleEncabezado, estiloEditarPago, estilo
   HistorialTransacciones, FilaHistorialTransaccion, DatoHistorialTransaccion } from './PagoTransaccionDetalle';
 import { obtenerTasaOficialPorFecha, obtenerTasaEuroOficialPorFecha } from '../utils/dolarHistorico';
 import { normalizarImportePagoCampania } from '../utils/campaniaMontos';
+import { hasPermission } from '../utils/permissions';
 import { detalleCobertura, titularCargo, esCubierto, etiquetaCobro } from '../utils/campaniaCobros';
 
 const API = process.env.REACT_APP_API_URL || window.location.origin;
@@ -21,11 +22,13 @@ const centimos = (monto) => Math.round(monto * 100);
 const dinero = (monto) => typeof monto === 'number' && Number.isFinite(monto) && monto >= 0;
 const formato = (monto, moneda) => new Intl.NumberFormat('es-VE', { style: 'currency', currency: moneda }).format(monto);
 const portalRegistro = (pago) => pago.registrado_por?.rol === 'usuario' ? 'Portal usuario'
-  : ['admin', 'super_admin'].includes(pago.registrado_por?.rol) ? 'Portal admin' : 'No disponible';
+  : ['admin', 'super_admin'].includes(pago.registrado_por?.rol)
+    || (pago.registrado_por?.rol && pago.registrado_por?.id) ? 'Portal admin' : 'No disponible';
 const estadoCargo = (cargo) => cargo.modalidad === 'no_aplica' ? 'no_aplica'
   : cargo.saldo_pendiente === 0 ? 'pagado' : cargo.saldo_pendiente === cargo.monto ? 'pendiente' : 'abono';
 
 function CampaniaPagoDialog({ campania, fila, modo = 'pago', representante = false, onClose, onSaved }) {
+  const puedeGestionar = !representante && hasPermission('cobros_adicionales.manage');
   const [datos, setDatos] = useState(null);
   const [error, setError] = useState('');
   const [intento, setIntento] = useState(0);
@@ -51,7 +54,7 @@ function CampaniaPagoDialog({ campania, fila, modo = 'pago', representante = fal
   const cerrar = () => { if (!enviando.current) { if (editando) setDescartar(true); else onClose(); } };
   const detalle = datos?.pagos.find((pago) => pago._id === detalleId) || datos?.pagos[0];
   const ultimo = detalle && detalle._id === datos?.pagos[0]?._id;
-  const puedeCorregir = (pago) => Boolean(pago && !pago.agrupacion && pago._id === datos?.pagos[0]?._id
+  const puedeCorregir = (pago) => Boolean((representante || puedeGestionar) && pago && !pago.agrupacion && pago._id === datos?.pagos[0]?._id
     && (campania.estado === 'abierta' || (!representante && datos?.puede_corregir === true))
     && (!representante || (pago.estado === 'en_revision' && pago.puede_corregir === true)));
   const enBs = ['Pago movil', 'Transferencia'].includes(editando ? draft.metodo_pago : detalle?.metodo_pago);
@@ -252,9 +255,9 @@ function CampaniaPagoDialog({ campania, fila, modo = 'pago', representante = fal
   if (grupoActivo) return <CampaniaPagoAgrupadoDialog grupoId={grupoActivo} representante={representante}
     onClose={() => setGrupoActivo('')} onSaved={(data) => { setGrupoActivo(''); setIntento((valor) => valor + 1); onSaved(data, false); }} />;
 
-  if (modo === 'pago' && campania.estado === 'abierta' && datos && !error && datos.totales.disponible > 0) return <ModalPago open onClose={cerrar}
+  if ((representante || puedeGestionar) && modo === 'pago' && campania.estado === 'abierta' && datos && !error && datos.totales.disponible > 0) return <ModalPago open onClose={cerrar}
     pago={{ id: datos.cargo._id, monto: datos.totales.disponible }} currencyCode={datos.cargo.moneda} conceptoPago="campanias"
-    disableCuotas allowPartialPayment={datos.cargo.permitir_abonos} allowPaymentConfirmation={!representante} allowCashPayment={!representante} preventCloseWhileSubmitting
+    disableCuotas allowPartialPayment={datos.cargo.permitir_abonos} allowPaymentConfirmation={puedeGestionar} allowCashPayment={puedeGestionar} preventCloseWhileSubmitting
     onSubmitPayment={registrar} onSuccess={() => onSaved(resultado.current)} />;
 
   return <><Dialog open onClose={cerrar} fullWidth maxWidth={false} aria-labelledby="historial-campania-titulo"
@@ -348,14 +351,14 @@ function CampaniaPagoDialog({ campania, fila, modo = 'pago', representante = fal
                 <Tooltip title="Eliminar pago"><IconButton size="small" aria-label={`Eliminar pago ${pago.referencia}`} disabled={ocupado || editando}
                   onClick={() => { setDetalleId(pago._id); setError(''); setEliminando(true); }} sx={{ bgcolor: '#fdecec', '&:hover': { bgcolor: '#fbdede' }, color: '#d32727' }}><DeleteOutlineRoundedIcon fontSize="small" /></IconButton></Tooltip>
               </>}
-              {!representante && pago.estado === 'en_revision' && campania.estado === 'abierta' && <Tooltip title="Confirmar pago"><IconButton size="small" disabled={ocupado || editando}
+              {puedeGestionar && pago.estado === 'en_revision' && campania.estado === 'abierta' && <Tooltip title="Confirmar pago"><IconButton size="small" disabled={ocupado || editando}
                 aria-label={`Confirmar pago ${pago.referencia}`} onClick={() => setConfirmando(pago._id)}><CheckCircleOutlineRoundedIcon fontSize="small" /></IconButton></Tooltip>}
             </Box>
           </FilaHistorialTransaccion>)}
         </HistorialTransacciones>}
       </>}
     </DialogContent><DialogActions sx={{ px: 3, pb: 2.25, bgcolor: '#f3f5fb', justifyContent: 'flex-end' }}>
-      {!representante && detalle?.estado === 'en_revision' && campania.estado === 'abierta' && <Button variant="contained"
+      {puedeGestionar && detalle?.estado === 'en_revision' && campania.estado === 'abierta' && <Button variant="contained"
         disabled={ocupado || editando} onClick={() => setConfirmando(detalle._id)}
         sx={{ bgcolor: '#0e1334', color: '#fff', boxShadow: 'none', '&:hover': { bgcolor: '#0b102b', boxShadow: 'none' },
           borderRadius: 999, px: 2.2, fontWeight: 800 }}>Confirmar</Button>}

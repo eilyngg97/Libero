@@ -11,6 +11,7 @@ import { Accordion, AccordionSummary, AccordionDetails, List, ListItem, ListItem
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ImageCropDialog, { fileToDataUrl, prepareImageFile } from './ImageCropDialog';
 import AlumnoDocumentos from './AlumnoDocumentos';
+import { hasPermission } from '../utils/permissions';
 
 const PARENTESCOS = ['Padre', 'Madre', 'Hermano/a', 'Tío/a', 'Abuelo/a', 'Otro'];
 const TIPOS_SANGRE = ['O+', 'A+', 'B+', 'O-', 'A-', 'AB+', 'B-', 'AB-', 'Por determinar / Desconocido'];
@@ -46,10 +47,12 @@ function esFechaInicioCobroDelAnioActual(valor) {
 function AlumnoEditar({ locationState }) {
   const { id } = useParams();
   const token = localStorage.getItem('token');
-  const rolActual = String(localStorage.getItem('rol') || '').trim().toLowerCase();
-  const esAdmin = rolActual === 'admin' || rolActual === 'administrador' || rolActual === 'super_admin';
+  const rolActual = String(localStorage.getItem('rolActivo') || localStorage.getItem('rol') || '').trim().toLowerCase();
+  const puedeGestionarAlumnos = rolActual !== 'usuario' && rolActual !== 'entrenador' && hasPermission('alumnos.manage');
   const esRepresentante = rolActual === 'usuario';
-  const mejorasPerfilActivas = esRepresentante || esAdmin;
+  const esEdicionRepresentante = Boolean(locationState?.alumno && esRepresentante);
+  const puedeCambiarSede = puedeGestionarAlumnos && hasPermission('sedes.view');
+  const mejorasPerfilActivas = esRepresentante || puedeGestionarAlumnos || rolActual === 'administrador';
   const [form, setForm] = useState({
     fecha_inicio_cobro: new Date().toISOString().split('T')[0],
     tipo_mensualidad: 'monto_sede',
@@ -260,7 +263,7 @@ function AlumnoEditar({ locationState }) {
   }, [locationState, fetchAlumnoFresco]);
 
   useEffect(() => {
-    if (!esAdmin) return;
+    if (!puedeCambiarSede) return;
 
     let cancelled = false;
 
@@ -284,7 +287,7 @@ function AlumnoEditar({ locationState }) {
     return () => {
       cancelled = true;
     };
-  }, [esAdmin, token]);
+  }, [puedeCambiarSede, token]);
 
   useEffect(() => {
     let cancelled = false;
@@ -574,6 +577,10 @@ function AlumnoEditar({ locationState }) {
     if (guardandoRef.current || fotoUploadRef.current) return false;
     setError(null);
     setSuccessOpen(false);
+    if (!esRepresentante && !puedeGestionarAlumnos) {
+      setError('No tienes permiso para editar alumnos.');
+      return false;
+    }
     if (form.numero_franela) {
       const nro = Number(form.numero_franela);
       if (Number.isNaN(nro) || nro < 1 || nro > 100) {
@@ -691,7 +698,6 @@ function AlumnoEditar({ locationState }) {
         throw new Error('Los datos se guardaron, pero no se pudieron recargar. Recarga la pantalla.');
       }
       setSuccessOpen(true);
-      if (blocker.state === 'blocked') blocker.proceed();
       return true;
     } catch (err) {
       setError(err.message);
@@ -937,7 +943,7 @@ function AlumnoEditar({ locationState }) {
               disabled={loading}
             />
 
-            {localStorage.getItem('rol') === 'usuario' && (
+            {esRepresentante && (
               <Accordion
                 sx={{
                   borderRadius: 1,
@@ -956,7 +962,7 @@ function AlumnoEditar({ locationState }) {
               </Accordion>
             )}
 
-            {esAdmin && (
+            {puedeGestionarAlumnos && (
               <Paper sx={{ p: 2.5, borderRadius: 3, boxShadow: '0 6px 18px rgba(15, 23, 42, 0.06)' }}>
                 <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                   <Typography sx={{ fontSize: 13, fontWeight: 700, color: '#0f172a' }}>Habilitar pago en cuotas</Typography>
@@ -968,7 +974,7 @@ function AlumnoEditar({ locationState }) {
                         onChange={handleChange}
                         name="habilitar_pago_cuotas"
                         color="primary"
-                        disabled={locationState && locationState.alumno && localStorage.getItem('rol') === 'usuario'}
+                        disabled={esEdicionRepresentante}
                       />
                     }
                     label=""
@@ -977,7 +983,7 @@ function AlumnoEditar({ locationState }) {
               </Paper>
             )}
 
-            {esAdmin && (
+            {puedeGestionarAlumnos && (
               <Paper sx={{ p: 2.5, borderRadius: 3, boxShadow: '0 6px 18px rgba(15, 23, 42, 0.06)' }}>
                 <TextField
                   id="input-dia-limite-personalizado-editar"
@@ -1003,7 +1009,7 @@ function AlumnoEditar({ locationState }) {
               </Paper>
             )}
 
-            {esAdmin && (
+            {puedeGestionarAlumnos && (
               <Paper sx={{ p: 2.5, borderRadius: 3, boxShadow: '0 6px 18px rgba(15, 23, 42, 0.06)' }}>
                 <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                   <Box>
@@ -1020,7 +1026,7 @@ function AlumnoEditar({ locationState }) {
                         onChange={handleChange}
                         name="aplicar_recargo_mensualidad"
                         color="primary"
-                        disabled={locationState && locationState.alumno && localStorage.getItem('rol') === 'usuario'}
+                        disabled={esEdicionRepresentante}
                       />
                     }
                     label=""
@@ -1053,7 +1059,7 @@ function AlumnoEditar({ locationState }) {
                   size="small"
                   InputLabelProps={{ shrink: true }}
                   sx={{ my: 1 }}
-                  disabled={locationState && locationState.alumno && localStorage.getItem('rol') === 'usuario'}
+                  disabled={esEdicionRepresentante}
                 />
                 <TextField
                   id="outlined-basic-fecha-inicio-cobro"
@@ -1068,7 +1074,7 @@ function AlumnoEditar({ locationState }) {
                   InputLabelProps={{ shrink: true }}
                   inputProps={{ min: FECHA_INICIO_COBRO_MIN, max: FECHA_INICIO_COBRO_MAX }}
                   sx={{ my: 1 }}
-                  disabled={locationState && locationState.alumno && localStorage.getItem('rol') === 'usuario'}
+                  disabled={esEdicionRepresentante}
                 />
               </div>
               <div className="form-row">
@@ -1098,15 +1104,15 @@ function AlumnoEditar({ locationState }) {
 
               <div className="form-row">
                 <FormControl fullWidth size="small" sx={{ my: 1 }}>
-                  <InputLabel id="categoria-editar-label">{esAdmin ? 'Categoría' : 'Categoría asignada'}</InputLabel>
+                  <InputLabel id="categoria-editar-label">{puedeGestionarAlumnos ? 'Categoría' : 'Categoría asignada'}</InputLabel>
                   <Select
                     labelId="categoria-editar-label"
                     id="select-categoria-editar"
                     name="categoria"
                     value={form.categoria || categoria || ''}
-                    label={esAdmin ? 'Categoría' : 'Categoría asignada'}
+                    label={puedeGestionarAlumnos ? 'Categoría' : 'Categoría asignada'}
                     onChange={handleChange}
-                    disabled={!esAdmin}
+                    disabled={!puedeGestionarAlumnos}
                   >
                     {categoriasDisponibles.map((cat) => (
                       <MenuItem key={cat} value={cat}>{cat}</MenuItem>
@@ -1116,7 +1122,7 @@ function AlumnoEditar({ locationState }) {
                     )}
                   </Select>
                   <Typography sx={{ fontSize: 12, color: '#94a3b8', mt: 0.5 }}>
-                    {esAdmin ? 'Se asigna automáticamente según año de nacimiento, pero puedes ajustarla.' : 'Se asigna automáticamente según año de nacimiento'}
+                    {puedeGestionarAlumnos ? 'Se asigna automáticamente según año de nacimiento, pero puedes ajustarla.' : 'Se asigna automáticamente según año de nacimiento'}
                   </Typography>
                 </FormControl>
                 <FormControl fullWidth size="small" sx={{ my: 1 }}>
@@ -1128,7 +1134,7 @@ function AlumnoEditar({ locationState }) {
                     value={form.division || ''}
                     label="División"
                     onChange={handleChange}
-                    disabled={!esAdmin}
+                    disabled={!puedeGestionarAlumnos}
                   >
                     <MenuItem value=""><em>Seleccionar</em></MenuItem>
                     {DIVISIONES.map((division) => (
@@ -1179,7 +1185,7 @@ function AlumnoEditar({ locationState }) {
                 <TextField id="outlined-basic-cedula" label="Cédula" name="cedula" variant="outlined" value={form.cedula || ''} onChange={handleChange} fullWidth size="small" sx={{ my: 1 }} />
               </div>
               <div className="form-row">
-                <FormControl fullWidth sx={{ my: 1 }} disabled={locationState && locationState.alumno && localStorage.getItem('rol') === 'usuario'}
+                <FormControl fullWidth sx={{ my: 1 }} disabled={esEdicionRepresentante}
                 >
                   <InputLabel id="monto-personalizado-label">Tipo de monto mensualidad</InputLabel>
                   <Select
@@ -1211,7 +1217,7 @@ function AlumnoEditar({ locationState }) {
                     value={sedeValue}
                     label="Sede"
                     onChange={handleChange}
-                    disabled={!esAdmin}
+                    disabled={!puedeCambiarSede}
                     renderValue={(value) => {
                       const selected = sedesDisponibles.find((s) => String(s._id || s.id || '') === String(value));
                       if (selected?.nombre) return selected.nombre;
@@ -1247,7 +1253,7 @@ function AlumnoEditar({ locationState }) {
                       size="small"
                       inputProps={{ min: 0.01, step: '0.01' }}
                       error={esErrorMontoPersonalizado}
-                      disabled={locationState && locationState.alumno && localStorage.getItem('rol') === 'usuario'}
+                      disabled={esEdicionRepresentante}
                     />
                     {esErrorMontoPersonalizado && (
                       <Alert severity="error" sx={{ mt: 1 }}>
@@ -1276,19 +1282,19 @@ function AlumnoEditar({ locationState }) {
                 <TextField id="outlined-basic-colegio-institucion" label="Colegio / Institución" name="colegio_institucion" variant="outlined" value={form.colegio_institucion || ''} onChange={handleChange} fullWidth size="small" sx={{ my: 1 }} />
               </div>
               <div className="form-row">
-                <TextField id="outlined-basic-peso" label="Peso" name="peso" variant="outlined" value={form.peso || ''} onChange={handleChange} fullWidth size="small" sx={{ my: 1 }} disabled={locationState && locationState.alumno && localStorage.getItem('rol') === 'usuario'}
+                <TextField id="outlined-basic-peso" label="Peso" name="peso" variant="outlined" value={form.peso || ''} onChange={handleChange} fullWidth size="small" sx={{ my: 1 }} disabled={esEdicionRepresentante}
                 />
-                <TextField id="outlined-basic-talla" label="Talla" name="talla" variant="outlined" value={form.talla || ''} onChange={handleChange} fullWidth size="small" sx={{ my: 1 }} disabled={locationState && locationState.alumno && localStorage.getItem('rol') === 'usuario'}
-                />
-              </div>
-              <div className="form-row">
-                <TextField id="outlined-basic-proyeccion" label="Proyección" name="proyeccion" variant="outlined" value={form.proyeccion || ''} onChange={handleChange} fullWidth size="small" sx={{ my: 1 }} disabled={locationState && locationState.alumno && localStorage.getItem('rol') === 'usuario'}
-                />
-                <TextField id="outlined-basic-alcance" label="Alcance" name="alcance" variant="outlined" value={form.alcance || ''} onChange={handleChange} fullWidth size="small" sx={{ my: 1 }} disabled={locationState && locationState.alumno && localStorage.getItem('rol') === 'usuario'}
+                <TextField id="outlined-basic-talla" label="Talla" name="talla" variant="outlined" value={form.talla || ''} onChange={handleChange} fullWidth size="small" sx={{ my: 1 }} disabled={esEdicionRepresentante}
                 />
               </div>
               <div className="form-row">
-                <TextField id="outlined-basic-envergadura" label="Envergadura" name="envergadura" variant="outlined" value={form.envergadura || ''} onChange={handleChange} fullWidth size="small" sx={{ my: 1 }} disabled={locationState && locationState.alumno && localStorage.getItem('rol') === 'usuario'}
+                <TextField id="outlined-basic-proyeccion" label="Proyección" name="proyeccion" variant="outlined" value={form.proyeccion || ''} onChange={handleChange} fullWidth size="small" sx={{ my: 1 }} disabled={esEdicionRepresentante}
+                />
+                <TextField id="outlined-basic-alcance" label="Alcance" name="alcance" variant="outlined" value={form.alcance || ''} onChange={handleChange} fullWidth size="small" sx={{ my: 1 }} disabled={esEdicionRepresentante}
+                />
+              </div>
+              <div className="form-row">
+                <TextField id="outlined-basic-envergadura" label="Envergadura" name="envergadura" variant="outlined" value={form.envergadura || ''} onChange={handleChange} fullWidth size="small" sx={{ my: 1 }} disabled={esEdicionRepresentante}
                 />
                 <FormControl fullWidth size="small" sx={{ my: 1 }}>
                   <InputLabel id="tipo-sangre-label">Tipo de sangre</InputLabel>
@@ -1314,9 +1320,9 @@ function AlumnoEditar({ locationState }) {
                 <TextField id="outlined-basic-antecedentes" label="Antecedentes patológicos" name="antecedentes_patologicos" variant="outlined" value={form.antecedentes_patologicos || ''} onChange={handleChange} fullWidth size="small" sx={{ my: 1 }} />
                 <TextField id="outlined-basic-alergias" label="Alergias" name="alergias" variant="outlined" value={form.alergias || ''} onChange={handleChange} fullWidth size="small" sx={{ my: 1 }} />
               </div>
-              {esAdmin && (
+              {puedeGestionarAlumnos && (
                 <div className="form-row">
-                  <TextField id="outlined-basic-observaciones" label="Observaciones" name="observaciones" variant="outlined" value={form.observaciones || ''} onChange={handleChange} fullWidth size="small" multiline minRows={2} sx={{ my: 1 }} disabled={locationState && locationState.alumno && localStorage.getItem('rol') === 'usuario'}
+                  <TextField id="outlined-basic-observaciones" label="Observaciones" name="observaciones" variant="outlined" value={form.observaciones || ''} onChange={handleChange} fullWidth size="small" multiline minRows={2} sx={{ my: 1 }} disabled={esEdicionRepresentante}
                   />
                   <Autocomplete
                     multiple
@@ -1326,7 +1332,7 @@ function AlumnoEditar({ locationState }) {
                     onChange={(event, newValue) => {
                       setForm(prev => ({ ...prev, etiquetas: newValue }));
                     }}
-                    disabled={locationState && locationState.alumno && localStorage.getItem('rol') === 'usuario'}
+                    disabled={esEdicionRepresentante}
                     sx={{ width: '100%' }}
                     renderInput={(params) => (
                       <TextField
@@ -1509,7 +1515,7 @@ function AlumnoEditar({ locationState }) {
             } : {}}>
               <button
                 type="submit"
-                disabled={guardando || subiendoFoto}
+                disabled={guardando || subiendoFoto || (!esRepresentante && !puedeGestionarAlumnos)}
                 style={{ width: '100%', minHeight: 48, marginTop: 0, opacity: operacionEnCurso ? 0.6 : 1 }}
               >
                 {guardando ? 'Guardando...' : 'Guardar cambios'}

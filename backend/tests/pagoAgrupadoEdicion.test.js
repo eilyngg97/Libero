@@ -27,6 +27,7 @@ const controller = require('../controllers/pagoDetalleController');
 const conciliacion = require('../controllers/conciliacionController');
 const { ejecutarConTransaccion } = require('../services/financeTransaction');
 const { obtenerTasaPagoPorFecha } = require('../services/paymentExchangeRate');
+const { hasRequestPermission } = require('../middleware/auth');
 const ownership = require('../middleware/ownership');
 const { identificarMovimiento, revisionRegistro, crearPrueba } = require('../services/conciliacionMovimiento');
 
@@ -70,6 +71,7 @@ function consulta(modelo, resolver) {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  hasRequestPermission.mockImplementation(jest.requireActual('../middleware/auth').hasRequestPermission);
   obtenerTasaPagoPorFecha.mockReset().mockResolvedValue({ tasa: 872.39, fecha_tasa: '2026-10-07', moneda: 'USD' });
   falloGuardado = null;
   antesDeTransaccion = null;
@@ -338,6 +340,66 @@ async function registrarAbonoBaja(monto = 30) {
   return res;
 }
 
+test.each([5, 18, 30])('admin_dos con gestion registra %s conservando su rol y el origen administrativo', async (monto) => {
+  prepararDeudaBaja();
+  const req = solicitud({ id_mensualidad: 'm1', credito_a_aplicar: '0',
+    monto_pagado: monto, monto_pagado_bs: monto * 1000 });
+  req.user = { id: 'admin', rol: 'admin_dos', permisos: ['mensualidades.view', 'mensualidades.manage'] };
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+  await controller.registrarPago(req, res);
+  expect(res.status).not.toHaveBeenCalled();
+  const pagos = Object.values(datos.PagoDetalle).filter((pago) => pago.id_mensualidad === 'm1');
+  expect(pagos).toHaveLength(1);
+  expect(pagos[0]).toMatchObject({ monto_pagado: monto,
+    registrado_por: { rol: 'admin_dos', origen: 'admin_portal' } });
+  expect(datos.Mensualidad.m1.estatus).toBe(monto < 18 ? 'Abono' : 'Pagado');
+  if (monto > 18) expect(datos.Mensualidad.oct).toMatchObject({ credito_aplicado: 12, monto_esperado: 6 });
+});
+
+test('admin_dos sin gestion no obtiene privilegios para registrar abonos', async () => {
+  prepararDeudaBaja();
+  const originales = copiar(datos);
+  const req = solicitud({ id_mensualidad: 'm1', monto_pagado: 5, monto_pagado_bs: 5000 });
+  req.user = { id: 'admin', rol: 'admin_dos', permisos: ['mensualidades.view'] };
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+  await controller.registrarPago(req, res);
+  expect(res.status).toHaveBeenCalledWith(400);
+  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ error: 'Este alumno no tiene habilitado pago en cuotas' }));
+  expect(datos).toEqual(originales);
+});
+
+test('admin_dos con gestion no registra abonos sin transacciones', async () => {
+  prepararDeudaBaja();
+  models.PagoAgrupado.db.startSession = undefined;
+  const originales = copiar(datos);
+  const req = solicitud({ id_mensualidad: 'm1', credito_a_aplicar: '0', monto_pagado: 5, monto_pagado_bs: 5000 });
+  req.user = { id: 'admin', rol: 'admin_dos', permisos: ['mensualidades.manage'] };
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+  await controller.registrarPago(req, res);
+  expect(res.status).toHaveBeenCalledWith(503);
+  expect(datos).toEqual(originales);
+});
+
+test.each([false, true])('edicion de admin_dos aplica el permiso de gestion para abonos (gestion=%s)', async (gestion) => {
+  prepararEdicionSeptiembre();
+  datos.PagoDetalle.p1.monto_pagado = 5;
+  datos.PagoDetalle.p1.verificacion_pendiente = true;
+  datos.Mensualidad.m1.estatus = 'Abono';
+  const originales = copiar(datos);
+  const req = solicitud({ monto_pagado: 8, monto_pagado_bs: 8000 });
+  req.params = { id_pago: 'p1' };
+  req.user = { id: 'admin', rol: 'admin_dos', permisos: gestion ? ['mensualidades.manage'] : ['mensualidades.view'] };
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+  await controller.editarPago(req, res);
+  if (gestion) {
+    expect(res.status).not.toHaveBeenCalled();
+    expect(datos.PagoDetalle.p1.monto_pagado).toBe(8);
+  } else {
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(datos).toEqual(originales);
+  }
+});
+
 test.each([false, true])('registro administrativo aplica 30 a deudas de 18 y 18 sin reactivar (baja=%s)', async (baja) => {
   prepararDeudaBaja();
   datos.Alumno.a1.activo = !baja;
@@ -469,6 +531,19 @@ function prepararOctubreConCredito() {
       saldo_a_favor_generado: 0, estatus: 'Insolvente', updatedAt: fechaOriginal };
   }
 }
+
+test('admin_dos conserva el saldo disponible al declarar credito cero', async () => {
+  prepararOctubreConCredito();
+  const req = solicitud({ id_mensualidad: 'oct1', credito_a_aplicar: '0',
+    monto_pagado: 19, monto_pagado_bs: 19000 });
+  req.user = { id: 'admin', rol: 'admin_dos', permisos: ['mensualidades.manage'] };
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+  await controller.registrarPago(req, res);
+  expect(res.status).not.toHaveBeenCalled();
+  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ credito_aplicado: 0 }));
+  expect(datos.Alumno.a1.saldo_a_favor_mensualidades).toBe(1.03);
+  expect(datos.Mensualidad.oct1.credito_aplicado || 0).toBe(0);
+});
 
 async function registrarConCredito(agrupado = false, credito = 1.03) {
   const req = solicitud();

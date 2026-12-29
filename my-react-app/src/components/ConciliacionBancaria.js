@@ -140,7 +140,7 @@ function estadoChip(tipo) {
 export default function ConciliacionBancaria() {
   const { dolar } = useDolar();
   const canViewUniformes = hasPermission('solicitudes_uniformes.view');
-  const canViewCampanias = ['admin', 'super_admin'].includes(String(localStorage.getItem('rolActivo') || localStorage.getItem('rol') || '').trim().toLowerCase());
+  const canViewCampanias = hasPermission('cobros_adicionales.view');
   const [archivo, setArchivo] = useState(null);
   const [dragging, setDragging] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -270,8 +270,11 @@ export default function ConciliacionBancaria() {
   });
   const etiquetaRegistros = tipoConciliacion === TIPO_CONCILIACION.CAMPANIAS ? 'pagos de cobros adicionales'
     : tipoConciliacion === TIPO_CONCILIACION.UNIFORMES ? 'pedidos de uniforme' : 'mensualidades';
+  const puedeConfirmarCampanias = tipoConciliacion !== TIPO_CONCILIACION.CAMPANIAS
+    || (hasPermission('conciliacion.manage') && hasPermission('cobros_adicionales.manage'));
 
   const confirmarTodo = async () => {
+    if (!puedeConfirmarCampanias) { setError('No tienes permiso para confirmar cobros adicionales.'); return; }
     if (confirmando || loading) return;
     const ids = resultado?.pago_ids_confirmables || [];
     if (!ids.length) {
@@ -327,6 +330,7 @@ export default function ConciliacionBancaria() {
   };
 
   const confirmarParcialesSeleccionados = () => {
+    if (!puedeConfirmarCampanias) { setError('No tienes permiso para confirmar cobros adicionales.'); return; }
     if (confirmando || loading) return;
     if (!parcialesSeleccionados.length) {
       setError('Selecciona al menos un match parcial para confirmar.');
@@ -358,6 +362,7 @@ export default function ConciliacionBancaria() {
   };
 
   const ejecutarConfirmacionParciales = async () => {
+    if (!puedeConfirmarCampanias) { setError('No tienes permiso para confirmar cobros adicionales.'); return; }
     if (confirmando || loading) return;
     setDialogConfirmParcialesOpen(false);
 
@@ -657,7 +662,7 @@ export default function ConciliacionBancaria() {
             <Button
               variant="contained"
               onClick={confirmarTodo}
-              disabled={!resultado?.pago_ids_confirmables?.length || confirmando || loading}
+              disabled={!puedeConfirmarCampanias || !resultado?.pago_ids_confirmables?.length || confirmando || loading}
               className="conciliacionConfirmBtn"
               startIcon={!confirmando ? <DoneAllRoundedIcon /> : null}
             >
@@ -667,7 +672,7 @@ export default function ConciliacionBancaria() {
             <Button
               variant="outlined"
               onClick={confirmarParcialesSeleccionados}
-              disabled={!parcialesSeleccionados.length || confirmando || loading}
+              disabled={!puedeConfirmarCampanias || !parcialesSeleccionados.length || confirmando || loading}
               sx={{
                 borderRadius: 999,
                 textTransform: 'none',

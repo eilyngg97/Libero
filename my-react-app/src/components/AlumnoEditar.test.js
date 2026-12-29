@@ -4,6 +4,9 @@ import { createMemoryRouter, Link, RouterProvider } from 'react-router-dom';
 import AlumnoEditar from './AlumnoEditar';
 import Header from './Header';
 import Login from './Login';
+import Alumnos from './Alumnos';
+import { SedeProvider } from '../context/SedeContext';
+import { DolarProvider } from '../context/DolarContext';
 import { fileToDataUrl, prepareImageFile } from './ImageCropDialog';
 
 jest.setTimeout(15000);
@@ -214,8 +217,9 @@ test('mantiene visible la franela actual ocupada sin permitir guardarla como dis
   expect(global.fetch.mock.calls.some(([, request]) => request?.method === 'PUT')).toBe(false);
 });
 
-test.each(['usuario', 'admin'])('%s bloquea volver con datos pendientes, cerrar con la equis los conserva y revertirlos elimina el aviso', async (rol) => {
+test.each(['usuario', 'admin', 'admin_dos'])('%s bloquea volver con datos pendientes, cerrar con la equis los conserva y revertirlos elimina el aviso', async (rol) => {
   localStorage.setItem('rol', rol);
+  localStorage.setItem('usuario', JSON.stringify({ nombre: 'QA', rol, permisos: ['alumnos.manage'] }));
   await mostrarFormulario();
   fireEvent.change(screen.getByLabelText('Teléfono'), { target: { value: '111' } });
   await act(async () => router.navigate(-1));
@@ -229,10 +233,12 @@ test.each(['usuario', 'admin'])('%s bloquea volver con datos pendientes, cerrar 
   fireEvent.change(screen.getByLabelText('Teléfono'), { target: { value: '000' } });
   fireEvent.click(screen.getByRole('link', { name: 'Volver' }));
   await screen.findByText('Destino');
+  expect(router.state.errors).toBeNull();
 });
 
-test.each(['usuario', 'admin'])('%s Guardar desde el aviso espera al servidor antes de salir y conserva los datos guardados', async (rol) => {
+test.each(['usuario', 'admin', 'admin_dos'])('%s Guardar desde el aviso espera al servidor antes de salir y conserva los datos guardados', async (rol) => {
   localStorage.setItem('rol', rol);
+  localStorage.setItem('usuario', JSON.stringify({ nombre: 'QA', rol, permisos: ['alumnos.manage'] }));
   let confirmar;
   guardarRespuesta = () => new Promise((resolve) => { confirmar = resolve; });
   await mostrarFormulario();
@@ -247,6 +253,7 @@ test.each(['usuario', 'admin'])('%s Guardar desde el aviso espera al servidor an
   alumno.telefono = '111';
   await act(async () => confirmar({ ok: true, json: async () => alumno }));
   await screen.findByText('Destino');
+  expect(router.state.errors).toBeNull();
   await act(async () => router.navigate('/alumno-editar/a1'));
   await screen.findByRole('button', { name: 'Guardar cambios' });
   expect(screen.getByLabelText('Teléfono')).toHaveValue('111');
@@ -334,4 +341,95 @@ test('el administrador vuelve sin aviso tras guardar solo la foto y no vuelve a 
   const [, options] = global.fetch.mock.calls.find(([, request]) => request?.method === 'PUT');
   expect(options.body.has('foto')).toBe(false);
   expect(global.fetch.mock.calls.filter(([, request]) => request?.method === 'PATCH')).toHaveLength(1);
+});
+
+test.each([
+  ['admin', undefined],
+  ['admin_dos', undefined],
+  ['coordinador', undefined],
+  ['admin', 'admin_dos']
+])('%s con perfil activo %s guarda categoria manual, division y opciones de cobro por permiso', async (rol, rolActivo) => {
+  localStorage.setItem('rol', rol);
+  localStorage.setItem('usuario', JSON.stringify({ rol, permisos: ['alumnos.manage', 'alumnos.view', 'sedes.view'] }));
+  if (rolActivo) localStorage.setItem('rolActivo', rolActivo);
+  alumno = { ...alumno, categoria: 'U11', division: 'Primera división', habilitar_pago_cuotas: false, aplicar_recargo_mensualidad: true };
+  const fetchBase = global.fetch;
+  global.fetch = jest.fn((url, options) => {
+    if (url.includes('/categoria-sugerida')) {
+      return Promise.resolve({ ok: true, json: async () => ({ categorias_disponibles: ['U11', 'U13'] }) });
+    }
+    if (url.endsWith('/api/sedes')) return Promise.resolve({ ok: true, json: async () => [alumno.sede] });
+    return fetchBase(url, options);
+  });
+  guardarRespuesta = async ({ body }) => {
+    alumno = {
+      ...alumno, categoria: body.get('categoria'), division: body.get('division'),
+      habilitar_pago_cuotas: body.get('habilitar_pago_cuotas') === 'true',
+      aplicar_recargo_mensualidad: body.get('aplicar_recargo_mensualidad') === 'true',
+      dia_limite_personalizado: body.get('dia_limite_personalizado')
+    };
+    return { ok: true, json: async () => alumno };
+  };
+  await mostrarFormulario();
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Categoría' }));
+  fireEvent.click(await screen.findByRole('option', { name: 'U13' }));
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: 'División' }));
+  fireEvent.click(await screen.findByRole('option', { name: 'Segunda división' }));
+  fireEvent.click(document.querySelector('input[name="habilitar_pago_cuotas"]'));
+  fireEvent.click(document.querySelector('input[name="aplicar_recargo_mensualidad"]'));
+  fireEvent.change(screen.getByLabelText('Pago extendido (dia del mes)'), { target: { value: '25' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+  await screen.findByText('Alumno actualizado');
+  const [, options] = global.fetch.mock.calls.find(([, request]) => request?.method === 'PUT');
+  expect(options.headers).toEqual({ Authorization: 'Bearer token-qa' });
+  expect(Object.fromEntries(options.body.entries())).toMatchObject({
+    categoria: 'U13', categoria_ajustada_manualmente: 'true', division: 'Segunda división',
+    habilitar_pago_cuotas: 'true', aplicar_recargo_mensualidad: 'false', dia_limite_personalizado: '25'
+  });
+  expect(screen.getByRole('combobox', { name: 'Categoría' })).toHaveTextContent('U13');
+  expect(screen.getByRole('combobox', { name: 'División' })).toHaveTextContent('Segunda división');
+  expect(screen.getByLabelText('Pago extendido (dia del mes)')).toHaveValue(25);
+});
+
+test.each([
+  ['admin_dos', undefined],
+  ['usuario', undefined],
+  ['entrenador', undefined],
+  ['admin', 'admin_dos'],
+  ['admin', 'usuario']
+])('%s con perfil activo %s no recibe controles administrativos sin alumnos.manage', async (rol, rolActivo) => {
+  localStorage.setItem('rol', rol);
+  localStorage.setItem('usuario', JSON.stringify({ rol, permisos: ['alumnos.view'] }));
+  if (rolActivo) localStorage.setItem('rolActivo', rolActivo);
+  await mostrarFormulario();
+  expect(screen.getByRole('combobox', { name: 'Categoría asignada' })).toHaveAttribute('aria-disabled', 'true');
+  expect(screen.getByRole('combobox', { name: 'División' })).toHaveAttribute('aria-disabled', 'true');
+  expect(screen.queryByLabelText('Pago extendido (dia del mes)')).not.toBeInTheDocument();
+  expect(screen.queryByText('Habilitar pago en cuotas')).not.toBeInTheDocument();
+  expect(screen.queryByText('Aplicar recargo mensual')).not.toBeInTheDocument();
+  if ((rolActivo || rol) === 'usuario') {
+    expect(screen.getByLabelText(/Fecha de inscripción/)).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Guardar cambios' })).toBeEnabled();
+  } else {
+    expect(screen.getByRole('button', { name: 'Guardar cambios' })).toBeDisabled();
+  }
+});
+
+test.each(['admin_dos', 'coordinador'])('%s puede seleccionar categoria manual al crear un alumno', async (rol) => {
+  localStorage.setItem('rol', rol);
+  localStorage.setItem('usuario', JSON.stringify({ rol, permisos: ['alumnos.manage'] }));
+  const fetchBase = global.fetch;
+  global.fetch = jest.fn((url, options) => url.includes('/categoria-sugerida')
+    ? Promise.resolve({ ok: true, json: async () => ({ categorias_disponibles: ['U11', 'U13'] }) })
+    : fetchBase(url, options));
+  router = createMemoryRouter([{
+    path: '/alumnos',
+    element: <SedeProvider><DolarProvider><Alumnos /></DolarProvider></SedeProvider>
+  }], { initialEntries: ['/alumnos'] });
+  render(<RouterProvider router={router} future={{ v7_startTransition: true }} />);
+  const selector = screen.getByRole('combobox', { name: 'Categoría' });
+  expect(selector).not.toHaveAttribute('aria-disabled', 'true');
+  fireEvent.mouseDown(selector);
+  fireEvent.click(await screen.findByRole('option', { name: 'U13' }));
+  expect(selector).toHaveTextContent('U13');
 });

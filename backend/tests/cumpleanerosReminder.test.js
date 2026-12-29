@@ -50,8 +50,8 @@ app.use((req, res, next) => {
 });
 app.use('/cumpleaneros', require('../routes/cumpleaneros'));
 
-function consultar({ id = 'admin1', rol = 'admin', tenantId = 'alfa' } = {}) {
-  const token = jwt.sign({ id, rol, tenantId }, process.env.JWT_SECRET_CURRENT);
+function consultar({ id = 'admin1', rol = 'admin', tenantId = 'alfa', permisos = [] } = {}) {
+  const token = jwt.sign({ id, rol, tenantId, permisos }, process.env.JWT_SECRET_CURRENT);
   return request(app).post('/cumpleaneros/recordatorio-dia')
     .set('Authorization', `Bearer ${token}`).set('x-test-tenant', tenantId);
 }
@@ -78,8 +78,8 @@ beforeEach(() => {
 });
 afterEach(() => jest.useRealTimers());
 
-test.each(['admin', 'super_admin'])('muestra cumpleaneros activos de hoy y registra el aviso para %s', async (rol) => {
-  const result = await consultar({ rol });
+test.each(['admin', 'super_admin', 'admin_dos', 'coordinador'])('muestra cumpleaneros activos de hoy y registra el aviso para %s', async (rol) => {
+  const result = await consultar({ rol, permisos: ['alumnos.view', 'entrenadores.view'] });
   expect(result.status).toBe(200);
   expect(result.body).toEqual({
     fecha: '2026-12-02', tenantId: 'alfa',
@@ -91,11 +91,12 @@ test.each(['admin', 'super_admin'])('muestra cumpleaneros activos de hoy y regis
   expect(mockData.alfa.users.admin1.recordatorio_cumpleanos_fecha).toBe('2026-12-02');
 });
 
-test('no se repite el mismo dia y cada usuario y academia recibe su propio aviso', async () => {
-  expect((await consultar()).body.cumpleaneros).toHaveLength(2);
-  expect((await consultar()).body.cumpleaneros).toEqual([]);
-  expect((await consultar({ id: 'admin2' })).body.cumpleaneros).toHaveLength(2);
-  expect((await consultar({ tenantId: 'beta' })).body.cumpleaneros).toHaveLength(2);
+test.each(['admin', 'admin_dos'])('no se repite el mismo dia y cada usuario y academia recibe su propio aviso como %s', async (rol) => {
+  const permisos = ['alumnos.view', 'entrenadores.view'];
+  expect((await consultar({ rol, permisos })).body.cumpleaneros).toHaveLength(2);
+  expect((await consultar({ rol, permisos })).body.cumpleaneros).toEqual([]);
+  expect((await consultar({ id: 'admin2', rol, permisos })).body.cumpleaneros).toHaveLength(2);
+  expect((await consultar({ tenantId: 'beta', rol, permisos })).body.cumpleaneros).toHaveLength(2);
 });
 
 test('solo una consulta simultanea registra y devuelve el aviso', async () => {
@@ -136,6 +137,31 @@ test('informa los errores de consulta sin consumir el aviso', async () => {
 
 test.each(['usuario', 'entrenador', 'staff'])('rechaza consultas de %s', async (rol) => {
   expect((await consultar({ rol })).status).toBe(403);
+  expect(mockUpdate).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['admin_dos', []],
+  ['admin_dos', ['alumnos.view']],
+  ['coordinador', ['entrenadores.view']],
+  ['usuario', ['alumnos.view', 'entrenadores.view']],
+  ['entrenador', ['alumnos.view', 'entrenadores.view']]
+])('rechaza consultas de %s con permisos insuficientes o perfil restringido: %j', async (rol, permisos) => {
+  const result = await consultar({ rol, permisos });
+  expect(result.status).toBe(403);
+  expect(result.body.cumpleaneros).toBeUndefined();
+  expect(mockUpdate).not.toHaveBeenCalled();
+  expect(mockData.alfa.users.admin1.recordatorio_cumpleanos_fecha).toBeUndefined();
+});
+
+test('un rol personalizado no puede consumir ni consultar el aviso de otra academia', async () => {
+  const token = jwt.sign({
+    id: 'admin1', rol: 'admin_dos', tenantId: 'alfa', permisos: ['alumnos.view', 'entrenadores.view']
+  }, process.env.JWT_SECRET_CURRENT);
+  const result = await request(app).post('/cumpleaneros/recordatorio-dia')
+    .set('Authorization', `Bearer ${token}`).set('x-test-tenant', 'beta');
+  expect(result.status).toBe(403);
+  expect(result.body.cumpleaneros).toBeUndefined();
   expect(mockUpdate).not.toHaveBeenCalled();
 });
 

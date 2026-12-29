@@ -110,6 +110,8 @@ const PERMISSION_LABELS = {
   'aspirantes.view': 'Ver aspirantes',
   'aspirantes.manage': 'Gestionar aspirantes',
   'conciliacion.view': 'Ver conciliacion bancaria',
+  'cobros_adicionales.view': 'Ver cobros adicionales',
+  'cobros_adicionales.manage': 'Gestionar cobros adicionales',
   'conciliacion.manage': 'Gestionar conciliacion bancaria',
   'operaciones.view': 'Ver operaciones',
   'publicaciones.view': 'Ver publicaciones',

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { hasPermission } from '../utils/permissions';
 
 import AppBar from '@mui/material/AppBar';
 import Toolbar from '@mui/material/Toolbar';
@@ -23,8 +24,9 @@ function Header({ titulo, onMenuClick }) {
   } catch (e) {
     usuario = null;
   }
-  const rolActual = String(localStorage.getItem('rolActivo') || usuario?.rol || '').trim().toLowerCase();
-  const puedeVerPerfil = ['admin', 'super_admin', 'admin_dos', 'entrenador'].includes(rolActual);
+  const rolActual = String(localStorage.getItem('rolActivo') || localStorage.getItem('rol') || usuario?.rol || '').trim().toLowerCase();
+  const puedeVerPerfil = ['admin', 'super_admin', 'entrenador'].includes(rolActual)
+    || hasPermission('configuracion.view');
 
   const userInitials = String(usuario?.nombre || 'Usuario')
     .trim()

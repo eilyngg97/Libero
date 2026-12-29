@@ -27,6 +27,8 @@ const PERMISSIONS = [
   'mensualidades.view',
   'mensualidades.insolventes.view',
   'mensualidades.manage',
+  'cobros_adicionales.view',
+  'cobros_adicionales.manage',
   'solicitudes_uniformes.view',
   'solicitudes_uniformes.manage',
   'sedes.view',

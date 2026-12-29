@@ -1,4 +1,5 @@
 const { createHash, randomUUID } = require('crypto');
+const { hasRequestPermission } = require('../middleware/auth');
 const fs = require('fs/promises');
 const path = require('path');
 const { getTenantBusinessConnection } = require('../config/tenantBusinessConnection');
@@ -188,7 +189,8 @@ exports.historialAgrupado = async (req, res) => {
     const cargos = await models.CargoCampania.find({ _id: { $in: pagos.map((pago) => pago.cargo) } })
       .select('campania alumno tipo_cobro representante_cobro nombre_representante atletas_cubiertos nombres apellidos moneda saldo_pendiente __v')
       .populate('campania', 'nombre estado').sort({ _id: 1 }).lean();
-    return res.json({ cargos, puede_corregir: pagos.every((pago) => pago.estado === 'en_revision'
+    return res.json({ cargos, puede_corregir: (req.user.rol === 'usuario' || hasRequestPermission(req, 'cobros_adicionales.manage'))
+      && pagos.every((pago) => pago.estado === 'en_revision'
       && (req.user.rol !== 'usuario' || (pago.registrado_por?.rol === 'usuario' && String(pago.registrado_por.id) === String(req.user.id))))
       && cargos.length === pagos.length && cargos.every((cargo) => cargo.campania?.estado === 'abierta'),
     pagos: pagos.map(({ modificaciones, ...pago }) => ({ ...pago,
@@ -366,7 +368,8 @@ function validarRegistro(req) {
     monto_pagado: Number(body.monto_pagado), monto_pagado_bs: body.monto_pagado_bs == null ? null : Number(body.monto_pagado_bs),
     fecha_pago: body.fecha_pago, metodo_pago: texto('metodo_pago', 50), referencia: texto('referencia', 100),
     telefono_pago: texto('telefono_pago', 15), cedula_titular: texto('cedula_titular', 20), nota: texto('nota', 500), estado: body.estado };
-  if (data.metodo_pago === 'Efectivo' && !['admin', 'super_admin'].includes(req.user?.rol)) {
+  if (data.metodo_pago === 'Efectivo' && (['usuario', 'entrenador'].includes(req.user?.rol)
+    || !hasRequestPermission(req, 'cobros_adicionales.manage'))) {
     throw fallo(403, 'Solo los administradores pueden registrar pagos en efectivo.');
   }
   if ((!data.referencia && data.metodo_pago !== 'Efectivo') || (data.telefono_pago && !/^\d{10,15}$/.test(data.telefono_pago))
@@ -488,7 +491,8 @@ exports.historial = async (req, res) => {
       throw fallo(409, 'No se pudo verificar el saldo y el historial del cargo.');
     }
     const campania = req.user.rol !== 'usuario' ? await models.CampaniaCobro.findById(req.params.id).select('estado +cierre').lean() : null;
-    const puede_corregir = Boolean(campania && (campania.estado === 'abierta' || (campania.estado === 'cerrada' && campania.cierre?.tipo === 'automatico')));
+    const puede_corregir = Boolean((req.user.rol === 'usuario' || hasRequestPermission(req, 'cobros_adicionales.manage'))
+      && campania && (campania.estado === 'abierta' || (campania.estado === 'cerrada' && campania.cierre?.tipo === 'automatico')));
     return res.json(respuestaPublica(req, { cargo, pagos, puede_corregir, totales: { confirmado, en_revision, saldo_pendiente: cargo.saldo_pendiente,
       disponible: (centimos(cargo.saldo_pendiente) - centimos(en_revision)) / 100 } }));
   } catch (error) { return responderError(res, error); }

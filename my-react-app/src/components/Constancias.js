@@ -3,6 +3,7 @@ import { Box, Button, TextField, MenuItem, Select, InputLabel, FormControl, Circ
 import VerifiedUserIcon from '@mui/icons-material/VerifiedUser';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import { useLocation } from 'react-router-dom';
+import { hasPermission } from '../utils/permissions';
 
 const tipos = [
   { value: 'simple', label: 'Constancia simple' },
@@ -110,7 +111,7 @@ function Constancias() {
   const [selectedAlumno, setSelectedAlumno] = useState(alumnoNavegado || null);
   const [loadingAlumnos, setLoadingAlumnos] = useState(false);
   const [inputValue, setInputValue] = useState('');
-  const [rol, setRol] = useState(() => localStorage.getItem('rol') || '');
+  const rol = String(localStorage.getItem('rolActivo') || localStorage.getItem('rol') || '').trim().toLowerCase();
   const [solventeMensualidades, setSolventeMensualidades] = useState(true);
   const [validandoSolvencia, setValidandoSolvencia] = useState(false);
   const [diasEntrenamiento, setDiasEntrenamiento] = useState([]);
@@ -161,8 +162,6 @@ function Constancias() {
   };
 
   React.useEffect(() => {
-    const rolLS = localStorage.getItem('rol');
-    if (rolLS) setRol(rolLS);
     const tenantIdLS = String(localStorage.getItem('tenantId') || '').trim().toLowerCase();
     setTenantId(tenantIdLS);
   }, []);
@@ -186,11 +185,12 @@ function Constancias() {
     cargarFormatos();
     return () => controller.abort();
   }, [token]);
-  const esAdmin = String(rol || '').trim().toLowerCase() === 'admin' || String(rol || '').trim().toLowerCase() === 'super_admin';
+  const puedeGestionarConstancias = rol !== 'usuario' && rol !== 'entrenador' && hasPermission('constancias.manage');
+  const puedeBuscarAlumnos = puedeGestionarConstancias && hasPermission('alumnos.view');
   const isEsportaUserRequestMode = rol === 'usuario' && tenantId === 'esporta';
 
   React.useEffect(() => {
-    if (esAdmin) return undefined;
+    if (puedeGestionarConstancias) return undefined;
     const controller = new AbortController();
     const cargarTipos = async () => {
       try {
@@ -208,10 +208,10 @@ function Constancias() {
     };
     cargarTipos();
     return () => controller.abort();
-  }, [esAdmin, token]);
+  }, [puedeGestionarConstancias, token]);
 
   React.useEffect(() => {
-    if (!esAdmin) return undefined;
+    if (!puedeGestionarConstancias) return undefined;
     const controller = new AbortController();
     const cargarEntrenadores = async () => {
       setLoadingEntrenadores(true);
@@ -231,7 +231,7 @@ function Constancias() {
     };
     cargarEntrenadores();
     return () => controller.abort();
-  }, [esAdmin, token]);
+  }, [puedeGestionarConstancias, token]);
 
   const fetchMisSolicitudes = React.useCallback(async () => {
     if (!isEsportaUserRequestMode || !alumnoId) {
@@ -262,30 +262,36 @@ function Constancias() {
   }, [fetchMisSolicitudes]);
 
   React.useEffect(() => {
-    if (esAdmin) {
-      if (inputValue.length >= 3) {
-        setLoadingAlumnos(true);
-        fetch(`${process.env.REACT_APP_API_URL}/api/alumnos?search=${encodeURIComponent(inputValue)}&incluirBajas=1`)
-          .then(res => res.json())
-          .then(data => {
-            if (Array.isArray(data)) {
-              setAlumnos(data);
-            } else if (Array.isArray(data?.alumnos)) {
-              setAlumnos(data.alumnos);
-            } else {
-              setAlumnos([]);
-            }
-            setLoadingAlumnos(false);
-          })
-          .catch(() => {
-            setAlumnos([]);
-            setLoadingAlumnos(false);
-          });
-      } else {
-        setAlumnos([]);
-      }
+    if (!puedeBuscarAlumnos || inputValue.length < 3) {
+      setAlumnos([]);
+      setLoadingAlumnos(false);
+      return undefined;
     }
-  }, [inputValue, esAdmin]);
+    const controller = new AbortController();
+    const buscarAlumnos = async () => {
+      setLoadingAlumnos(true);
+      try {
+        const res = await fetch(`${process.env.REACT_APP_API_URL || window.location.origin}/api/alumnos?search=${encodeURIComponent(inputValue)}&incluirBajas=1`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          signal: controller.signal
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || 'No se pudieron buscar los alumnos.');
+        const resultados = Array.isArray(data) ? data : data?.alumnos;
+        if (!Array.isArray(resultados)) throw new Error('Respuesta invalida al buscar alumnos.');
+        if (!controller.signal.aborted) setAlumnos(resultados);
+      } catch (err) {
+        if (err.name !== 'AbortError' && !controller.signal.aborted) {
+          setAlumnos([]);
+          setRequestError(err.message);
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoadingAlumnos(false);
+      }
+    };
+    buscarAlumnos();
+    return () => controller.abort();
+  }, [inputValue, puedeBuscarAlumnos, token]);
 
   React.useEffect(() => {
     if (!alumnoId) {
@@ -330,13 +336,13 @@ function Constancias() {
 
   const tiposDisponibles = React.useMemo(() => {
     return todosLosTipos.filter((t) => {
-      if (!esAdmin && !tiposPermitidos.includes(t.value)) return false;
-      if (t.value === 'retiro' && !esAdmin) return false;
-      if (t.value === 'listado_alumnos' && !esAdmin) return false;
-      if (!esAdmin && t.value !== 'listado_alumnos' && alumnoId && !solventeMensualidades) return false;
+      if (!puedeGestionarConstancias && !tiposPermitidos.includes(t.value)) return false;
+      if (t.value === 'retiro' && !puedeGestionarConstancias) return false;
+      if (t.value === 'listado_alumnos' && !puedeGestionarConstancias) return false;
+      if (!puedeGestionarConstancias && t.value !== 'listado_alumnos' && alumnoId && !solventeMensualidades) return false;
       return true;
     });
-  }, [esAdmin, solventeMensualidades, alumnoId, todosLosTipos, tiposPermitidos]);
+  }, [puedeGestionarConstancias, solventeMensualidades, alumnoId, todosLosTipos, tiposPermitidos]);
 
   React.useEffect(() => {
     if (!tiposDisponibles.length) {
@@ -385,7 +391,7 @@ function Constancias() {
       const bodyPayload = {
         alumnoId: tipo === 'listado_alumnos' ? (selectedAlumnosListado[0]?._id || '') : alumnoId,
         alumnoIds: tipo === 'listado_alumnos' ? selectedAlumnosListado.map((alumno) => alumno._id) : [],
-        entrenadorId: esAdmin ? selectedEntrenador?._id || '' : '',
+        entrenadorId: puedeGestionarConstancias ? selectedEntrenador?._id || '' : '',
         tipo,
         fechaEmision,
         asistenciaPara: usaAsistencia ? asistenciaPara : 'atleta',
@@ -484,8 +490,9 @@ function Constancias() {
                 {requestError}
               </Alert>
             )}
-            {esAdmin ? (
+            {puedeGestionarConstancias ? (
               <>
+              {puedeBuscarAlumnos && (
               <FormControl fullWidth margin="normal">
                 {tipo === 'listado_alumnos' ? (
                   <Autocomplete
@@ -577,7 +584,8 @@ function Constancias() {
                   />
                 )}
               </FormControl>
-              {esAdmin && (
+              )}
+              {puedeGestionarConstancias && (
                 <Autocomplete
                   options={entrenadores}
                   value={selectedEntrenador}
@@ -599,8 +607,8 @@ function Constancias() {
               )}
               </>
             ) : null}
-            {!esAdmin && requisitos.entrenador && (
-              <Alert severity="info" sx={{ mt: 2 }}>Este formato requiere datos de entrenador y debe emitirlo un administrador.</Alert>
+            {!puedeGestionarConstancias && requisitos.entrenador && (
+              <Alert severity="info" sx={{ mt: 2 }}>Este formato requiere datos de entrenador y el permiso Gestionar constancias.</Alert>
             )}
             {selectedAlumno && tipo !== 'listado_alumnos' && (
               <Box my={2} p={2} bgcolor="#f8fafc" borderRadius={2} border="1px solid #e2e8f0">
@@ -620,7 +628,7 @@ function Constancias() {
                 </Box>
               </Box>
             )}
-            {esAdmin && selectedAlumno && tipo !== 'listado_alumnos' && (
+            {puedeGestionarConstancias && selectedAlumno && tipo !== 'listado_alumnos' && (
               <Typography
                 variant="caption"
                 sx={{
@@ -656,7 +664,7 @@ function Constancias() {
                 {tiposDisponibles.map(t => <MenuItem key={t.value} value={t.value}>{t.label}</MenuItem>)}
               </Select>
             </FormControl>
-            {!esAdmin && alumnoId && !solventeMensualidades && (
+            {!puedeGestionarConstancias && alumnoId && !solventeMensualidades && (
               <Typography variant="caption" sx={{ color: '#b91c1c', display: 'block', mt: 0.5 }}>
                 Todas las constancias solo están disponibles cuando el alumno está solvente.
               </Typography>
@@ -670,8 +678,8 @@ function Constancias() {
               onChange={e => setFechaEmision(e.target.value)}
               InputLabelProps={{ shrink: true }}
               required
-              disabled={!esAdmin}
-              helperText={!esAdmin ? 'Solo un administrador puede modificar la fecha de emisión.' : ''}
+              disabled={!puedeGestionarConstancias}
+              helperText={!puedeGestionarConstancias ? 'Necesitas el permiso Gestionar constancias para modificar la fecha de emisión.' : ''}
               sx={inputSx}
             />
             {usaHorario && (
@@ -795,10 +803,10 @@ function Constancias() {
                 variant="contained"
                 disabled={
                   loading ||
-                  (tipo === 'listado_alumnos' ? selectedAlumnosListado.length === 0 : (!alumnoId && (!esPersonalizado || !esAdmin || !selectedEntrenador || requisitos.alumno))) ||
-                  (requisitos.entrenador && (!esAdmin || !selectedEntrenador)) ||
+                  (tipo === 'listado_alumnos' ? selectedAlumnosListado.length === 0 : (!alumnoId && (!esPersonalizado || !puedeGestionarConstancias || !selectedEntrenador || requisitos.alumno))) ||
+                  (requisitos.entrenador && (!puedeGestionarConstancias || !selectedEntrenador)) ||
                   !tiposDisponibles.some((t) => t.value === tipo) ||
-                  (!esAdmin && validandoSolvencia) ||
+                  (!puedeGestionarConstancias && validandoSolvencia) ||
                   (usaHorario && (diasEntrenamiento.length === 0 || !horaInicioEntrenamiento || !horaFinEntrenamiento)) ||
                   (usaAsistencia && Boolean(eventoFecha && eventoFechaHasta && eventoFechaHasta < eventoFecha))
                 }

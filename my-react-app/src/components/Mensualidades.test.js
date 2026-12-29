@@ -32,7 +32,7 @@ configure({ asyncUtilTimeout: 5000 });
 beforeEach(() => {
   mockSedeSeleccionada = null;
   obtenerTasaOficialPorFecha.mockReset().mockResolvedValue(872.39);
-  hasPermission.mockImplementation(() => true);
+  hasPermission.mockImplementation(jest.requireActual('../utils/permissions').hasPermission);
   transacciones = true;
   agrupado = true;
   errorRetiro = false;
@@ -1109,7 +1109,8 @@ test.each(['Zelle', 'PayPal', 'Binance'])('detalle de %s muestra el monto real e
   expect(screen.getByText('No aplica', { exact: true })).toBeInTheDocument();
 });
 
-test('registro administrativo envia pago completo sin aplicar el saldo a favor disponible', async () => {
+test.each(['admin', 'admin_dos'])('registro administrativo de %s envia pago completo sin aplicar el saldo a favor disponible', async (rol) => {
+  if (rol === 'admin_dos') configurarRolPersonalizado(true);
   agrupado = false;
   const fetchPrevio = global.fetch;
   global.fetch = jest.fn(async (url, options = {}) => {
@@ -1155,9 +1156,10 @@ async function seleccionarMonedaMonto(moneda) {
   fireEvent.click(await screen.findByRole('option', { name: moneda, exact: true }));
 }
 
-test.each(['admin', 'super_admin'])('registro administrativo de %s convierte Bs sin perder el importe al alternar monedas y omite telefono', async (rol) => {
+test.each(['admin', 'super_admin', 'admin_dos'])('registro administrativo de %s convierte Bs sin perder el importe al alternar monedas y omite telefono', async (rol) => {
   prepararRegistroAdministrativo();
-  localStorage.setItem('rol', rol);
+  if (rol === 'admin_dos') configurarRolPersonalizado(true);
+  else localStorage.setItem('rol', rol);
   render(<Mensualidades />);
   fireEvent.click(await screen.findByRole('button', { name: 'Registrar pago' }));
   await seleccionarMonedaMonto('Bs');
@@ -1177,6 +1179,26 @@ test.each(['admin', 'super_admin'])('registro administrativo de %s convierte Bs 
   expect(options.body.get('monto_pagado_bs')).toBe('100.01');
   expect(options.body.get('telefono_pago')).toBeNull();
   expect(options.body.get('credito_a_aplicar')).toBe('0');
+});
+
+test.each([5, 30])('rol personalizado registra un monto editable de %s sin limitarlo al pendiente', async (monto) => {
+  prepararRegistroAdministrativo();
+  configurarRolPersonalizado(true);
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Registrar pago' }));
+  const campo = screen.getByRole('spinbutton', { name: 'Monto a pagar' });
+  await waitFor(() => expect(campo).toBeEnabled());
+  expect(campo).not.toHaveAttribute('max');
+  fireEvent.change(campo, { target: { value: String(monto) } });
+  fireEvent.change(screen.getByLabelText('Referencia (mínimo 6 últimos dígitos)'), { target: { value: '123456' } });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Registrar', exact: true })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: 'Registrar', exact: true }));
+  await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(expect.stringMatching(/\/api\/pagos$/),
+    expect.objectContaining({ method: 'POST' })));
+  const [, options] = global.fetch.mock.calls.find(([, request]) => request?.method === 'POST');
+  expect(options.body.get('monto_pagado')).toBe(String(monto));
+  expect(options.body.get('credito_a_aplicar')).toBe('0');
+  expect(options.body.get('telefono_pago')).toBeNull();
 });
 
 test('registro administrativo actualiza la conversion al cambiar la fecha y bloquea el envio mientras carga', async () => {
@@ -1207,8 +1229,12 @@ test('registro administrativo actualiza la conversion al cambiar la fecha y bloq
   expect(options.body.get('fecha_pago')).toBe('2026-11-12');
 });
 
-test.each(['invalida', 'fallida'])('registro administrativo muestra una tasa %s y no envia el pago', async (tipo) => {
+test.each([
+  ['admin', 'invalida'], ['admin', 'fallida'],
+  ['admin_dos', 'invalida'], ['admin_dos', 'fallida']
+])('registro administrativo de %s muestra una tasa %s y no envia el pago', async (rol, tipo) => {
   prepararRegistroAdministrativo();
+  if (rol === 'admin_dos') configurarRolPersonalizado(true);
   if (tipo === 'invalida') obtenerTasaOficialPorFecha.mockResolvedValue(0);
   else obtenerTasaOficialPorFecha.mockRejectedValue(new Error('No se pudo consultar la tasa.'));
   render(<Mensualidades />);
@@ -1219,9 +1245,10 @@ test.each(['invalida', 'fallida'])('registro administrativo muestra una tasa %s 
   expect(global.fetch.mock.calls.some(([, request]) => request?.method === 'POST')).toBe(false);
 });
 
-test('registro de otro rol conserva telefono y el monto en divisa sin selector', async () => {
+test.each(['representante', 'admin_dos'])('registro de %s sin gestion conserva telefono y el monto en divisa sin selector', async (rol) => {
   prepararRegistroAdministrativo();
-  localStorage.setItem('rol', 'representante');
+  if (rol === 'admin_dos') configurarRolPersonalizado(false);
+  else localStorage.setItem('rol', rol);
   render(<Mensualidades />);
   fireEvent.click(await screen.findByRole('button', { name: 'Registrar pago' }));
   expect(screen.getByLabelText('Telefono de pago')).toBeInTheDocument();

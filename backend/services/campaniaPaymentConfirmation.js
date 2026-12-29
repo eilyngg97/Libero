@@ -1,4 +1,5 @@
 const { aplicarSession } = require('./financeTransaction');
+const { hasRequestPermission } = require('../middleware/auth');
 const { createHash } = require('crypto');
 const { bloquearCampania, actualizarCierreAutomatico } = require('./campaniaClosure');
 const { MONTO_TOLERANCIA_BS } = require('./monthlyPaymentCoverage');
@@ -76,6 +77,9 @@ function agruparPagosCampania(pagos) {
 }
 
 async function confirmarPagoCampania(models, opciones, session) {
+  const { actor } = opciones;
+  if (!actor?.id || ['usuario', 'entrenador'].includes(actor.rol)
+    || !hasRequestPermission({ user: actor }, 'cobros_adicionales.manage')) throw fallo(403, 'No tienes permiso para confirmar pagos de campanas.');
   const { campaniaId, cargoId, pagoId, revision } = opciones;
   const seleccionado = await aplicarSession(models.PagoCampania.findOne({ _id: pagoId, cargo: cargoId, campania: campaniaId }), session).lean();
   if (!seleccionado) throw fallo(404, 'El pago no existe en este cargo.');
@@ -104,7 +108,6 @@ async function confirmarPagoCampania(models, opciones, session) {
 }
 
 async function confirmarAsignacion(models, { campaniaId, cargoId, pagoId, actor, revision }, session) {
-  if (!actor?.id || !['admin', 'super_admin'].includes(actor.rol)) throw fallo(403, 'Solo administracion puede confirmar pagos de campanas.');
   const campania = await aplicarSession(models.CampaniaCobro.findById(campaniaId), session).lean();
   if (!campania) throw fallo(404, 'La campana no existe en esta academia.');
   let cargo = await aplicarSession(models.CargoCampania.findOne({ _id: cargoId, campania: campaniaId }), session).lean();

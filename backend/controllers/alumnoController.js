@@ -74,6 +74,7 @@ const { registrarOperacion } = require('../services/operacionService');
 const { ejecutarConTransaccion } = require('../services/financeTransaction');
 const { guardarMensualidadConRecibo } = require('../services/paymentReceipt');
 const { cotizarCreditosAlumno, aplicarCreditoMensualidad } = require('../services/monthlyCredit');
+const { hasRequestPermission } = require('../middleware/auth');
 
 const { obtenerCoberturaMensualidad } = require('../services/monthlyPaymentCoverage');
 
@@ -2789,6 +2790,12 @@ exports.actualizarFotoAlumno = async (req, res) => {
 
 exports.updateAlumno = async (req, res) => {
   try {
+    const rolUsuario = String(req.user?.rol || '').trim().toLowerCase();
+    const puedeGestionarAlumnos = rolUsuario !== 'usuario' && rolUsuario !== 'entrenador'
+      && hasRequestPermission(req, 'alumnos.manage');
+    if (rolUsuario !== 'usuario' && !puedeGestionarAlumnos) {
+      return res.status(403).json({ error: 'No tienes permiso para editar alumnos.' });
+    }
     const tenantModels = await getTenantAlumnoWriteModels(req);
     const {
       Alumno: TenantAlumno,
@@ -2806,8 +2813,6 @@ exports.updateAlumno = async (req, res) => {
     if (!alumnoActual) return res.status(404).json({ error: 'Alumno no encontrado' });
 
     let updateData = { ...req.body };
-    const rolUsuario = String(req.user?.rol || '').trim().toLowerCase();
-    const esAdmin = rolUsuario === 'admin' || rolUsuario === 'super_admin';
     let fechaInicioCobroCambio = false;
     const categoriaAjustadaManualmente = req.body.categoria_ajustada_manualmente === true
       || req.body.categoria_ajustada_manualmente === 'true';
@@ -2830,7 +2835,7 @@ exports.updateAlumno = async (req, res) => {
       }
     }
 
-    if (!esAdmin && Object.prototype.hasOwnProperty.call(updateData, 'division')) {
+    if (!puedeGestionarAlumnos && Object.prototype.hasOwnProperty.call(updateData, 'division')) {
       delete updateData.division;
     }
 

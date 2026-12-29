@@ -452,7 +452,7 @@ export function AppRoutes() {
                           <Route path="conciliacion-bancaria" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['conciliacion.view', 'conciliacion.manage']} requireAllPermissions={false}><ConciliacionBancaria /></ProtectedRoute>} />
                           <Route path="operaciones" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['operaciones.view']}><Operaciones /></ProtectedRoute>} />
                           <Route path="mi-perfil" element={
-                            <ProtectedRoute allowedRoles={['admin', 'super_admin', 'entrenador']}>
+                            <ProtectedRoute allowedRoles={['admin', 'super_admin', 'entrenador']} requiredPermissions={['configuracion.view']}>
                               {String(localStorage.getItem('rolActivo') || localStorage.getItem('rol') || '').trim().toLowerCase() === 'entrenador'
                                 ? <MiPerfilEntrenador />
                                 : <MiPerfil />}
@@ -461,7 +461,7 @@ export function AppRoutes() {
                           <Route path="alumno/reposos/:id" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['alumnos.view']}><GestionReposos /></ProtectedRoute>} />
                           <Route path="recaudos" element={<ProtectedRoute allowedRoles={adminAndUser} requiredPermissions={['recaudos.view']}><Recaudos /></ProtectedRoute>} />
                           <Route path="egresos" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['egresos.view']}><Egresos /></ProtectedRoute>} />
-                          <Route path="cobros-adicionales" element={<ProtectedRoute allowedRoles={['admin', 'super_admin']}><CobrosAdicionales /></ProtectedRoute>} />
+                          <Route path="cobros-adicionales" element={<ProtectedRoute allowedRoles={['admin', 'super_admin']} requiredPermissions={['cobros_adicionales.view']}><CobrosAdicionales /></ProtectedRoute>} />
                           <Route path="config-catalogo-egresos" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['egresos.view']}><CatalogoCategoriasEgresos /></ProtectedRoute>} />
                           <Route path="publicaciones/cumpleanos" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['publicaciones.view', 'publicaciones.manage']} requireAllPermissions={false}><CumpleanosPostGenerator /></ProtectedRoute>} />
                           <Route path="terminos-condiciones" element={<ProtectedRoute allowedRoles={adminAndUser} requiredPermissions={['reglamento.view']}><TerminosCondiciones /></ProtectedRoute>} />

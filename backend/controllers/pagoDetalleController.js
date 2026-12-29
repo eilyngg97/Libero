@@ -17,6 +17,7 @@ const { liberarMovimientoPago, anularReciboMensualidad } = require('../services/
 const { serializarConfirmacion, verificarConfirmacionManual } = require('../services/conciliacionHistorial');
 const { respuestaConflictoManual } = require('../services/conciliacionConflictos');
 const { revisionRegistro } = require('../services/conciliacionMovimiento');
+const { hasRequestPermission } = require('../middleware/auth');
 
 const { MONTO_TOLERANCIA_BS, ordenarPagos, obtenerCoberturaMensualidad } = require('../services/monthlyPaymentCoverage');
 
@@ -54,11 +55,6 @@ function normalizarBooleano(value) {
   return false;
 }
 
-function esRolAdmin(rol) {
-  const normalizado = String(rol || '').trim().toLowerCase();
-  return normalizado === 'admin' || normalizado === 'super_admin';
-}
-
 function construirRegistradoPor(req) {
   const rol = String(req?.user?.rol || '').trim().toLowerCase();
   const nombre = String(
@@ -73,7 +69,7 @@ function construirRegistradoPor(req) {
     id_usuario: req?.user?.id || undefined,
     nombre,
     rol: rol || 'desconocido',
-    origen: esRolAdmin(rol) ? 'admin_portal' : (rol ? 'usuario_portal' : 'desconocido')
+    origen: hasRequestPermission(req, 'mensualidades.manage') ? 'admin_portal' : (rol ? 'usuario_portal' : 'desconocido')
   };
 }
 
@@ -251,7 +247,7 @@ async function validarPago({
   monto,
   montoBs,
   pagoIdExcluir = null,
-  actorRol = null,
+  puedeGestionarMensualidades = false,
   solicitaRevisionRecargo = false,
   models = {},
   session
@@ -260,8 +256,8 @@ async function validarPago({
   if (!mensualidad) return { error: { status: 404, payload: { error: 'Mensualidad no encontrada' } } };
 
   const habilitarCuotasAlumno = mensualidad.id_alumno?.habilitar_pago_cuotas === true;
-  const puedePagarCuotas = esRolAdmin(actorRol) || habilitarCuotasAlumno;
-  const permiteSobrepagoAdelantado = esRolAdmin(actorRol);
+  const puedePagarCuotas = puedeGestionarMensualidades || habilitarCuotasAlumno;
+  const permiteSobrepagoAdelantado = puedeGestionarMensualidades;
   const pagosPrevios = await aplicarSession(PagoDetalleModel.find({ id_mensualidad: mensualidad._id }), session);
   const totalPrevio = pagosPrevios
     .filter((pago) => String(pago._id) !== String(pagoIdExcluir))
@@ -918,7 +914,8 @@ exports.registrarPago = async (req, res) => {
     const inicial = await obtenerMensualidadConAlumnoTenant(id_mensualidad, tenantModels);
     if (!inicial) throw errorPagoAgrupado(404, 'Mensualidad no encontrada');
     const solicitaRevisionRecargo = normalizarBooleano(solicita_revision_recargo);
-    const obligatoria = esRolAdmin(req.user?.rol) || Number(inicial.id_alumno?.saldo_a_favor_mensualidades) > 0 || Number(req.body.credito_a_aplicar) > 0
+    const puedeGestionarMensualidades = hasRequestPermission(req, 'mensualidades.manage');
+    const obligatoria = puedeGestionarMensualidades || Number(inicial.id_alumno?.saldo_a_favor_mensualidades) > 0 || Number(req.body.credito_a_aplicar) > 0
       || monto > Number(inicial.monto_esperado);
     const resultado = await ejecutarConTransaccion(tenantModels.PagoAgrupado, async (session) => {
     const mensualidad = session ? await aplicarSession(tenantModels.Mensualidad.findById(id_mensualidad).populate('id_alumno'), session) : inicial;
@@ -926,7 +923,7 @@ exports.registrarPago = async (req, res) => {
       throw errorPagoAgrupado(403, 'No tienes permiso para esta mensualidad');
     }
     await aplicarRecargoMensualidadSegunConfig(mensualidad, { models: tenantModels, persistir: false });
-    const pagoSinCredito = esRolAdmin(req.user?.rol) && [0, '0'].includes(req.body.credito_a_aplicar);
+    const pagoSinCredito = puedeGestionarMensualidades && [0, '0'].includes(req.body.credito_a_aplicar);
     const cotizacion = pagoSinCredito ? { proyecciones: new Map() }
       : await cotizarCreditoRegistro(mensualidad, tenantModels, session);
     const credito = cotizacion.proyecciones.get(String(mensualidad._id))?.credito_a_aplicar || 0;
@@ -936,7 +933,7 @@ exports.registrarPago = async (req, res) => {
       mensualidad,
       monto,
       montoBs,
-      actorRol: req.user?.rol,
+      puedeGestionarMensualidades,
       solicitaRevisionRecargo,
       models: tenantModels,
       session
@@ -1061,7 +1058,7 @@ exports.editarPago = async (req, res) => {
         ? normalizarBooleano(solicita_revision_recargo)
         : normalizarBooleano(actual.solicita_revision_recargo);
       const validacion = await validarPago({ mensualidad, monto, montoBs, pagoIdExcluir: actual._id,
-        actorRol: req.user?.rol, solicitaRevisionRecargo, models: tenantModels, session });
+        puedeGestionarMensualidades: hasRequestPermission(req, 'mensualidades.manage'), solicitaRevisionRecargo, models: tenantModels, session });
       if (validacion.error) throw errorPagoAgrupado(validacion.error.status, validacion.error.payload.error);
 
       const estados = await estadosVerificacion([actual], tenantModels, { session, mensualidad });

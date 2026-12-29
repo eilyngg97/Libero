@@ -21,6 +21,7 @@ import CampaniaParticipantesDialog from './CampaniaParticipantesDialog';
 import CampaniaResumenDialog from './CampaniaResumenDialog';
 import { CierrePasoCampania } from './CampaniaDialog';
 import { tieneMontosValidos } from '../utils/campaniaMontos';
+import { hasPermission } from '../utils/permissions';
 
 const ESTADOS = {
   borrador: { label: 'Borrador', color: '#475569', background: '#f1f3f6' },
@@ -40,6 +41,7 @@ function fechaVencimiento(valor) {
 }
 
 function CobrosAdicionales() {
+  const puedeGestionar = hasPermission('cobros_adicionales.manage');
   const [campanias, setCampanias] = useState([]);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState('');
@@ -202,11 +204,11 @@ function CobrosAdicionales() {
             Cobros adicionales
           </Typography>
         </Box>
-        <Button variant="contained" startIcon={<AddRoundedIcon />} disabled={cargando || Boolean(error)}
+        {puedeGestionar && <Button variant="contained" startIcon={<AddRoundedIcon />} disabled={cargando || Boolean(error)}
           onClick={() => { setAviso(null); setEditor({ campania: null }); }}
           sx={{ bgcolor: '#111342', '&:hover': { bgcolor: '#25284f' }, textTransform: 'none', borderRadius: 1.5 }}>
           Crear campaña
-        </Button>
+        </Button>}
       </Box>
 
       {aviso && <Snackbar open autoHideDuration={6000} anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
@@ -296,29 +298,29 @@ function CobrosAdicionales() {
                     '&:hover': { bgcolor: 'transparent', color: '#171b4b' },
                     '&.Mui-focusVisible': { outline: '2px solid #7d849d', outlineOffset: 2 },
                     '& .MuiSvgIcon-root': { fontSize: 20 } } }}>
-                  <Button size="small" startIcon={<GroupRoundedIcon sx={{ fontSize: 20 }} />}
+                  {puedeGestionar && <Button size="small" startIcon={<GroupRoundedIcon sx={{ fontSize: 20 }} />}
                     aria-label={`Seleccionar participantes de ${item.nombre}`} disabled={!Number.isInteger(item.__v)}
                     onClick={() => { setAviso(null); setParticipantes(item); }}
                     sx={{ textTransform: 'none', fontSize: 12, color: '#475569' }}>
                     Participantes ({item.participantes?.length || 0})
-                  </Button>
+                  </Button>}
                   <Tooltip title="Resumen previo a publicar"><IconButton aria-label={`Resumen de ${item.nombre}`} disabled={!Number.isInteger(item.__v)}
                     onClick={() => { setAviso(null); setResumen(item); }} sx={{ color: '#475569' }}>
                     <VisibilityRoundedIcon />
                   </IconButton></Tooltip>
-                  <Tooltip title="Editar borrador">
+                  {puedeGestionar && <Tooltip title="Editar borrador">
                   <IconButton aria-label={`Editar ${item.nombre}`} disabled={!Number.isInteger(item.__v)}
                     onClick={() => { setAviso(null); setEditor({ campania: item }); }} sx={{ color: '#475569' }}>
                     <EditRoundedIcon />
                   </IconButton>
-                </Tooltip>
-                  <Tooltip title="Eliminar campaña">
+                </Tooltip>}
+                  {puedeGestionar && <Tooltip title="Eliminar campaña">
                     <IconButton aria-label={`Eliminar ${item.nombre}`} disabled={!Number.isInteger(item.__v)}
                       onClick={() => { setAviso(null); setErrorEliminar(''); setPorEliminar(item); }}
                       sx={{ color: '#a33142', '&:hover': { color: '#d93670' } }}>
                       <DeleteRoundedIcon />
                     </IconButton>
-                  </Tooltip>
+                  </Tooltip>}
                 </Box>}
                 {item.publicacion && item.estado !== 'borrador' && <Tooltip title="Ver cargos publicados">
                   <IconButton aria-label={`Ver cargos de ${item.nombre}`} onClick={() => { setAviso(null); setResumen(item); }}
@@ -326,7 +328,7 @@ function CobrosAdicionales() {
                     <VisibilityRoundedIcon sx={{ fontSize: 20 }} />
                   </IconButton>
                 </Tooltip>}
-                {item.publicacion && item.estado === 'abierta' && <Tooltip title="Cerrar campaña">
+                {puedeGestionar && item.publicacion && item.estado === 'abierta' && <Tooltip title="Cerrar campaña">
                   <IconButton aria-label={`Cerrar campaña ${item.nombre}`} disabled={!Number.isInteger(item.__v)}
                     onClick={() => { setAviso(null); setPorCerrar(item); }} sx={{ width: 36, height: 36, color: '#626879' }}>
                     <LockOutlinedIcon sx={{ fontSize: 20 }} />

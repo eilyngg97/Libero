@@ -13,6 +13,24 @@ Para un administrador sin uniformes, mantener desactivados `tienda.view`,
 `tienda.manage`, `solicitudes_uniformes.view` y `solicitudes_uniformes.manage`.
 Tras cambiar permisos, cerrar sesion e iniciar nuevamente para renovar el token.
 
+El formulario de registro de pago tambien usa `mensualidades.manage`: permite
+editar el monto en divisa o Bs, registrar abonos y excedentes, y exige una tasa
+valida para pagos en Bs. El backend aplica el mismo permiso al registrar y
+editar pagos, sin consumir saldo a favor cuando se declara credito cero.
+Los representantes conservan las restricciones de pago de cada alumno.
+Esta correccion requiere desplegar frontend y backend; los registros
+administrativos siguen requiriendo MongoDB con transacciones.
+
+## Mi perfil por permiso
+
+Los roles personalizados, incluido `admin_dos`, pueden abrir **Mi perfil** y
+consultar la facturacion de su academia con `configuracion.view` (**Ver
+configuracion**). El menu, la ruta y la consulta del backend usan ese permiso;
+no hace falta `configuracion.manage` ni permisos de uniformes.
+Admin y super_admin conservan su acceso y el perfil activo de entrenador
+sigue mostrando su pantalla propia. Esta correccion requiere desplegar
+frontend y backend; tras cambiar permisos, renovar la sesion.
+
 ## Dominio principal y acceso por academia
 
 `https://apex.com.ve/` y `https://www.apex.com.ve/` muestran la landing publica
@@ -105,6 +123,25 @@ src\components\apex\AcademyWrapped.test.js`.
 
 ## Excel de cargos de campanas
 
+### Permisos de cobros adicionales
+
+El modulo usa `cobros_adicionales.view` (consultar campanas, cargos e historiales)
+y `cobros_adicionales.manage` (crear, editar, publicar, cerrar, ajustar cargos
+y gestionar o confirmar pagos). Los roles personalizados, como `admin_dos`,
+pueden usar estas acciones sin cambiar su nombre de rol; la auditoria conserva
+el rol real. Con solo lectura no se muestran acciones de gestion.
+
+La conciliacion conserva el requisito `conciliacion.manage`: para consultar
+cobros adicionales exige ademas `cobros_adicionales.view`, y para confirmarlos
+exige `cobros_adicionales.manage`. Los permisos de mensualidades o uniformes no
+conceden acceso a este modulo. Los representantes conservan su portal y solo
+pueden reportar o corregir sus propios pagos, sin efectivo ni confirmacion;
+el perfil entrenador no recibe acceso administrativo.
+
+Requiere desplegar backend y frontend. En **Usuarios, roles y permisos**, activar
+ambos permisos para el rol que gestionara cobros y renovar su sesion.
+No se agregan automaticamente a roles personalizados ni se habilitan uniformes.
+
 En **Cobros adicionales > Cargos de la campana**, **Descargar Excel** genera un
 archivo `.xlsx` con todos los resultados de los filtros activos (busqueda de atleta,
 sede, condicion, estado y tipo de cobro), no solo la pagina visible.
@@ -135,7 +172,9 @@ automatico. El rediseno solo requiere actualizar el frontend.
 - La navegacion interna, incluido Volver y cerrar sesion, muestra `Guardar` y `Salir sin guardar` cuando hay cambios pendientes. La equis superior cierra el aviso y permite seguir editando sin perder los cambios; se deshabilita mientras se guarda. Guardar espera la respuesta del servidor; un fallo conserva el formulario. Cerrar sesion no elimina las credenciales hasta que se acepta la salida.
 - Las tres mejoras se aplican al representante (`usuario`) y al administrador (`admin`, `administrador`, `super_admin`). El router de datos de React Router permite el bloqueo sin interceptar enlaces ni modificar el historial manualmente. Las rutas y permisos existentes se mantienen.
 - El panel del representante carga el atleta desde el ID de la URL, incluso al volver del formulario o recargar sin datos de navegacion. Consulta los datos actuales del servidor para mostrar la foto guardada; mientras carga o si falla, no muestra acciones del atleta y ofrece reintento ante un error.
-- El representante puede consultar las categorias sugeridas sin permisos de gestion; la seleccion manual de categoria y division sigue reservada al administrador. El selector de franela conserva el numero actual mientras carga la disponibilidad, sin declararlo libre si aparece ocupado.
+- El representante puede consultar las categorias sugeridas sin permisos de gestion; la seleccion manual de categoria y division requiere `alumnos.manage`. Los roles personalizados, incluido `admin_dos`, pueden usarla y editar cuotas, pago extendido y recargo mensual con ese permiso. El backend conserva sus cambios de division, valida los valores y rechaza ediciones administrativas sin permiso. La categoria manual tambien esta disponible al crear alumnos; el cambio de fecha de nacimiento conserva el calculo automatico cuando no se selecciona una categoria manual.
+- El perfil activo determina el acceso. Los representantes conservan la edicion de sus propios alumnos y sus campos restringidos; los roles personalizados con gestion reciben tambien los avisos de cambios pendientes y el guardado de foto. Para seleccionar otra sede se requiere ademas `sedes.view`. No se conceden permisos de uniformes. Desplegar frontend y backend y renovar la sesion tras cambiar permisos.
+- El selector de franela conserva el numero actual mientras carga la disponibilidad, sin declararlo libre si aparece ocupado.
 - Al recargar o cerrar una pestaña se solicita el aviso nativo del navegador: no admite botones ni texto personalizados. Safari/iOS puede omitir `beforeunload` al cerrar la app o cambiar de aplicacion; no se puede garantizar ese aviso en esos casos. La foto ya confirmada permanece guardada.
 - Pruebas: `npm test -- --watch=false --runInBand --runTestsByPath src\components\AlumnoEditar.test.js src\App.test.js src\components\Login.test.js`. Validar tambien en dispositivos Android/Chrome e iOS/Safari: recorte, subida lenta/error/reintento, recarga, navegacion con datos pendientes y boton fijo con teclado abierto.
 
@@ -187,14 +226,21 @@ realizados desde otro equipo. Esta funcion requiere actualizar el backend.
 
 ## Recordatorio de cumpleaños
 
-Al entrar al portal como admin o super_admin, un diálogo centrado recuerda los
+Al entrar al portal con `alumnos.view` y `entrenadores.view` (**Ver alumnos**
+y **Ver entrenadores**), un diálogo centrado recuerda los
 cumpleaños del día de atletas activos y entrenadores activos de la academia.
+Admin y super_admin conservan su acceso; los roles personalizados, incluido
+`admin_dos`, reciben el mismo aviso con ambos permisos, sin permisos de gestion
+ni de uniformes. El frontend y el backend exigen ambos permisos. Los perfiles
+activos de representante y entrenador siguen excluidos del aviso administrativo.
 Solo aparece si hay cumpleañeros. Se registra una vez al día en la cuenta de
 cada usuario, por academia, y no se repite al iniciar sesión desde otro equipo.
 El día se calcula en America/Caracas; la confirmación es atómica para evitar
 avisos duplicados entre sesiones simultáneas.
 El diálogo usa el fondo oscuro y los acentos degradados del inicio de sesión;
 se puede cerrar con la X, Entendido, Escape o al pulsar fuera de la tarjeta.
+Esta correccion requiere desplegar frontend y backend y renovar la sesion
+tras modificar permisos.
 
 ## Formatos de constancias por academia
 
@@ -207,9 +253,21 @@ persistir los cambios.
 En cada formato, **Disponible para representantes** permite ocultarlo y bloquear
 su emisión o solicitud por representantes sin borrar su configuración ni afectar
 las constancias emitidas. Guarda la configuración para aplicar el cambio; el
-administrador sigue viendo y emitiendo el formato. Los formatos existentes y
+administrador y los roles con `constancias.manage` siguen viendo y emitiendo el formato. Los formatos existentes y
 nuevos están disponibles por defecto, salvo retiro y listado de alumnos, que
-siguen reservados para administradores.
+requieren `constancias.manage` para su emision administrativa.
+
+Los roles personalizados, incluido `admin_dos`, usan **Gestionar constancias**
+(`constancias.manage`) para emitir retiros, listados, formatos administrativos
+y constancias con entrenador, modificar la fecha de emision y conservar las
+mismas reglas de solvencia que admin. La busqueda administrativa de alumnos
+activos y retirados tambien exige `alumnos.view` y envia el token de la sesion.
+Seleccionar entrenadores desde constancias no concede acceso al modulo de
+entrenadores ni a su nomina. Los perfiles activos de representante y entrenador
+no reciben estas capacidades administrativas; se conservan la propiedad del
+alumno, la disponibilidad para representantes y el flujo de solicitudes Esporta.
+No se conceden permisos de uniformes. Esta correccion requiere desplegar frontend
+y backend; renovar la sesion tras modificar permisos.
 
 Al salir de la configuración de constancias con cambios pendientes, se muestra
 el mismo aviso de alumnos: **Guardar**, **Salir sin guardar** o cerrar el aviso
@@ -238,7 +296,8 @@ listado, y Asistencia, siempre visibles en el editor.
 Las variables generales de formatos anteriores siguen funcionando, pero no se
 muestran en la ayuda visual.
 
-Los administradores pueden seleccionar un entrenador al emitir una constancia.
+Los administradores y los roles con `constancias.manage` pueden seleccionar un
+entrenador al emitir una constancia.
 Las variables `entrenador_nombre`, `entrenador_apellido`,
 `entrenador_nombre_completo`, `entrenador_cedula`, `entrenador_telefono`,
 `entrenador_correo`, `entrenador_direccion`, `entrenador_especialidad`,
@@ -270,6 +329,15 @@ sin generar meses anteriores. La sede se selecciona antes de importar.
 Este cambio requiere actualizar el backend.
 
 ## Control de asistencias
+
+El historial de asistencias en la ficha del alumno requiere `asistencias.view`
+y `alumnos.view`, tanto en la interfaz como en `GET /api/asistencias/alumno/:id`.
+Los roles personalizados, como `admin_dos`, pueden consultarlo con ambos
+permisos; no necesitan llamarse `admin`. Los perfiles activos de representante
+y entrenador siguen sin acceso a este resumen administrativo. Los entrenadores
+conservan su historial limitado a los grupos asignados. No requiere
+`asistencias.manage` ni concede permisos de uniformes.
+Para aplicar esta correccion, desplegar frontend y backend.
 
 La vista de sesiones organiza las tarjetas junto al resumen del dia en
 escritorio y las apila en pantallas pequenas, usando el azul marino del portal

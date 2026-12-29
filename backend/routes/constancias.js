@@ -7,7 +7,7 @@ const { ensureAlumnoOwnershipFromBody } = require('../middleware/ownership');
 // POST /api/constancias
 router.get('/formatos-personalizados', authMiddleware, constanciaController.getFormatosPersonalizados);
 router.get('/tipos-disponibles', authMiddleware, constanciaController.getTiposDisponibles);
-router.get('/entrenadores', authMiddleware, rolMiddleware('admin', 'super_admin'), constanciaController.getEntrenadoresConstancias);
+router.get('/entrenadores', authMiddleware, permisoMiddleware('constancias.manage'), constanciaController.getEntrenadoresConstancias);
 router.post('/', authMiddleware, ensureAlumnoOwnershipFromBody('alumnoId'), constanciaController.generarConstancia);
 
 // Solicitudes de constancias (usuario -> admin) para tenant Esporta.
