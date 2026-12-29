@@ -2,6 +2,17 @@
 
 This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
 
+## Acciones de mensualidades por permiso
+
+Los roles personalizados con `mensualidades.manage` pueden editar y eliminar
+mensualidades, adelantar el proximo mes, ajustar importes por sede y retirar
+recargos individuales o agrupados, con las mismas restricciones de estado
+que el administrador. Estas acciones no dependen del nombre del rol ni
+conceden permisos de tienda o solicitudes de uniformes.
+Para un administrador sin uniformes, mantener desactivados `tienda.view`,
+`tienda.manage`, `solicitudes_uniformes.view` y `solicitudes_uniformes.manage`.
+Tras cambiar permisos, cerrar sesion e iniciar nuevamente para renovar el token.
+
 ## Dominio principal y acceso por academia
 
 `https://apex.com.ve/` y `https://www.apex.com.ve/` muestran la landing publica

@@ -85,6 +85,62 @@ function prepararMensualidadEditable(recargo = 3) {
     : original(url, options));
 }
 
+function configurarRolPersonalizado(gestion) {
+  localStorage.setItem('rol', 'admin_dos');
+  localStorage.setItem('usuario', JSON.stringify({
+    permisos: ['mensualidades.view', ...(gestion ? ['mensualidades.manage'] : [])]
+  }));
+  hasPermission.mockImplementation(jest.requireActual('../utils/permissions').hasPermission);
+}
+
+test.each([false, true])('rol personalizado con gestion tiene acciones de mensualidad (movil=%s)', async (movil) => {
+  configurarRolPersonalizado(true);
+  prepararMensualidadEditable();
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = jest.fn((query) => ({ matches: movil && query.includes('max-width'), media: query, onchange: null,
+    addListener: jest.fn(), removeListener: jest.fn(), addEventListener: jest.fn(), removeEventListener: jest.fn(), dispatchEvent: jest.fn() }));
+  try {
+    render(<Mensualidades />);
+    expect(await screen.findByRole('button', { name: 'Editar mensualidad', exact: true })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Eliminar mensualidad', exact: true })).toBeVisible();
+    expect(within(screen.getByLabelText('Adelantar proximo mes')).getByRole('button')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Ajuste por sede' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Editar mensualidad', exact: true }));
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Monto base sin recargo (USD)' }), { target: { value: '14' } });
+    fireEvent.change(screen.getByRole('textbox', { name: /Nota del cambio/ }), { target: { value: 'Ajuste de base' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios', exact: true }));
+    await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(expect.stringMatching(/\/api\/mensualidades\/m1$/),
+      expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ monto_sin_recargo_usd: 14, nota: 'Ajuste de base' }) })));
+  } finally {
+    window.matchMedia = originalMatchMedia;
+  }
+});
+
+test.each([false, true])('rol personalizado con gestion retira recargos (agrupado=%s)', async (esAgrupado) => {
+  configurarRolPersonalizado(true);
+  agrupado = esAgrupado;
+  await abrirRetiro();
+  fireEvent.click(await screen.findByRole('button', { name: esAgrupado ? 'Retirar todos los recargos' : /^S.*retirar recargo$/ }));
+  await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(
+    expect.stringMatching(esAgrupado ? /\/api\/pagos\/agrupado\/g1\/retirar-recargos$/ : /\/api\/mensualidades\/m1$/),
+    expect.objectContaining({ method: 'PATCH' })
+  ));
+});
+
+test('rol personalizado de solo lectura no tiene acciones de gestion ni retiro de recargo', async () => {
+  configurarRolPersonalizado(false);
+  prepararMensualidadEditable();
+  render(<Mensualidades />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Ver detalle' }));
+  expect(await screen.findByRole('group', { name: 'Desglose de recargo' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Editar mensualidad', exact: true })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Eliminar mensualidad', exact: true })).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Adelantar proximo mes')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Ajuste por sede' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /^Retirar recargo/ })).not.toBeInTheDocument();
+  expect(global.fetch.mock.calls.some(([, options]) => options?.method === 'PATCH' || options?.method === 'DELETE')).toBe(false);
+});
+
 test.each([[3, 17], [0, 14]])('editor separa la base del recargo de %s y anticipa el total %s', async (recargo, total) => {
   prepararMensualidadEditable(recargo);
   render(<Mensualidades />);

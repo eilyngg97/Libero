@@ -116,6 +116,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 	const tipoAjusteSede = esVistaInscripciones ? 'inscripciones' : 'mensualidades';
 	const rolActual = String(localStorage.getItem('rol') || '').trim().toLowerCase();
 	const esAdmin = rolActual === 'admin' || rolActual === 'super_admin';
+	const puedeGestionarMensualidades = hasPermission('mensualidades.manage');
 	const [mensualidades, setMensualidades] = useState([]);
 	const [mensualidadesBD, setMensualidadesBD] = useState([]);
 	const [filtroMes, setFiltroMes] = useState(() => mensualidadSolicitada || filtroRevisionRecargo || searchParams.get('mes') === 'todos' ? '' : (new Date().getMonth() + 1).toString());
@@ -2346,7 +2347,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 						</Box>
 					</Tooltip>
 				)}
-				{esAdmin && !esVistaInscripciones && (
+				{puedeGestionarMensualidades && !esVistaInscripciones && (
 					<Button
 						variant="outlined"
 						onClick={() => setModalAjusteSede(true)}
@@ -2377,7 +2378,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 				</Button>
 				</Box>
 			</Box>
-			{esAdmin && !esVistaInscripciones && !sedeSeleccionada?._id && (
+			{puedeGestionarMensualidades && !esVistaInscripciones && !sedeSeleccionada?._id && (
 				<Alert severity="info" sx={{ mb: 2 }}>
 					Selecciona una sede para poder aplicar un ajuste extraordinario al monto del mes.
 				</Alert>
@@ -2473,7 +2474,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 											<VisibilityIcon fontSize="small" />
 										</IconButton>
 									</Tooltip>
-									{!esVistaInscripciones && esAdmin && !esMensualidadDeBecado(m) && esMensualidadEditable(m) && (
+									{!esVistaInscripciones && puedeGestionarMensualidades && !esMensualidadDeBecado(m) && esMensualidadEditable(m) && (
 										<Tooltip title="Editar mensualidad">
 											<IconButton onClick={(e) => { e.stopPropagation(); abrirModalEditarMensualidad(m); }} sx={actionIconButtonSx}>
 												<EditIcon fontSize="small" />
@@ -2487,7 +2488,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 											</IconButton>
 										</Tooltip>
 									)}
-									{!esVistaInscripciones && esAdmin && !esMensualidadDeBecado(m) && (
+									{!esVistaInscripciones && puedeGestionarMensualidades && !esMensualidadDeBecado(m) && (
 										<Tooltip title={adelantandoAlumnoId === String(m.id_alumno?._id || m.id_alumno) ? 'Creando mensualidad' : 'Adelantar proximo mes'}>
 											<span>
 												<IconButton
@@ -2500,7 +2501,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 											</span>
 										</Tooltip>
 									)}
-									{!esVistaInscripciones && esAdmin && (
+									{!esVistaInscripciones && puedeGestionarMensualidades && (
 										<Tooltip title="Eliminar mensualidad">
 											<IconButton
 													onClick={(e) => { e.stopPropagation(); solicitarEliminarMensualidad(m); }}
@@ -2638,7 +2639,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 														<VisibilityIcon fontSize="small" />
 													</IconButton>
 												</Tooltip>
-												{!esVistaInscripciones && esAdmin && !esMensualidadDeBecado(m) && esMensualidadEditable(m) && (
+												{!esVistaInscripciones && puedeGestionarMensualidades && !esMensualidadDeBecado(m) && esMensualidadEditable(m) && (
 													<Tooltip title="Editar mensualidad">
 														<IconButton size="small" onClick={(e) => { e.stopPropagation(); abrirModalEditarMensualidad(m); }} sx={actionIconButtonSx}>
 															<EditIcon fontSize="small" />
@@ -2652,7 +2653,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 														</IconButton>
 													</Tooltip>
 												)}
-												{!esVistaInscripciones && esAdmin && !esMensualidadDeBecado(m) && (
+												{!esVistaInscripciones && puedeGestionarMensualidades && !esMensualidadDeBecado(m) && (
 													<Tooltip title={adelantandoAlumnoId === String(m.id_alumno?._id || m.id_alumno) ? 'Creando mensualidad' : 'Adelantar proximo mes'}>
 														<span>
 															<IconButton
@@ -2666,7 +2667,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 														</span>
 													</Tooltip>
 												)}
-												{!esVistaInscripciones && esAdmin && (
+												{!esVistaInscripciones && puedeGestionarMensualidades && (
 													<Tooltip title="Eliminar mensualidad">
 														<IconButton
 															size="small"
@@ -3238,7 +3239,7 @@ function Mensualidades({ initialEstado = '', pageTitle = 'Mensualidades', onlyIn
 															Del saldo aplicado, {formatMontoCorto(resumenFinancieroDetalle.creditoEnRevision)} {monedaCobro} está en revisión.
 														</Typography>}
 													</>}
-													{esAdmin && Number(desgloseRecargoDetalle.recargoAplicado || 0) > 0 && (
+													{puedeGestionarMensualidades && Number(desgloseRecargoDetalle.recargoAplicado || 0) > 0 && (
 														<Button variant="outlined" onClick={solicitarRetiroRecargo}
 															disabled={corrigiendoRecargo || confirmandoMensualidad || editorGrupoOpen}
 															fullWidth sx={{ mt: 1.4, borderRadius: 999, fontWeight: 800 }}>
