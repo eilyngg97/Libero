@@ -45,7 +45,7 @@ export default function AlumnoAsistencias({ alumnoId }) {
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || body.msg || 'No se pudieron consultar las asistencias.');
       if (!body || body.mes !== mes || !['total', 'presentes', 'ausentes', 'justificados', 'sin_marcar'].every(campo => Number.isInteger(body[campo]) && body[campo] >= 0) ||
-          body.total !== body.presentes + body.ausentes + body.justificados + body.sin_marcar || !Array.isArray(body.recientes) || body.recientes.length !== Math.min(body.total, 5) ||
+          body.total !== body.presentes + body.ausentes + body.justificados + body.sin_marcar || !Array.isArray(body.recientes) || body.recientes.length !== Math.min(body.total, 3) ||
           body.recientes.some(item => !item || !fechaValida(item.fecha, mes) || typeof item.grupo !== 'string' || !Object.prototype.hasOwnProperty.call(estados, item.estado))) {
         throw new Error('No se pudo interpretar el resumen de asistencias.');
       }

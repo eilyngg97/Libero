@@ -54,6 +54,19 @@ test('rechaza respuestas inconsistentes en lugar de mostrar cifras falsas', asyn
   expect(screen.queryByText(/No hay registros de asistencia/)).not.toBeInTheDocument();
 });
 
+test('muestra tres registros recientes y conserva los contadores de todo el mes', async () => {
+  global.fetch = jest.fn(async url => respuesta({
+    mes: mesDe(url), total: 8, presentes: 8, ausentes: 0, justificados: 0, sin_marcar: 0,
+    recientes: [20, 19, 18].map(dia => ({
+      fecha: `${mesDe(url)}-${dia}`, grupo: 'Grupo', hora_inicio: '16:00', estado: 'presente'
+    }))
+  }));
+  render(<AlumnoAsistencias alumnoId="atleta-1" />);
+  expect(await screen.findByText('Últimos registros')).toBeInTheDocument();
+  expect(screen.getAllByRole('listitem')).toHaveLength(3);
+  expect(within(screen.getByText('Presentes').parentElement).getByText('8')).toBeInTheDocument();
+});
+
 test('cambiar de mes consulta ese período y distingue la ausencia de registros', async () => {
   global.fetch = jest.fn(async url => respuesta(mesDe(url) === '2020-10'
     ? { mes: '2020-10', total: 0, presentes: 0, ausentes: 0, justificados: 0, sin_marcar: 0, recientes: [] }

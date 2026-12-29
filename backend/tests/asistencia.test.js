@@ -361,7 +361,7 @@ describe('Listas por sede y tenant', () => {
       mes: '2020-10', total: 6, presentes: 3, ausentes: 1, justificados: 1, sin_marcar: 1,
       recientes: expect.arrayContaining([expect.objectContaining({ fecha: '2020-10-30', grupo: 'Grupo avanzado', estado: 'presente' })])
     }));
-    expect(res.json.mock.calls[0][0].recientes).toHaveLength(5);
+    expect(res.json.mock.calls[0][0].recientes).toHaveLength(3);
     expect(res.json.mock.calls[0][0].recientes[0]).not.toHaveProperty('observacion');
   });
   test('resumen individual distingue mes sin listas y no inventa faltas', async () => {

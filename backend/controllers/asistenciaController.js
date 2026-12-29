@@ -310,7 +310,7 @@ exports.historialAlumno = handle(async (req, res) => {
     const contador = contadores[estado];
     resultado[contador] += 1;
     resultado.total += 1;
-    if (resultado.recientes.length < 5) resultado.recientes.push({ fecha: lista.fecha, grupo: lista.nombre || 'Grupo', hora_inicio: lista.hora_inicio || '', estado });
+    if (resultado.recientes.length < 3) resultado.recientes.push({ fecha: lista.fecha, grupo: lista.nombre || 'Grupo', hora_inicio: lista.hora_inicio || '', estado });
   }
   res.set('Cache-Control', 'no-store');
   return res.json(resultado);

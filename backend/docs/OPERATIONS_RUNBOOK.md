@@ -5,11 +5,13 @@ Alcance: backup/retencion, monitoreo y rollback backend.
 
 ## Asistencias en la ficha del atleta
 
-- La ficha administrativa muestra, por mes, los registros del atleta en listas guardadas de todas las sedes del tenant: presentes, ausentes, justificadas y sin marcar, ademas de las cinco sesiones mas recientes. Las sesiones sin lista no se interpretan como ausencias.
+- La ficha administrativa muestra, por mes, los registros del atleta en listas guardadas de todas las sedes del tenant: presentes, ausentes, justificadas y sin marcar, ademas de las tres sesiones mas recientes. Las sesiones sin lista no se interpretan como ausencias.
 - `GET /api/asistencias/alumno/:id?mes=AAAA-MM` requiere rol administrativo y permisos de alumnos y asistencias. Consulta unicamente al atleta solicitado. El indice `registros.alumno` y `fecha` permite localizar sus listas; con `autoIndex` habilitado, Mongoose lo crea al cargar el modelo del tenant. Si esta deshabilitado, gestionar el indice mediante el procedimiento operativo correspondiente. Desplegar y reiniciar el backend para cargar la ruta.
 
 ## Perfil de entrenador
 
+- El telefono del perfil propio muestra la bandera de Venezuela y el prefijo fijo `+58`; se ingresan 10 digitos sin el cero nacional y se guarda en formato internacional. Los numeros existentes con prefijo `0` o `58` se adaptan al abrir el formulario.
+- Los avisos del perfil aparecen arriba a la derecha con entrada desde la derecha, cierre manual y duracion de 6 segundos. Los errores de carga mantienen la opcion de reintentar.
 - Al crear un entrenador, su usuario es el correo proporcionado o `<cedula>@entrenador.local` si no se proporciona; la contrasena inicial es la cedula. Se rechaza un correo ya asociado a otra cuenta, sin vincular cuentas ni cambiar contrasenas existentes.
 - Al cambiar el correo desde el perfil propio o administracion se actualiza tambien el usuario de acceso de la cuenta completa, incluidos sus otros roles; desde el perfil propio se requiere la contrasena actual. Cambiar la cedula no cambia el usuario ni la contrasena. No se puede borrar el correo al editarlo.
 - Correo y usuario se guardan en una transaccion obligatoria dentro del tenant. Requiere replica set o cluster sharded; si MongoDB no admite transacciones, responde `503` sin guardar cambios parciales. La edicion de cedula, fecha y otros datos no requiere transaccion.
