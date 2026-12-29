@@ -10,6 +10,8 @@ const schema = new mongoose.Schema({
   categorias: [String],
   entrenador: String,
   entrenadores: { type: [String], default: undefined },
+  entrenadores_ids: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Entrenador' }], default: undefined },
+  entrenadores_externos: { type: [String], default: undefined },
   cancha: String,
   registros: [{
     _id: false,

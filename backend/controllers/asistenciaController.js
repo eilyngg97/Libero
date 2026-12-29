@@ -20,6 +20,12 @@ function validarGrupo(body = {}) {
   if (['entrenador', 'cancha'].some(key => body[key] != null && (typeof body[key] !== 'string' || body[key].length > 100))) throw fail(400, 'Entrenador o cancha invalido.');
   if (body.entrenadores !== undefined && (!Array.isArray(body.entrenadores) || body.entrenadores.length > 30 || body.entrenadores.some(value => typeof value !== 'string' || !value.trim() || value.trim().length > 100))) throw fail(400, 'Indica una lista valida de entrenadores (maximo 30, hasta 100 caracteres por nombre).');
   const entrenadores = [...new Set(body.entrenadores === undefined ? [(body.entrenador || '').trim()].filter(Boolean) : body.entrenadores.map(value => value.trim()))];
+  const ids = body.entrenadores_ids === undefined ? [] : body.entrenadores_ids;
+  const externos = body.entrenadores_externos === undefined ? entrenadores : body.entrenadores_externos;
+  if (!Array.isArray(ids) || ids.length > 30 || ids.some(value => !idValido(value))) throw fail(400, 'Selecciona entrenadores registrados validos.');
+  if (!Array.isArray(externos) || externos.length + ids.length > 30 || externos.some(value => typeof value !== 'string' || !value.trim() || value.trim().length > 100)) throw fail(400, 'Indica nombres validos para los entrenadores externos (maximo 30 entrenadores).');
+  const entrenadores_ids = [...new Set(ids.map(value => value.toLowerCase()))];
+  const entrenadores_externos = [...new Set(externos.map(value => value.trim()))];
   const ajustes = {};
   for (const key of ['alumnos_adicionales', 'alumnos_excluidos']) {
     const values = body[key] === undefined ? [] : body[key];
@@ -28,7 +34,7 @@ function validarGrupo(body = {}) {
   }
   if (ajustes.alumnos_adicionales.some(value => ajustes.alumnos_excluidos.includes(value))) throw fail(400, 'Un atleta no puede estar incluido y excluido al mismo tiempo.');
   if (body.activo !== undefined && typeof body.activo !== 'boolean') throw fail(400, 'Estado de grupo invalido.');
-  return { nombre, dias, categorias, ...ajustes, hora_inicio: body.hora_inicio, hora_fin: body.hora_fin, entrenador: entrenadores[0] || '', entrenadores, cancha: (body.cancha || '').trim(), activo: body.activo !== false };
+  return { nombre, dias, categorias, ...ajustes, hora_inicio: body.hora_inicio, hora_fin: body.hora_fin, entrenador: entrenadores[0] || '', entrenadores, entrenadores_ids, entrenadores_externos, cancha: (body.cancha || '').trim(), activo: body.activo !== false };
 }
 async function contexto(req) {
   const connection = await getTenantBusinessConnection(req.tenant || { tenantId: req.tenantId });
@@ -44,6 +50,7 @@ async function contexto(req) {
         ? await consultaEntrenador.lean()
         : await consultaEntrenador;
     }
+    if (!entrenador) throw fail(404, 'Perfil de entrenador no encontrado.');
   }
 
   if (req.query.sede) {
@@ -77,25 +84,11 @@ async function gruposAsignados(req, GrupoEntrenamiento, sede, entrenador, opcion
     return GrupoEntrenamiento.find(filtro).sort({ hora_inicio: 1 }).lean();
   }
 
-  const nombres = new Set();
-  if (entrenador) {
-    [entrenador.nombre, entrenador.apellido, `${entrenador.nombre || ''} ${entrenador.apellido || ''}`.trim()]
-      .filter(Boolean)
-      .forEach((nombre) => nombres.add(nombre.trim()));
-  }
-  [req.user?.nombre]
-    .filter(Boolean)
-    .forEach((nombre) => nombres.add(String(nombre).trim()));
-
-  const candidatos = [...nombres].filter(Boolean);
-  if (!candidatos.length) return [];
+  if (!entrenador?._id) return [];
 
   const filtro = {
-    $or: [
-      { entrenador: { $in: candidatos } },
-      { entrenadores: { $in: candidatos } }
-    ],
-    ...opciones
+    ...opciones,
+    entrenadores_ids: entrenador._id
   };
   if (sede) filtro.sede = sede;
   else if (entrenador?.sedes_staff?.length) filtro.sede = { $in: entrenador.sedes_staff };
@@ -103,7 +96,7 @@ async function gruposAsignados(req, GrupoEntrenamiento, sede, entrenador, opcion
   return GrupoEntrenamiento.find(filtro).sort({ hora_inicio: 1 }).lean();
 }
 const resumen = (lista) => ({ ...lista, presentes: lista.registros.filter(item => item.estado === 'presente').length, sin_marcar: lista.registros.filter(item => !item.estado).length, total: lista.registros.length });
-const snapshot = (grupo) => ({ ...Object.fromEntries(['nombre', 'hora_inicio', 'hora_fin', 'categorias', 'entrenador', 'cancha'].map(key => [key, grupo[key]])), entrenadores: Array.isArray(grupo.entrenadores) ? grupo.entrenadores : [grupo.entrenador].filter(Boolean) });
+const snapshot = (grupo) => ({ ...Object.fromEntries(['nombre', 'hora_inicio', 'hora_fin', 'categorias', 'entrenador', 'cancha', 'entrenadores_ids', 'entrenadores_externos'].map(key => [key, grupo[key]])), entrenadores: Array.isArray(grupo.entrenadores) ? grupo.entrenadores : [grupo.entrenador].filter(Boolean) });
 function filtroAlumnosGrupo(sede, grupo) {
   const filtro = { sede, activo: { $ne: false }, dado_de_baja: { $ne: true }, estado: { $nin: ['Baja', 'Inactivo', 'baja', 'inactivo'] } };
   if (grupo.alumnos_adicionales?.length) filtro.$or = [{ categoria: { $in: grupo.categorias } }, { _id: { $in: grupo.alumnos_adicionales } }];
@@ -124,22 +117,37 @@ exports.grupos = handle(async (req, res) => {
   const [grupos, config, entrenadores] = await Promise.all([
     gruposAsignados(req, GrupoEntrenamiento, sede, entrenador),
     TenantConfig.findOne({ key: 'default' }).select('categorias').lean(),
-    Entrenador.find({}).select('nombre apellido -_id').lean()
+    Entrenador.find({}).select('_id nombre apellido').lean()
   ]);
   const catalogo = (config?.categorias?.reglas || []).map((regla, index) => ({ ...regla, orden: regla.orden ?? index + 1 })).sort((first, second) => first.orden - second.orden).map(regla => regla.etiqueta).filter(Boolean);
-  const nombresEntrenadores = [...new Set(entrenadores.map(entrenador => [entrenador.nombre, entrenador.apellido].filter(Boolean).join(' ').trim()).filter(Boolean))].sort((first, second) => first.localeCompare(second, 'es'));
+  const catalogoEntrenadores = entrenadores.map(entrenador => ({ _id: String(entrenador._id), nombre: [entrenador.nombre, entrenador.apellido].filter(Boolean).join(' ').trim() })).sort((first, second) => first.nombre.localeCompare(second.nombre, 'es') || first._id.localeCompare(second._id));
+  const porId = new Map(catalogoEntrenadores.map(entrenador => [entrenador._id, entrenador.nombre]));
   const gruposConIntegrantes = await Promise.all(grupos.map(async grupo => ({
     ...grupo,
+    ...(Array.isArray(grupo.entrenadores_ids) && Array.isArray(grupo.entrenadores_externos) ? {
+      entrenadores: [...grupo.entrenadores_ids.map(id => porId.get(String(id)) || `Entrenador no disponible (${String(id).slice(-6)})`), ...grupo.entrenadores_externos]
+    } : {}),
     total: await Alumno.countDocuments(filtroAlumnosGrupo(sede || grupo.sede, grupo))
   })));
-  const payload = { grupos: gruposConIntegrantes, categorias: [...new Set(catalogo)], entrenadores: nombresEntrenadores };
+  const payload = { grupos: gruposConIntegrantes, categorias: [...new Set(catalogo)], entrenadores: catalogoEntrenadores };
   if (String(req.user?.rol || '').trim().toLowerCase() === 'entrenador') payload.sedes = sedes;
   return res.json(payload);
 });
 exports.guardarGrupo = handle(async (req, res) => {
+  if (String(req.user?.rol || '').trim().toLowerCase() === 'entrenador') throw fail(403, 'No puedes modificar las asignaciones de grupos desde tu perfil de entrenador.');
   const fields = validarGrupo(req.body);
   if (req.params.id && !idValido(req.params.id)) throw fail(400, 'Grupo invalido.');
-  const { GrupoEntrenamiento, Alumno, sede } = await contexto(req);
+  const { GrupoEntrenamiento, Alumno, Entrenador, sede } = await contexto(req);
+  const registrados = fields.entrenadores_ids.length
+    ? await Entrenador.find({ _id: { $in: fields.entrenadores_ids } }).select('_id nombre apellido').lean()
+    : [];
+  const porEntrenador = new Map(registrados.map(entrenador => [String(entrenador._id), entrenador]));
+  if (fields.entrenadores_ids.some(id => !porEntrenador.has(id))) throw fail(400, 'Los entrenadores registrados deben pertenecer a esta academia.');
+  fields.entrenadores = [
+    ...fields.entrenadores_ids.map(id => { const entrenador = porEntrenador.get(id); return [entrenador.nombre, entrenador.apellido].filter(Boolean).join(' ').trim(); }),
+    ...fields.entrenadores_externos
+  ];
+  fields.entrenador = fields.entrenadores[0] || '';
   const ids = [...fields.alumnos_adicionales, ...fields.alumnos_excluidos];
   if (ids.length) {
     const alumnos = await Alumno.find({ sede, _id: { $in: ids } }).select('_id activo dado_de_baja estado').lean();
@@ -147,10 +155,18 @@ exports.guardarGrupo = handle(async (req, res) => {
     if (ids.some(id => !porId.has(id))) throw fail(400, 'Los atletas deben pertenecer a esta sede y academia.');
     if (fields.alumnos_adicionales.some(id => { const alumno = porId.get(id); return alumno.activo === false || alumno.dado_de_baja === true || ['baja', 'inactivo'].includes(String(alumno.estado || '').toLowerCase()); })) throw fail(400, 'Solo puedes agregar atletas activos al grupo.');
   }
+  const filtroGrupo = { _id: req.params.id, sede };
+  if (req.body.entrenadores_ids === undefined) filtroGrupo.entrenadores_ids = { $exists: false };
   const grupo = req.params.id
-    ? await GrupoEntrenamiento.findOneAndUpdate({ _id: req.params.id, sede }, { $set: fields }, { new: true, runValidators: true })
+    ? await GrupoEntrenamiento.findOneAndUpdate(filtroGrupo, { $set: fields }, { new: true, runValidators: true })
     : await GrupoEntrenamiento.create({ ...fields, sede });
-  if (!grupo) throw fail(404, 'Grupo no encontrado en esta sede.');
+  if (!grupo) {
+    if (req.body.entrenadores_ids === undefined) {
+      const actual = await GrupoEntrenamiento.findOne({ _id: req.params.id, sede }).select('entrenadores_ids').lean();
+      if (Array.isArray(actual?.entrenadores_ids)) throw fail(409, 'Las asignaciones del grupo cambiaron. Recarga con el formulario actualizado antes de guardar.');
+    }
+    throw fail(404, 'Grupo no encontrado en esta sede.');
+  }
   return res.status(req.params.id ? 200 : 201).json(grupo);
 });
 exports.sesiones = handle(async (req, res) => {
@@ -276,10 +292,14 @@ exports.historial = handle(async (req, res) => {
   }
   const { desde, hasta } = req.query;
   if (!fechaValida(desde) || !fechaValida(hasta) || desde > hasta || (new Date(hasta) - new Date(desde)) / 86400000 > 366) throw fail(400, 'Selecciona un rango de hasta un ano.');
-  const { Asistencia, sede } = await contexto(req);
+  const { Asistencia, GrupoEntrenamiento, entrenador, sede } = await contexto(req);
   const page = req.query.page === undefined ? 0 : Number(req.query.page);
   if (!Number.isSafeInteger(page) || page < 0 || page > 100000) throw fail(400, 'Pagina invalida.');
   const filter = { sede, fecha: { $gte: desde, $lte: hasta } };
+  if (String(req.user?.rol || '').trim().toLowerCase() === 'entrenador') {
+    const asignados = await gruposAsignados(req, GrupoEntrenamiento, sede, entrenador);
+    filter.grupo = { $in: asignados.map(grupo => grupo._id) };
+  }
   const [listas, total] = await Promise.all([Asistencia.find(filter).sort({ fecha: -1, hora_inicio: 1 }).skip(page * 20).limit(20).lean(), Asistencia.countDocuments(filter)]);
   return res.json({ listas: listas.map(resumen), total, page });
 });

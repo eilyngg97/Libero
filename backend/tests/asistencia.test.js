@@ -31,6 +31,16 @@ describe('Configuracion de asistencias', () => {
   test.each(['Ana', null, [null], [''], ['a'.repeat(101)], Array(31).fill('Ana')])('rechaza lista de entrenadores invalida %j', entrenadores => {
     expect(() => validarGrupo({ ...grupo, entrenadores })).toThrow();
   });
+  test.each([null, 'invalido', ['invalido'], [null]])('rechaza IDs de entrenador invalidos %j', entrenadores_ids => {
+    expect(() => validarGrupo({ ...grupo, entrenadores_ids })).toThrow();
+  });
+  test('normaliza IDs sin fusionar entrenadores por nombre y permite quitar todas las asignaciones', () => {
+    const id = '507f1f77bcf86cd799439016';
+    expect(validarGrupo({ ...grupo, entrenadores_ids: [id, id.toUpperCase()], entrenadores_externos: [' Invitado ', 'Invitado'] }))
+      .toMatchObject({ entrenadores_ids: [id], entrenadores_externos: ['Invitado'] });
+    expect(validarGrupo({ ...grupo, entrenadores_ids: [], entrenadores_externos: [] }))
+      .toMatchObject({ entrenadores_ids: [], entrenadores_externos: [] });
+  });
   test.each([{ dias: [] }, { dias: [7] }, { dias: ['1'] }, { hora_inicio: '25:00' }, { hora_fin: '15:00' }, { categorias: [] }, { activo: 'false' }, { nombre: '' }])('rechaza configuracion invalida %j', (fields) => {
     expect(() => validarGrupo({ ...grupo, ...fields })).toThrow();
   });
@@ -41,6 +51,27 @@ describe('Configuracion de asistencias', () => {
   });
   test('la unicidad incluye sede, grupo y fecha', () => {
     expect(Asistencia.schema.indexes()).toContainEqual([{ sede: 1, grupo: 1, fecha: 1 }, { unique: true }]);
+  });
+});
+
+describe('Migracion de asignaciones por identidad', () => {
+  const { planificarAsignacion } = require('../services/asistenciaEntrenadoresMigration');
+  const entrenadores = [{ _id: 'ana', nombre: 'Ana', apellido: 'Perez' }, { _id: 'maria', nombre: 'Maria', apellido: 'Rojas' }];
+  test('vincula solo nombres completos inequívocos y conserva externos', () => {
+    expect(planificarAsignacion({ entrenadores: [' ANA  PEREZ ', 'Carlos Invitado'] }, entrenadores)).toEqual({
+      entrenadores_ids: ['ana'], entrenadores_externos: ['Carlos Invitado'], ambiguos: []
+    });
+  });
+  test('no otorga acceso por nombre parcial ni por homonimos', () => {
+    expect(planificarAsignacion({ entrenadores: ['Ana', 'Ana Perez'] }, [...entrenadores, { _id: 'otra-ana', nombre: 'Ana', apellido: 'Perez' }])).toEqual({
+      entrenadores_ids: [], entrenadores_externos: ['Ana', 'Ana Perez'],
+      ambiguos: [{ nombre: 'Ana Perez', candidatos: ['ana', 'otra-ana'] }]
+    });
+  });
+  test('admite el campo antiguo sin volver a asignar grupos migrados o vaciados manualmente', () => {
+    expect(planificarAsignacion({ entrenador: 'Maria Rojas' }, entrenadores).entrenadores_ids).toEqual(['maria']);
+    expect(planificarAsignacion({ entrenador: 'Maria Rojas', entrenadores_ids: [] }, entrenadores)).toBeNull();
+    expect(planificarAsignacion({ entrenadores_ids: ['ana'] }, entrenadores)).toBeNull();
   });
 });
 
@@ -123,15 +154,15 @@ describe('Listas por sede y tenant', () => {
     await controller.grupos(req, res);
     expect(res.json).toHaveBeenCalledWith({ grupos: [], categorias: ['U7', 'U15', 'LIBRE'], entrenadores: [] });
   });
-  test('ofrece solo nombres de entrenadores de la conexion de la academia sin datos privados', async () => {
-    const consulta = chain([{ nombre: 'Maria', apellido: 'Rojas', cedula: 'privada' }, { nombre: 'Ana', apellido: 'Perez' }, { nombre: 'Ana', apellido: 'Perez' }]);
+  test('ofrece IDs y nombres de entrenadores del tenant sin fusionar homonimos ni datos privados', async () => {
+    const consulta = chain([{ _id: 'maria', nombre: 'Maria', apellido: 'Rojas', cedula: 'privada' }, { _id: 'ana-1', nombre: 'Ana', apellido: 'Perez' }, { _id: 'ana-2', nombre: 'Ana', apellido: 'Perez' }]);
     models.Entrenador.find.mockReturnValue(consulta);
     await controller.grupos(req, res);
     expect(getTenantBusinessConnection).toHaveBeenCalledWith(req.tenant);
     expect(getTenantModel).toHaveBeenCalledWith({ tenant: 'academia-a' }, 'Entrenador');
     expect(models.Entrenador.find).toHaveBeenCalledWith({});
-    expect(consulta.select).toHaveBeenCalledWith('nombre apellido -_id');
-    expect(res.json).toHaveBeenCalledWith({ grupos: [], categorias: ['U15'], entrenadores: ['Ana Perez', 'Maria Rojas'] });
+    expect(consulta.select).toHaveBeenCalledWith('_id nombre apellido');
+    expect(res.json).toHaveBeenCalledWith({ grupos: [], categorias: ['U15'], entrenadores: [{ _id: 'ana-1', nombre: 'Ana Perez' }, { _id: 'ana-2', nombre: 'Ana Perez' }, { _id: 'maria', nombre: 'Maria Rojas' }] });
   });
   test('guarda el nombre de un entrenador externo sin exigir registro en el sistema', async () => {
     req.params = {};
@@ -140,6 +171,97 @@ describe('Listas por sede y tenant', () => {
     expect(res.status).toHaveBeenCalledWith(201);
     expect(models.GrupoEntrenamiento.create).toHaveBeenCalledWith(expect.objectContaining({ entrenador: 'Entrenador invitado', sede: sedeId }));
     expect(models.Entrenador.find).not.toHaveBeenCalled();
+  });
+  test('guarda asignaciones registradas con nombres del servidor y conserva externos sin permisos', async () => {
+    req.params = {};
+    req.body = { ...grupo, entrenadores_ids: [alumnoId], entrenadores: ['Nombre falsificado'], entrenadores_externos: ['Invitado'] };
+    models.Entrenador.find.mockReturnValue(chain([{ _id: alumnoId, nombre: 'Ana', apellido: 'Perez' }]));
+    await controller.guardarGrupo(req, res);
+    expect(models.Entrenador.find).toHaveBeenCalledWith({ _id: { $in: [alumnoId] } });
+    expect(models.GrupoEntrenamiento.create).toHaveBeenCalledWith(expect.objectContaining({
+      entrenadores_ids: [alumnoId], entrenadores: ['Ana Perez', 'Invitado'], entrenadores_externos: ['Invitado'], entrenador: 'Ana Perez'
+    }));
+  });
+  test('rechaza un entrenador inexistente en el tenant sin guardar el grupo', async () => {
+    req.params = {};
+    req.body = { ...grupo, entrenadores_ids: [alumnoId], entrenadores_externos: [] };
+    await controller.guardarGrupo(req, res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(models.GrupoEntrenamiento.create).not.toHaveBeenCalled();
+  });
+  test('filtra grupos por ID aunque el nombre coincida con otro entrenador o cambie', async () => {
+    req.user.rol = 'entrenador';
+    const entrenadorId = '507f1f77bcf86cd799439016';
+    models.Entrenador.findOne = jest.fn(() => chain({ _id: entrenadorId, nombre: 'Nombre nuevo', apellido: 'Perez', sedes_staff: [sedeId] }));
+    models.GrupoEntrenamiento.find.mockReturnValue(chain([{ _id: grupoId, ...grupo, entrenadores: ['Nombre anterior'], entrenadores_ids: [entrenadorId] }]));
+    await controller.grupos(req, res);
+    expect(models.GrupoEntrenamiento.find).toHaveBeenCalledWith({ entrenadores_ids: entrenadorId, sede: sedeId });
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ grupos: [expect.objectContaining({ _id: grupoId })] }));
+  });
+  test.each(['lista', 'guardarLista'])('un nombre externo coincidente no autoriza %s', async accion => {
+    req.user.rol = 'entrenador';
+    models.Entrenador.findOne = jest.fn(() => chain({ _id: alumnoId, nombre: 'Ana', apellido: 'Perez', sedes_staff: [sedeId] }));
+    await controller[accion](req, res);
+    expect(models.GrupoEntrenamiento.find).toHaveBeenCalledWith({ entrenadores_ids: alumnoId, sede: sedeId });
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(models.Asistencia.findOne).not.toHaveBeenCalled();
+  });
+  test.each([
+    { mes: '2020-10' },
+    { desde: '2020-10-01', hasta: '2020-10-31' }
+  ])('el historial respeta las asignaciones por ID del entrenador %j', async consulta => {
+    req.user.rol = 'entrenador';
+    req.query = { sede: sedeId, ...consulta };
+    models.Entrenador.findOne = jest.fn(() => chain({ _id: alumnoId, sedes_staff: [sedeId] }));
+    models.GrupoEntrenamiento.find.mockReturnValue(chain([{ _id: grupoId }]));
+    await controller.historial(req, res);
+    expect(models.GrupoEntrenamiento.find).toHaveBeenCalledWith({ entrenadores_ids: alumnoId, sede: sedeId });
+    expect(models.Asistencia.find).toHaveBeenCalledWith({ sede: sedeId, fecha: { $gte: '2020-10-01', $lte: '2020-10-31' }, grupo: { $in: [grupoId] } });
+    if (!consulta.mes) expect(models.Asistencia.countDocuments).toHaveBeenCalledWith(models.Asistencia.find.mock.calls[0][0]);
+  });
+  test.each([
+    { mes: '2020-10' },
+    { desde: '2020-10-01', hasta: '2020-10-31' }
+  ])('el historial de un entrenador sin grupos no consulta registros ajenos %j', async consulta => {
+    req.user.rol = 'entrenador';
+    req.query = { sede: sedeId, ...consulta };
+    models.Entrenador.findOne = jest.fn(() => chain({ _id: alumnoId, sedes_staff: [sedeId] }));
+    await controller.historial(req, res);
+    expect(models.Asistencia.find).toHaveBeenCalledWith(expect.objectContaining({ sede: sedeId, grupo: { $in: [] } }));
+    expect(res.json).toHaveBeenCalledWith(consulta.mes ? { mes: consulta.mes, grupos: [] } : { listas: [], total: 0, page: 0 });
+    if (!consulta.mes) expect(models.Asistencia.countDocuments).toHaveBeenCalledWith(models.Asistencia.find.mock.calls[0][0]);
+  });
+  test.each([
+    { mes: '2020-10' },
+    { desde: '2020-10-01', hasta: '2020-10-31' }
+  ])('el administrador conserva el historial completo de la sede %j', async consulta => {
+    req.user.rol = 'admin';
+    req.query = { sede: sedeId, ...consulta };
+    await controller.historial(req, res);
+    expect(models.GrupoEntrenamiento.find).not.toHaveBeenCalled();
+    expect(models.Asistencia.find).toHaveBeenCalledWith({ sede: sedeId, fecha: { $gte: '2020-10-01', $lte: '2020-10-31' } });
+  });
+  test.each([
+    [{ mes: '2020-10' }, null, 404],
+    [{ desde: '2020-10-01', hasta: '2020-10-31' }, null, 404],
+    [{ mes: '2020-10' }, { _id: alumnoId, sedes_staff: [grupoId] }, 403],
+    [{ desde: '2020-10-01', hasta: '2020-10-31' }, { _id: alumnoId, sedes_staff: [grupoId] }, 403]
+  ])('el historial %j rechaza perfil o sede no autorizados %j con %s', async (consulta, perfil, status) => {
+    req.user.rol = 'entrenador';
+    req.query = { sede: sedeId, ...consulta };
+    models.Entrenador.findOne = jest.fn(() => chain(perfil));
+    await controller.historial(req, res);
+    expect(res.status).toHaveBeenCalledWith(status);
+    expect(models.Asistencia.find).not.toHaveBeenCalled();
+    expect(models.Asistencia.countDocuments).not.toHaveBeenCalled();
+  });
+  test('un entrenador no puede asignarse grupos aunque tenga permiso de gestionar asistencias', async () => {
+    req.user.rol = 'entrenador';
+    req.params = {};
+    req.body = { ...grupo, entrenadores_ids: [alumnoId], entrenadores_externos: [] };
+    await controller.guardarGrupo(req, res);
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(models.GrupoEntrenamiento.create).not.toHaveBeenCalled();
   });
   test('no admite grupos de otra sede', async () => {
     models.GrupoEntrenamiento.findOne.mockReturnValue(chain(null));
@@ -294,8 +416,18 @@ describe('Listas por sede y tenant', () => {
   test('la actualizacion del grupo se restringe a su sede', async () => {
     req.params.id = grupoId; req.body = grupo;
     await controller.guardarGrupo(req, res);
-    expect(models.GrupoEntrenamiento.findOneAndUpdate).toHaveBeenCalledWith({ _id: grupoId, sede: sedeId }, expect.any(Object), expect.any(Object));
+    expect(models.GrupoEntrenamiento.findOneAndUpdate).toHaveBeenCalledWith({ _id: grupoId, sede: sedeId, entrenadores_ids: { $exists: false } }, expect.any(Object), expect.any(Object));
     expect(res.status).toHaveBeenCalledWith(404);
+  });
+  test('un formulario antiguo no puede borrar las asignaciones de un grupo migrado', async () => {
+    req.params.id = grupoId;
+    req.body = grupo;
+    models.GrupoEntrenamiento.findOne.mockReturnValue(chain({ entrenadores_ids: [alumnoId] }));
+    await controller.guardarGrupo(req, res);
+    expect(models.GrupoEntrenamiento.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: grupoId, sede: sedeId, entrenadores_ids: { $exists: false } }, expect.any(Object), expect.any(Object)
+    );
+    expect(res.status).toHaveBeenCalledWith(409);
   });
   test('historial mensual calcula porcentajes sobre sesiones del alumno y mantiene pendientes separados', async () => {
     req.query.mes = '2020-10';
@@ -400,6 +532,10 @@ describe('Listas por sede y tenant', () => {
     ['entrenador', ['asistencias.view', 'alumnos.view'], 'get', `/alumno/${alumnoId}`, 403],
     ['usuario', ['asistencias.view', 'alumnos.view'], 'get', `/alumno/${alumnoId}`, 403],
     ['admin', [], 'get', `/alumno/${alumnoId}`, 200],
+    [null, [], 'get', '/historial', 401],
+    ['usuario', [], 'get', '/historial', 403],
+    ['entrenador', ['asistencias.view'], 'get', '/historial', 200],
+    ['admin', [], 'get', '/historial', 200],
     ['entrenador', ['asistencias.view', 'asistencias.manage'], 'get', '/atletas', 200]
   ])('HTTP rol %s permisos %j %s %s => %s', async (rol, permisos, method, path, status) => {
     if (rol === 'entrenador') {
@@ -413,7 +549,8 @@ describe('Listas por sede y tenant', () => {
         _id: grupoId,
         ...grupo,
         sede: sedeId,
-        entrenadores: ['Ana Perez']
+        entrenadores: ['Ana Perez'],
+        entrenadores_ids: ['507f1f77bcf86cd799439016']
       }]));
     }
     const express = require('express');
@@ -437,7 +574,7 @@ describeMongo('Persistencia real en bases temporales de asistencias', () => {
   let connections;
   let modelos;
   const invoke = async (action, tenantId = 'a', body = {}, extra = {}) => {
-    const request = { tenant: { tenantId }, query: { sede: sedeId, fecha }, params: { grupo: grupoId }, user: { id: alumnoId }, body, ...extra };
+    const request = { tenant: { tenantId }, query: { sede: sedeId, fecha }, params: { grupo: grupoId }, user: { id: alumnoId }, body: action === 'guardarGrupo' ? { entrenadores_ids: [], entrenadores_externos: [], ...body } : body, ...extra };
     const response = { statusCode: 200, status(value) { this.statusCode = value; return this; }, json(value) { this.body = value; return this; } };
     await controller[action](request, response);
     return response;
@@ -471,6 +608,33 @@ describeMongo('Persistencia real en bases temporales de asistencias', () => {
     }
   });
   const body = () => ({ fecha, version: null, registros: [{ alumno: alumnoId, estado: 'presente', observacion: 'Prueba QA' }] });
+  test.each([
+    { mes: '2020-10' },
+    { desde: '2020-10-01', hasta: '2020-10-31' }
+  ])('historial real excluye grupos de homonimos y externos sin restringir al administrador %j', async consulta => {
+    const usuarioId = new mongoose.Types.ObjectId();
+    const entrenadores = await modelos.a.Entrenador.create([
+      { nombre: 'Ana', apellido: 'QA', cedula: String(new mongoose.Types.ObjectId()), usuario: usuarioId, sedes_staff: [sedeId] },
+      { nombre: 'Ana', apellido: 'QA', cedula: String(new mongoose.Types.ObjectId()), sedes_staff: [sedeId] }
+    ]);
+    await modelos.a.GrupoEntrenamiento.updateOne({ _id: grupoId }, { $set: { entrenadores_ids: [entrenadores[0]._id] } });
+    const otros = await modelos.a.GrupoEntrenamiento.create([
+      { ...grupo, sede: sedeId, nombre: 'Grupo de homonimo', entrenadores_ids: [entrenadores[1]._id], entrenadores: ['Ana QA'] },
+      { ...grupo, sede: sedeId, nombre: 'Grupo externo', entrenadores_ids: [], entrenadores_externos: ['Ana QA'], entrenadores: ['Ana QA'] }
+    ]);
+    await modelos.a.Asistencia.create([grupoId, ...otros.map(item => item._id)].map(id => ({
+      ...listaGuardada(), _id: undefined, grupo: id
+    })));
+    const entrenador = await invoke('historial', 'a', {}, { query: { sede: sedeId, ...consulta }, user: { id: usuarioId, rol: 'entrenador' } });
+    expect(entrenador.statusCode).toBe(200);
+    const resultados = consulta.mes ? entrenador.body.grupos : entrenador.body.listas;
+    expect(resultados.map(item => String(item.grupo))).toEqual([grupoId]);
+    if (!consulta.mes) expect(entrenador.body.total).toBe(1);
+    const admin = await invoke('historial', 'a', {}, { query: { sede: sedeId, ...consulta }, user: { id: alumnoId, rol: 'admin' } });
+    expect(admin.statusCode).toBe(200);
+    expect(consulta.mes ? admin.body.grupos : admin.body.listas).toHaveLength(3);
+    if (!consulta.mes) expect(admin.body.total).toBe(3);
+  });
   test('dos altas concurrentes dejan exactamente una lista', async () => {
     const responses = await Promise.all([invoke('guardarLista', 'a', body()), invoke('guardarLista', 'a', body())]);
     expect(responses.map(response => response.statusCode).sort()).toEqual([201, 409]);

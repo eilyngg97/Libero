@@ -7,6 +7,8 @@
     "dev": "nodemon server.js",
     "start": "node server.js",
     "test": "jest --runInBand",
+    "asistencias:migrate:entrenadores:dry": "node scripts/migrar_asignaciones_entrenadores.js",
+    "asistencias:migrate:entrenadores": "node scripts/migrar_asignaciones_entrenadores.js --apply",
     "backup:mongo": "node scripts/mongoBackup.js",
     "restore:mongo": "node scripts/mongoRestore.js",
     "ops:preflight": "node scripts/opsPreflight.js",

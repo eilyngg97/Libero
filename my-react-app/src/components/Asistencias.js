@@ -44,7 +44,18 @@ const horaTexto = hora => {
   return `${hours % 12 || 12}:${String(minutes).padStart(2, '0')} ${hours < 12 ? 'am' : 'pm'}`;
 };
 const entrenadoresDelGrupo = grupo => Array.isArray(grupo.entrenadores) ? grupo.entrenadores : [grupo.entrenador].filter(Boolean);
-const nuevoGrupo = () => ({ nombre: '', dias: [], hora_inicio: '16:00', hora_fin: '17:30', categorias: [], alumnos_adicionales: [], alumnos_excluidos: [], entrenador: '', entrenadores: [], cancha: '', activo: true });
+const nombreEntrenador = entrenador => typeof entrenador === 'string' ? entrenador : entrenador.nombre;
+const seleccionEntrenadores = (grupo, catalogo) => [
+  ...(grupo.entrenadores_ids || []).map(id => catalogo.find(entrenador => entrenador._id === id) || { _id: id, nombre: `Entrenador no disponible (${id.slice(-6)})` }),
+  ...(grupo.entrenadores_externos || entrenadoresDelGrupo(grupo))
+];
+const camposEntrenadores = seleccion => {
+  const registrados = [...new Map(seleccion.filter(item => typeof item !== 'string').map(item => [item._id, item])).values()];
+  const externos = [...new Set(seleccion.filter(item => typeof item === 'string').map(nombre => nombre.trim()).filter(Boolean))];
+  const nombres = [...registrados.map(item => item.nombre), ...externos];
+  return { entrenador: nombres[0] || '', entrenadores: nombres, entrenadores_ids: registrados.map(item => item._id), entrenadores_externos: externos };
+};
+const nuevoGrupo = () => ({ nombre: '', dias: [], hora_inicio: '16:00', hora_fin: '17:30', categorias: [], alumnos_adicionales: [], alumnos_excluidos: [], entrenador: '', entrenadores: [], entrenadores_ids: [], entrenadores_externos: [], cancha: '', activo: true });
 const primary = { bgcolor: '#201d58', color: '#fff', '&:hover': { bgcolor: '#302b73' } };
 async function api(sede, path, options = {}) {
   const token = localStorage.getItem('token');
@@ -316,7 +327,7 @@ function AsistenciasSede({ sede, trainerMode = false, grupoInicial = null }) {
     if (dirty) { setConfirmarSalida(true); return; }
     descartarCambios();
   };
-  const editarGrupo = grupo => { setGrupoEditar({ ...grupo, entrenadores: entrenadoresDelGrupo(grupo), alumnos_adicionales: grupo.alumnos_adicionales || [], alumnos_excluidos: grupo.alumnos_excluidos || [] }); setDialogError(''); setDirty(false); setMensaje(''); };
+  const editarGrupo = grupo => { setGrupoEditar({ ...grupo, ...camposEntrenadores(seleccionEntrenadores(grupo, entrenadores)), alumnos_adicionales: grupo.alumnos_adicionales || [], alumnos_excluidos: grupo.alumnos_excluidos || [] }); setDialogError(''); setDirty(false); setMensaje(''); };
   const cambiarGrupo = fields => { setGrupoEditar(previous => ({ ...previous, ...fields })); setDirty(true); };
   const cambiarRegistro = (alumno, fields) => {
     setLista(previous => ({ ...previous, registros: previous.registros.map(item => item.alumno === alumno ? { ...item, ...fields } : item) }));
@@ -330,9 +341,13 @@ function AsistenciasSede({ sede, trainerMode = false, grupoInicial = null }) {
     event.preventDefault(); setSaving(true); setDialogError('');
     try {
       const guardado = await api(sedeId, `grupos${grupoEditar._id ? `/${grupoEditar._id}` : ''}`, { method: grupoEditar._id ? 'PUT' : 'POST', body: JSON.stringify({ ...grupoEditar, entrenador: grupoEditar.entrenadores[0] || '' }) });
-      if (!Array.isArray(guardado.entrenadores) || guardado.entrenadores.length !== grupoEditar.entrenadores.length || guardado.entrenadores.some((nombre, index) => nombre !== grupoEditar.entrenadores[index])) {
+      if (!Array.isArray(guardado.entrenadores) || guardado.entrenadores.length !== grupoEditar.entrenadores.length) {
         if (guardado._id) setGrupoEditar(previous => ({ ...previous, _id: guardado._id }));
         throw new Error('El servidor no confirmo todos los entrenadores. Reinicia el backend actualizado y vuelve a guardar. Tu seleccion se conserva.');
+      }
+      if (['entrenadores_ids', 'entrenadores_externos'].some(key => !Array.isArray(guardado[key]) || guardado[key].length !== grupoEditar[key].length || grupoEditar[key].some(value => !guardado[key].includes(value)))) {
+        if (guardado._id) setGrupoEditar(previous => ({ ...previous, _id: guardado._id }));
+        throw new Error('El servidor no confirmo las asignaciones de entrenadores. Reinicia el backend actualizado y vuelve a guardar. Tu seleccion se conserva.');
       }
       if (['alumnos_adicionales', 'alumnos_excluidos'].some(key => !Array.isArray(guardado[key]) || guardado[key].length !== grupoEditar[key].length || grupoEditar[key].some(id => !guardado[key].includes(id)))) {
         if (guardado._id) setGrupoEditar(previous => ({ ...previous, _id: guardado._id }));
@@ -509,7 +524,22 @@ function AsistenciasSede({ sede, trainerMode = false, grupoInicial = null }) {
               <TextField fullWidth required size="small" type="time" label="Hora de inicio" value={grupoEditar.hora_inicio} onChange={event => cambiarGrupo({ hora_inicio: event.target.value })} InputLabelProps={{ shrink: true }} />
               <TextField fullWidth required size="small" type="time" label="Hora de fin" value={grupoEditar.hora_fin} onChange={event => cambiarGrupo({ hora_fin: event.target.value })} InputLabelProps={{ shrink: true }} />
               <Autocomplete multiple size="small" options={categorias} value={grupoEditar.categorias} disableCloseOnSelect onChange={(_, value) => cambiarGrupo({ categorias: value })} sx={{ minWidth: 0 }} renderOption={(props, option, { selected }) => { const { key, ...other } = props; return <li key={key} {...other}><Checkbox checked={selected} size="small" />{option}</li>; }} renderInput={params => <TextField {...params} label="Categorias" placeholder={grupoEditar.categorias.length ? '' : 'Seleccionar categorías'} InputLabelProps={{ ...params.InputLabelProps, shrink: true }} />} />
-              <Autocomplete multiple size="small" freeSolo autoSelect openOnFocus selectOnFocus handleHomeEndKeys filterSelectedOptions options={entrenadores} value={grupoEditar.entrenadores} onChange={(_, value) => cambiarGrupo({ entrenadores: [...new Set(value.map(nombre => nombre.trim()).filter(Boolean))] })} sx={{ minWidth: 0 }} renderInput={params => <TextField {...params} label="Entrenadores" placeholder={grupoEditar.entrenadores.length ? '' : 'Seleccionar entrenador'} InputLabelProps={{ ...params.InputLabelProps, shrink: true }} inputProps={{ ...params.inputProps, maxLength: 100, autoComplete: 'off' }} />} />
+              <Autocomplete multiple size="small" freeSolo autoSelect openOnFocus selectOnFocus handleHomeEndKeys filterSelectedOptions
+                options={entrenadores}
+                value={seleccionEntrenadores(grupoEditar, entrenadores)}
+                getOptionLabel={nombreEntrenador}
+                getOptionKey={option => typeof option === 'string' ? `externo-${option}` : option._id}
+                isOptionEqualToValue={(option, value) => typeof option === 'string' || typeof value === 'string' ? option === value : option._id === value._id}
+                onChange={(_, value) => cambiarGrupo(camposEntrenadores(value))}
+                sx={{ minWidth: 0 }}
+                renderOption={(props, option) => {
+                  const { key, ...other } = props;
+                  const repetido = typeof option !== 'string' && entrenadores.filter(item => nombreEntrenador(item) === option.nombre).length > 1;
+                  return <li key={key} {...other}>{nombreEntrenador(option)}{repetido ? ` · ID ${option._id.slice(-6)}` : ''}</li>;
+                }}
+                renderInput={params => <TextField {...params} label="Entrenadores" placeholder={grupoEditar.entrenadores.length ? '' : 'Seleccionar entrenador'}
+                  helperText="Selecciona un entrenador registrado para darle acceso. Los nombres escritos son externos y no otorgan acceso."
+                  InputLabelProps={{ ...params.InputLabelProps, shrink: true }} inputProps={{ ...params.inputProps, maxLength: 100, autoComplete: 'off' }} />} />
             </Box>
             {!categorias.length && <Alert severity="info">No hay categorias configuradas para esta academia.</Alert>}
             <TextField size="small" label="Cancha o sede" placeholder="Ej. Cancha principal" value={grupoEditar.cancha} onChange={event => cambiarGrupo({ cancha: event.target.value })} InputLabelProps={{ shrink: true }} inputProps={{ maxLength: 100 }} />

@@ -8,6 +8,22 @@ Alcance: backup/retencion, monitoreo y rollback backend.
 - La ficha administrativa muestra, por mes, los registros del atleta en listas guardadas de todas las sedes del tenant: presentes, ausentes, justificadas y sin marcar, ademas de las tres sesiones mas recientes. Las sesiones sin lista no se interpretan como ausencias.
 - `GET /api/asistencias/alumno/:id?mes=AAAA-MM` requiere rol administrativo y permisos de alumnos y asistencias. Consulta unicamente al atleta solicitado. El indice `registros.alumno` y `fecha` permite localizar sus listas; con `autoIndex` habilitado, Mongoose lo crea al cargar el modelo del tenant. Si esta deshabilitado, gestionar el indice mediante el procedimiento operativo correspondiente. Desplegar y reiniciar el backend para cargar la ruta.
 
+## Asignacion de entrenadores a grupos
+
+- Los grupos guardan `entrenadores_ids` (IDs del modelo Entrenador del tenant) y `entrenadores_externos` (nombres informativos). El acceso del entrenador se verifica solo por ID, nunca por nombres, apellidos o texto externo. El servidor obtiene el perfil por su usuario autenticado y conserva la restriccion de sedes habilitadas.
+- El selector devuelve objetos `{ _id, nombre }` y distingue homonimos por el sufijo de su ID. Seleccionar un registro otorga la asignacion; escribir un nombre libre lo agrega como externo sin acceso. Solo la administracion o roles no entrenadores con `asistencias.manage` pueden configurar los grupos.
+- Los nombres mostrados en la configuracion se actualizan desde el catalogo por ID; los snapshots de asistencias anteriores conservan sus nombres historicos. El historial mensual y por rango aplica el mismo filtro de grupos asignados. No se modifica el historial del atleta.
+- Si existen grupos antiguos sin IDs, antes de desplegar hacer backup y simular desde `backend`: `npm run asistencias:migrate:entrenadores:dry -- --tenant-id <id>`. Revisar las asignaciones y `revisionManual`. Para todas las academias activas, usar `--all-tenants` en lugar de `--tenant-id`. Sin grupos existentes no es necesario ejecutar la migracion.
+- La migracion vincula solo coincidencias unicas de nombre completo dentro del tenant (ignorando mayusculas y espacios repetidos). Los homonimos y nombres sin coincidencia se conservan como externos sin acceso; los ambiguos se listan para seleccion manual. No busca por nombre parcial ni apellido aislado.
+- Aplicar despues de revisar: `npm run asistencias:migrate:entrenadores -- --tenant-id <id>`. Es idempotente: omite grupos con `entrenadores_ids`, incluso si esta vacio. Si cambia un grupo durante la ejecucion, no lo sobrescribe y reporta conflicto.
+- Coordinar backend, migracion y frontend en la misma ventana de despliegue: los grupos antiguos sin IDs no dan acceso al entrenador hasta migrarlos o asignarlos manualmente. Verificar el indice `{ entrenadores_ids: 1, sede: 1 }` en cada tenant y comprobar los accesos antes de habilitar el modulo.
+
+### Pruebas de asistencias
+
+- Backend desde la raiz en PowerShell: `$env:RUN_MONGO_ASISTENCIA_TESTS = '1'; npm --prefix backend test -- --runTestsByPath tests\asistencia.test.js tests\asistenciaEntrenadoresMigration.test.js`. Requiere MongoDB local en `127.0.0.1:27017`; crea y elimina exclusivamente bases temporales `libero_qa_asistencias_*`. Desactivar despues con `Remove-Item Env:RUN_MONGO_ASISTENCIA_TESTS`. No ejecutar contra produccion.
+- Frontend desde la raiz: `npm --prefix my-react-app test -- --watchAll=false --runInBand --runTestsByPath src\components\Asistencias.test.js src\components\AlumnoAsistencias.test.js src\components\MiPerfilEntrenador.test.js`. Ejecutar sin compilacion concurrente.
+- Las pruebas de Asistencias fijan el reloj sin reemplazar los temporizadores y limpian la cache de estilos de cada caso. Los dos flujos largos de integrantes tienen un limite de 15 segundos; el caso de paginacion conserva su limite de 40 segundos.
+
 ## Perfil de entrenador
 
 - El telefono del perfil propio muestra la bandera de Venezuela y el prefijo fijo `+58`; se ingresan 10 digitos sin el cero nacional y se guarda en formato internacional. Los numeros existentes con prefijo `0` o `58` se adaptan al abrir el formulario.

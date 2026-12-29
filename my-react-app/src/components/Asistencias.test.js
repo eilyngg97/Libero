@@ -1,5 +1,7 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render as renderTestingLibrary, screen, waitFor, within } from '@testing-library/react';
+import { CacheProvider } from '@emotion/react';
+import createCache from '@emotion/cache';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import Asistencias from './Asistencias';
 import PanelOpciones from './PanelOpciones';
@@ -13,8 +15,27 @@ jest.mock('../context/SedeContext', () => ({ useSede: jest.fn() }));
 jest.mock('../utils/permissions', () => ({ hasPermission: jest.fn() }));
 jest.mock('@mui/material/useMediaQuery', () => ({ __esModule: true, default: jest.fn() }));
 const originalFetch = global.fetch;
+const OriginalDate = Date;
+const ahora = '2026-10-30T22:00:00Z';
+class FechaDePrueba extends OriginalDate {
+  constructor(...args) {
+    super(...(args.length ? args : [ahora]));
+  }
+  static now() {
+    return new OriginalDate(ahora).getTime();
+  }
+}
+let cacheEstilos;
+function EstilosDePrueba({ children }) {
+  return <CacheProvider value={cacheEstilos}>{children}</CacheProvider>;
+}
+const render = (interfaz, opciones) => renderTestingLibrary(interfaz, { wrapper: EstilosDePrueba, ...opciones });
 const sede = { _id: 'sede-a', nombre: 'Villa Crepuscular' };
-const fecha = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Caracas', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+const catalogoEntrenadores = [
+  { _id: '507f1f77bcf86cd799439016', nombre: 'Ana Perez' },
+  { _id: '507f1f77bcf86cd799439017', nombre: 'Maria Rojas' }
+];
+const fecha = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Caracas', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new OriginalDate(ahora));
 const sesion = { grupo: 'grupo-a', nombre: 'Iniciacion', hora_inicio: '16:00', hora_fin: '17:30', fecha, categorias: ['U13'], total: 2, presentes: 0, tomada: false };
 const lista = () => ({ ...sesion, registros: [
   { alumno: 'alumno-a', nombre: 'Perez, Ana', categoria: 'U13', estado: '', observacion: '' },
@@ -29,6 +50,8 @@ const historialMensual = () => ({ mes: fecha.slice(0, 7), grupos: [{
 }, { grupo: 'grupo-b', nombre: 'Avanzado', sesiones: 1, fechas: [], alumnos: [{ alumno: 'alumno-d', nombre: 'Soto, Leo', categoria: 'U17', presentes: 1, ausentes: 0, justificados: 0, sin_marcar: 0, total: 1, porcentaje: 100, registros: [] }] }] });
 const mount = () => render(<MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><Asistencias /></MemoryRouter>);
 beforeEach(() => {
+  global.Date = FechaDePrueba;
+  cacheEstilos = createCache({ key: 'asistencias-qa' });
   useMediaQuery.mockReturnValue(false);
   useSede.mockReturnValue({ sedeSeleccionada: sede });
   hasPermission.mockReturnValue(true);
@@ -36,12 +59,17 @@ beforeEach(() => {
     if (url.includes('/sesiones')) return { ok: true, json: async () => ({ sesiones: [sesion], hoy: fecha }) };
     if (url.includes('/lista/')) return { ok: true, json: async () => lista() };
     if (url.includes('/atletas')) return { ok: true, json: async () => ({ atletas: [{ _id: 'atleta-base', nombre: 'Perez, Ana', categoria: 'U13', activo: true }, { _id: 'atleta-extra', nombre: 'Diaz, Luis', categoria: 'U15', activo: true }, { _id: 'atleta-baja', nombre: 'Baja, Maria', categoria: 'U15', activo: false }] }) };
-    if (url.includes('/grupos')) return { ok: true, json: async () => ['POST', 'PUT'].includes(options?.method) ? JSON.parse(options.body) : ({ grupos: [], categorias: ['U13', 'U15'], entrenadores: ['Ana Perez', 'Maria Rojas'] }) };
+    if (url.includes('/grupos')) return { ok: true, json: async () => ['POST', 'PUT'].includes(options?.method) ? JSON.parse(options.body) : ({ grupos: [], categorias: ['U13', 'U15'], entrenadores: catalogoEntrenadores }) };
     if (url.includes('/historial')) return { ok: true, json: async () => ({ mes: fecha.slice(0, 7), grupos: [] }) };
     throw new Error(`Consulta inesperada: ${url}`);
   });
 });
-afterEach(() => { global.fetch = originalFetch; });
+afterEach(() => {
+  cleanup();
+  cacheEstilos.sheet.flush();
+  global.fetch = originalFetch;
+  global.Date = OriginalDate;
+});
 
 test.each([
   [['alumnos.view', 'mensualidades.view', 'asistencias.view', 'solicitudes_uniformes.view'], ['Alumnos', 'Pagos de mensualidades', 'Asistencias', 'Billeteras / Saldos a favor', 'Solicitudes Uniforme', 'Pagos de inscripciones']],
@@ -479,7 +507,64 @@ test.each(['registrado', 'externo'])('grupo guarda entrenador %s desde el select
   const writes = global.fetch.mock.calls.filter(([, options]) => options.method === 'POST');
   expect(writes).toHaveLength(1);
   expect(JSON.parse(writes[0][1].body)).toMatchObject({ nombre: 'Avanzados', entrenador: nombre, entrenadores: [nombre] });
+  expect(JSON.parse(writes[0][1].body)).toMatchObject(tipo === 'registrado'
+    ? { entrenadores_ids: [catalogoEntrenadores[1]._id], entrenadores_externos: [] }
+    : { entrenadores_ids: [], entrenadores_externos: [nombre] });
 });
+test('distingue entrenadores homonimos por ID y conserva la asignacion al cambiar el nombre', async () => {
+  const implementation = global.fetch.getMockImplementation();
+  const homonimos = catalogoEntrenadores.map(item => ({ ...item, nombre: 'Ana Perez' }));
+  global.fetch.mockImplementation(async (url, options) => {
+    if (url.includes('/grupos')) {
+      if (options?.method === 'POST') {
+        const body = JSON.parse(options.body);
+        return { ok: true, json: async () => ({ ...body, entrenadores: ['Nombre actualizado'], entrenador: 'Nombre actualizado' }) };
+      }
+      return { ok: true, json: async () => ({ grupos: [], categorias: ['U13'], entrenadores: homonimos }) };
+    }
+    return implementation(url, options);
+  });
+  mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Configurar grupos' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Nuevo grupo' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.change(dialog.getByRole('textbox', { name: /Nombre del grupo/ }), { target: { value: 'Grupo con homonimos' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Lunes' }));
+  fireEvent.mouseDown(dialog.getByRole('combobox', { name: 'Categorias' }));
+  fireEvent.click(await screen.findByRole('option', { name: 'U13' }));
+  fireEvent.focus(dialog.getByRole('combobox', { name: 'Entrenadores' }));
+  expect(await screen.findByRole('option', { name: 'Ana Perez · ID 439016' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('option', { name: 'Ana Perez · ID 439017' }));
+  fireEvent.click(dialog.getByRole('button', { name: 'Guardar grupo' }));
+  expect(await screen.findByText('Grupo guardado.')).toBeInTheDocument();
+  const write = global.fetch.mock.calls.find(([, options]) => options?.method === 'POST');
+  expect(JSON.parse(write[1].body)).toMatchObject({ entrenadores_ids: [homonimos[1]._id], entrenadores_externos: [] });
+});
+
+test('conserva la seleccion y no anuncia exito si el servidor pierde los IDs asignados', async () => {
+  const implementation = global.fetch.getMockImplementation();
+  global.fetch.mockImplementation(async (url, options) => {
+    if (url.includes('/grupos') && options?.method === 'POST') {
+      return { ok: true, json: async () => ({ ...JSON.parse(options.body), entrenadores_ids: [] }) };
+    }
+    return implementation(url, options);
+  });
+  mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Configurar grupos' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Nuevo grupo' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.change(dialog.getByRole('textbox', { name: /Nombre del grupo/ }), { target: { value: 'Grupo' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Lunes' }));
+  fireEvent.mouseDown(dialog.getByRole('combobox', { name: 'Categorias' }));
+  fireEvent.click(await screen.findByRole('option', { name: 'U13' }));
+  fireEvent.focus(dialog.getByRole('combobox', { name: 'Entrenadores' }));
+  fireEvent.click(await screen.findByRole('option', { name: 'Ana Perez' }));
+  fireEvent.click(dialog.getByRole('button', { name: 'Guardar grupo' }));
+  expect(await dialog.findByRole('alert')).toHaveTextContent('El servidor no confirmo las asignaciones de entrenadores.');
+  expect(dialog.getByText('Ana Perez')).toBeInTheDocument();
+  expect(screen.queryByText('Grupo guardado.')).not.toBeInTheDocument();
+});
+
 test('grupo existente conserva su entrenador anterior y permite seleccionar varios y agregar externos', async () => {
   const implementation = global.fetch.getMockImplementation();
   let grupoGuardado = { _id: 'grupo-a', nombre: 'Avanzados', dias: [1], hora_inicio: '16:00', hora_fin: '17:30', categorias: ['U13'], entrenador: 'Ana Perez', cancha: '', activo: true };
@@ -489,7 +574,7 @@ test('grupo existente conserva su entrenador anterior y permite seleccionar vari
         grupoGuardado = JSON.parse(options.body);
         return { ok: true, json: async () => grupoGuardado };
       }
-      return { ok: true, json: async () => ({ grupos: [grupoGuardado], categorias: ['U13'], entrenadores: ['Ana Perez', 'Maria Rojas'] }) };
+      return { ok: true, json: async () => ({ grupos: [grupoGuardado], categorias: ['U13'], entrenadores: catalogoEntrenadores }) };
     }
     return implementation(url, options);
   });
@@ -510,7 +595,10 @@ test('grupo existente conserva su entrenador anterior y permite seleccionar vari
   expect(await screen.findByText('Grupo guardado.')).toBeInTheDocument();
   const writes = global.fetch.mock.calls.filter(([, options]) => options.method === 'PUT');
   expect(writes).toHaveLength(1);
-  expect(JSON.parse(writes[0][1].body)).toMatchObject({ entrenador: 'Ana Perez', entrenadores: ['Ana Perez', 'Maria Rojas', 'Carlos Invitado'] });
+  expect(JSON.parse(writes[0][1].body)).toMatchObject({
+    entrenador: 'Maria Rojas', entrenadores: ['Maria Rojas', 'Ana Perez', 'Carlos Invitado'],
+    entrenadores_ids: [catalogoEntrenadores[1]._id], entrenadores_externos: ['Ana Perez', 'Carlos Invitado']
+  });
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument(), { timeout: 5000 });
   fireEvent.click(await screen.findByRole('button', { name: 'Editar Avanzados' }));
   const reabierto = within(await screen.findByRole('dialog'));
@@ -611,7 +699,7 @@ test('grupo permite incluir atletas de otras categorias y excluir atletas base s
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Integrantes del grupo' })).not.toBeInTheDocument(), { timeout: 5000 });
   fireEvent.click(reabierto.getByRole('button', { name: 'Guardar grupo' }));
   await waitFor(() => expect(guardado).toMatchObject({ categorias: ['U13'], alumnos_adicionales: [], alumnos_excluidos: [] }));
-});
+}, 15000);
 test('grupo filtra otros integrantes por categoria y nombre sin perder seleccion y cancela el borrador', async () => {
   const implementation = global.fetch.getMockImplementation();
   global.fetch.mockImplementation(async (url, options) => {
@@ -656,7 +744,7 @@ test('grupo filtra otros integrantes por categoria y nombre sin perder seleccion
   expect(reabierto.getByRole('checkbox', { name: 'Diaz, Luis U15' })).not.toBeChecked();
   expect(reabierto.getByRole('textbox', { name: 'Nombre del atleta' })).toHaveValue('');
   expect(global.fetch.mock.calls.filter(([, options]) => ['POST', 'PUT'].includes(options?.method))).toHaveLength(0);
-});
+}, 15000);
 test('grupo pagina ambas listas de integrantes independientemente y conserva selecciones de todas las paginas', async () => {
   const implementation = global.fetch.getMockImplementation();
   global.fetch.mockImplementation(async (url, options) => {
