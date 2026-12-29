@@ -22,9 +22,15 @@ beforeEach(() => {
     sede: { _id: 's1', nombre: 'Centro' }, representante: { _id: 'r1', nombres: 'QA' }
   };
   respuestaAlumno = async () => ({ ok: true, json: async () => ({ ...alumno }) });
-  global.fetch = jest.fn(async (url) => {
+  global.fetch = jest.fn(async (url, options = {}) => {
     const pathname = new URL(url, 'http://localhost').pathname;
     if (pathname.endsWith('/alumnos/a1')) return respuestaAlumno();
+    if (pathname.endsWith('/whatsapp/consentimiento')) {
+      return { ok: true, json: async () => ({
+        autorizado: options.method === 'PUT' ? JSON.parse(options.body).autorizado : false,
+        telefono: '+58 ******4567', revision_telefono: 'revision-prueba'
+      }) };
+    }
     return { ok: true, json: async () => pathname.endsWith('/mis-cargos') ? { cargos: [] } : [] };
   });
 });
@@ -43,6 +49,22 @@ function mostrarPanel(state) {
   ], { initialEntries: [{ pathname: '/panel-opciones-usuario/a1', state }] });
   render(<RouterProvider router={router} future={{ v7_startTransition: true }} />);
 }
+
+test('permite gestionar la autorización de WhatsApp desde el panel individual', async () => {
+  mostrarPanel();
+  const control = await screen.findByRole('switch', {
+    name: 'Recibir recordatorios de mensualidad por WhatsApp'
+  });
+  expect(control).not.toBeChecked();
+  expect(await screen.findByText('Teléfono para los recordatorios: +58 ******4567')).toBeInTheDocument();
+  expect(control).toBeEnabled();
+  fireEvent.click(control);
+  expect(await screen.findByText('Recordatorios activados.')).toBeInTheDocument();
+  expect(global.fetch).toHaveBeenCalledWith(
+    expect.stringContaining('/api/whatsapp/consentimiento'),
+    expect.objectContaining({ method: 'PUT', body: JSON.stringify({ autorizado: true, revision_telefono: 'revision-prueba' }) })
+  );
+});
 
 test('entrar o recargar sin state carga el atleta antes de habilitar las acciones', async () => {
   let confirmar;

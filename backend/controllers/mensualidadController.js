@@ -2265,6 +2265,7 @@ exports.actualizarRetrasados = async (req, res) => {
 exports.generarMensualidadesMesCore = generarMensualidadesMesCore;
 exports.actualizarRetrasadosCore = actualizarRetrasadosCore;
 exports.aplicarSaldosPendientesCore = aplicarSaldosPendientesCore;
+exports.obtenerFechaCortePagoAlumnoMensualidad = obtenerFechaCortePagoAlumnoMensualidad;
 exports.generarMensualidadesPendientesAlumno = generarMensualidadesPendientesAlumno;
 exports.aplicarRecargoMensualidadSegunConfig = aplicarRecargoMensualidadSegunConfig;
 

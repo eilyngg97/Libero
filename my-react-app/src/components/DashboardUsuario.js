@@ -12,6 +12,7 @@ import TerminosPendientesAlert from './TerminosPendientesAlert.js';
 import { cargarAtletasPortal, cargarMensualidadesPortal } from '../utils/portalPaymentData';
 import CampaniaPagoAgrupadoDialog from './CampaniaPagoAgrupadoDialog';
 import { alumnosDelCargo } from '../utils/campaniaCobros';
+import ConsentimientoWhatsApp from './ConsentimientoWhatsApp';
 
 const normalizarDiaMes = (value) => {
   const numero = Number(value);
@@ -319,6 +320,8 @@ function DashboardUsuario() {
           Gestiona pagos y actividades de tus representados.
         </Typography>
       </Box>
+
+      <ConsentimientoWhatsApp />
 
       <Dialog open={Boolean(mensajeCobros)} disableEscapeKeyDown fullWidth maxWidth="xs"
         aria-labelledby="cobros-agrupados-aviso-titulo" aria-describedby="cobros-agrupados-aviso-descripcion"

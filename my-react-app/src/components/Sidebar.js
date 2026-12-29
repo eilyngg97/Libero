@@ -144,6 +144,9 @@ function getMenuOptions(handleLogout, handleDashboardNavigation) {
   if (hasAnyPermission(['egresos.view', 'egresos.manage']) || esAdminLegacy) {
     configuracionesChildren.push({ text: 'Catalogo egresos', icon: <AttachMoneyIcon />, path: '/config-catalogo-egresos' });
   }
+  if (rol === 'super_admin') {
+    configuracionesChildren.push({ text: 'WhatsApp', icon: <SettingsIcon />, path: '/config-whatsapp' });
+  }
   if (configuracionesChildren.length > 0) {
     options.push({ text: 'Configuraciones', icon: <SettingsIcon />, children: configuracionesChildren });
   }

@@ -15,6 +15,7 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import ArrowForwardIosIcon from '@mui/icons-material/ArrowForwardIos';
 import { mediaUrl } from '../utils/mediaUrl';
 import TerminosPendientesAlert from './TerminosPendientesAlert.js';
+import ConsentimientoWhatsApp from './ConsentimientoWhatsApp';
 import { useDolar } from '../context/DolarContext';
 
 const normalizarDiaMes = (value) => {
@@ -441,6 +442,7 @@ function PanelOpcionesUsuario() {
             Aqui tienes el resumen de actividades de {alumno?.nombres || 'tu cuenta'}.
           </Typography>
         </Box>
+        <ConsentimientoWhatsApp />
         <Dialog
           open={avisoExpedienteOpen}
           onClose={cerrarAvisoExpediente}

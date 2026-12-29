@@ -307,6 +307,7 @@ app.use('/api/wrapped', require('./routes/wrapped'));
 app.use('/api/rosters', require('./routes/rosters'));
 app.use('/api/alumnos', require('./routes/alumnos'));
 app.use('/api/representantes', require('./routes/representantes'));
+app.use('/api/whatsapp', require('./routes/whatsapp'));
 app.use('/api/sedes', require('./routes/sedes'));
 app.use('/api/mensualidades', require('./routes/mensualidades'));
 app.use('/api/pagos', require('./routes/pagos'));

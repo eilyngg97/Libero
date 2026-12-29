@@ -25,6 +25,7 @@ beforeEach(() => {
   global.fetch = jest.fn(async (url, options = {}) => {
     let data;
     if (options.method === 'POST') data = { codigo: 'PA-QA', atletas: 2 };
+    else if (url.includes('/api/whatsapp/consentimiento')) data = { autorizado: false, telefono: '+58 **** 1234', revision_telefono: 'revision-prueba' };
     else if (url.includes('/api/representantes/por-usuario')) data = { _id: 'r1' };
     else if (url.includes('/api/alumnos/por-representante/null')) data = [];
     else if (url.includes('/api/alumnos/por-representante/r1')) data = [
@@ -652,12 +653,16 @@ test.each(['dashboard', 'agrupado'])('%s espera todas las mensualidades, autenti
 
 test.each(['dashboard', 'agrupado'])('%s conserva el estado vacio cuando no existe representante y ambas listas estan vacias', async (vista) => {
   global.fetch = jest.fn(async (url) => ({ ok: true,
-    json: async () => url.includes('/api/representantes/por-usuario') ? null : [] }));
+    json: async () => url.includes('/api/whatsapp/consentimiento') ? { autorizado: false, telefono: '+58 **** 1234', revision_telefono: 'revision-prueba' }
+      : url.includes('/api/representantes/por-usuario') ? null : [] }));
   render(<MemoryRouter>{vista === 'dashboard' ? <DashboardUsuario /> : <PagoAgrupado />}</MemoryRouter>);
   expect(await screen.findByText(vista === 'dashboard'
     ? 'No tienes alumnos registrados.' : 'No hay atletas con mensualidades pendientes elegibles.')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Reintentar' })).not.toBeInTheDocument();
   expect(global.fetch.mock.calls.some(([url]) => url.includes('/api/mensualidades'))).toBe(false);
+  expect(screen.queryByRole('region', { name: 'Recordatorios por WhatsApp' }) !== null).toBe(vista === 'dashboard');
+  expect(screen.queryByRole('switch', { name: /Recibir recordatorios/ })?.checked).toBe(vista === 'dashboard' ? false : undefined);
+  expect(global.fetch.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(false);
 });
 
 test.each(['dashboard', 'agrupado'])('%s distingue una lista de mensualidades vacia de un error de carga', async (vista) => {

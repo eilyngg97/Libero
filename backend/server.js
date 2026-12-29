@@ -13,6 +13,7 @@ const { generarReporteConciliacionCore } = require('./controllers/conciliacionCo
 const { app, logWithTime } = require('./app');
 const { getMongoUri } = require('./config/secrets');
 const { recordJobMetric } = require('./services/tenantHealthMetrics');
+const { procesarRecordatorios } = require('./services/whatsappReminder');
 const {
   getConfiguredDefaultTenantConfig,
   getFailSafeTenantConfig,
@@ -208,6 +209,30 @@ async function bootstrap() {
           console.error(`[${new Date().toISOString()}] Error al ejecutar conciliacion/reportes diarios:`, err);
         }
       }, { timezone: cronTimezone });
+
+      if (process.env.WHATSAPP_SEND_ENABLED === 'true' && process.env.WHATSAPP_SCHEDULED_ENABLED === 'true') {
+        let ejecutandoWhatsApp = false;
+        let fechaWhatsAppCompletada = '';
+        cron.schedule('* 9 * * *', async () => {
+          const fecha = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'America/Caracas', year: 'numeric', month: '2-digit', day: '2-digit'
+          }).format(new Date());
+          if (ejecutandoWhatsApp || fechaWhatsAppCompletada === fecha) return;
+          ejecutandoWhatsApp = true;
+          try {
+            const tenants = isMultiTenantModeEnabled() ? await listTenantsForJobs() : [getDefaultTenantConfig()];
+            const resultado = await procesarRecordatorios(tenants);
+            if (!resultado.cuposAgotados) fechaWhatsAppCompletada = fecha;
+            logWithTime(`Recordatorios WhatsApp aceptados por Meta: ${resultado.enviados}`);
+          } catch (error) {
+            console.error('[WhatsApp] Error procesando recordatorios:', error.message);
+          } finally {
+            ejecutandoWhatsApp = false;
+          }
+        }, { timezone: 'America/Caracas' });
+      } else {
+        logWithTime('Envios automaticos de WhatsApp desactivados.');
+      }
     } else {
       logWithTime('ENABLE_SCHEDULED_JOBS=false: catch-up y jobs cron deshabilitados para esta instancia');
     }

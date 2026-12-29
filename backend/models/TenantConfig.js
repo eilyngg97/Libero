@@ -217,6 +217,12 @@ const RostersSchema = new mongoose.Schema({
   template: { type: RosterTemplateSchema, default: () => ({}) }
 }, { _id: false });
 
+const WhatsAppSchema = new mongoose.Schema({
+  habilitado: { type: Boolean, default: false },
+  limite_24h: { type: Number, min: 1, max: 250, default: null },
+  url_portal: { type: String, trim: true, default: '' }
+}, { _id: false });
+
 const TenantConfigSchema = new mongoose.Schema({
   key: { type: String, default: 'default', unique: true },
   recibos: {
@@ -229,6 +235,7 @@ const TenantConfigSchema = new mongoose.Schema({
   constancias: { type: ConstanciasSchema, default: () => ({}) },
   publicaciones: { type: PublicacionesSchema, default: () => ({}) },
   rosters: { type: RostersSchema, default: () => ({}) },
+  whatsapp: { type: WhatsAppSchema, default: () => ({}) },
   requisitos_recaudos: {
     type: [{ type: String, trim: true }],
     default: []

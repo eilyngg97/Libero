@@ -2,6 +2,27 @@
 
 This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
 
+## Consentimiento de WhatsApp del representante
+
+**Mis atletas** y el panel individual del atleta incluyen la misma opción del
+representante para gestionar recordatorios de mensualidad por WhatsApp. La
+preferencia está activada por defecto cuando no se ha registrado ninguna, según
+el acuerdo existente confirmado por la academia; las bajas se respetan. La
+interfaz permanece bloqueada hasta consultar `GET /api/whatsapp/consentimiento`
+con el token de sesión; solo una acción del representante envía `PUT` con JSON
+`{ autorizado: boolean }`. Ambas respuestas deben incluir
+`{ autorizado: boolean }`. La interfaz refleja el estado confirmado, bloquea
+cambios mientras carga y permite reintentar errores. Un `404` muestra información
+genérica del representante y permite consultar nuevamente, sin exponer datos.
+El GET también incluye `telefono` enmascarado o `null`. El representante puede
+agregar o cambiar su teléfono de contacto con `PUT /api/whatsapp/telefono`;
+se valida como móvil venezolano y se guarda con +58. Cambiarlo invalida la
+autorización anterior: debe autorizar nuevamente por separado. Sin teléfono
+válido no se permite autorizar. No envía mensajes.
+
+Pruebas focalizadas en `my-react-app`:
+`npm test -- --watchAll=false --runInBand --runTestsByPath src\components\ConsentimientoWhatsApp.test.js src\components\DashboardUsuario.test.js`.
+
 ## Dominio principal y acceso por academia
 
 `https://apex.com.ve/` y `https://www.apex.com.ve/` muestran la landing publica

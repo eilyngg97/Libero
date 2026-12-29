@@ -51,6 +51,7 @@ exports.authMiddleware = (req, res, next) => {
       return res.status(401).json({ msg: 'Token sin tenantId' });
     }
 
+    req.authTokenTenantId = decoded.tenantId || null;
     if (!decoded.tenantId && req.tenantId) {
       decoded.tenantId = req.tenantId;
     }

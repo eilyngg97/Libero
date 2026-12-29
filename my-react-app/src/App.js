@@ -42,6 +42,7 @@ import Aspirantes from './components/Aspirantes';
 import LandingConfig from './components/LandingConfig';
 import PaymentConfig from './components/PaymentConfig';
 import GeneralConfig from './components/GeneralConfig';
+import WhatsAppConfig from './components/WhatsAppConfig';
 import CategoriasConfig from './components/CategoriasConfig';
 import ConciliacionBancaria from './components/ConciliacionBancaria';
 import Operaciones from './components/Operaciones';
@@ -429,6 +430,7 @@ export function AppRoutes() {
                           <Route path="uniformes" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['tienda.view']}><Uniformes /></ProtectedRoute>} />
                           <Route path="configuracion" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['configuracion.view', 'configuracion.manage']} requireAllPermissions={false}><PaymentConfig /></ProtectedRoute>} />
                           <Route path="config-general" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['configuracion.view', 'configuracion.manage']} requireAllPermissions={false}><GeneralConfig /></ProtectedRoute>} />
+                          <Route path="config-whatsapp" element={<ProtectedRoute allowedRoles={['super_admin']}><WhatsAppConfig /></ProtectedRoute>} />
                           <Route path="config-categorias" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['configuracion.view', 'configuracion.manage']} requireAllPermissions={false}><CategoriasConfig /></ProtectedRoute>} />
                           <Route path="config-pagos" element={<Navigate to="/configuracion" replace />} />
                           <Route path="aspirantes" element={<ProtectedRoute allowedRoles={adminOnly} requiredPermissions={['aspirantes.view', 'aspirantes.manage']} requireAllPermissions={false}><TenantOnlyRoute allowedTenantIds={['villasport']}><Aspirantes /></TenantOnlyRoute></ProtectedRoute>} />
